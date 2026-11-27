@@ -738,7 +738,6 @@ impl db::Handler for FakeDb {
         bind: db::SessionKeyBind<'_>,
     ) -> db::Result<Result<db::SessionKeyBound, db::SessionKeyBindConflict>> {
         let mut keys = self.kiosk_keys.lock().unwrap();
-        let mut pending = self.ephemeral_state.lock().unwrap();
         let mut sessions = self.sessions.lock().unwrap();
         if !keys
             .get(bind.key.fingerprint)
@@ -777,9 +776,6 @@ impl db::Handler for FakeDb {
             db::SessionKeyTarget::New { .. } => None,
         };
 
-        pending.remove(&seslogin::session_key::enroll_state_id(
-            bind.key.fingerprint,
-        ));
         let released = bind.release.map(|r| {
             let s = sessions.get_mut(&r.id).unwrap();
             s.key_fingerprint = None;

@@ -10,7 +10,7 @@ use async_graphql::Request;
 use common::{FakeDb, fake_app, seed_location, seed_user};
 use seslogin::app::MyApp;
 use seslogin::auth::AuthInfo;
-use seslogin::db::{self, EphemeralStateStore as _};
+use seslogin::db;
 use seslogin::graphql;
 use seslogin::mockmail;
 use seslogin::mockqueue;
@@ -171,17 +171,8 @@ fn row(app: &TestApp, fingerprint: &str) -> Option<db::KioskKey> {
     app.db.kiosk_keys.lock().unwrap().get(fingerprint).cloned()
 }
 
-/// The QR code a device shows, with its `kiosk_key` request, as `submitEnrollmentKey` leaves them.
+/// The `kiosk_key` request a device on its QR screen records, as `submitEnrollmentKey` leaves it.
 async fn device_asking(app: &TestApp, fingerprint: &str) {
-    app.db
-        .put_ephemeral_state(
-            &seslogin::session_key::enroll_state_id(fingerprint),
-            seslogin::session_key::ENROLL_STATE_KIND,
-            &format!(r#"{{"public_key":"pk-{fingerprint}","submitted_at":0}}"#),
-            u64::MAX,
-        )
-        .await
-        .unwrap();
     app.db.kiosk_keys.lock().unwrap().insert(
         fingerprint.to_string(),
         db::KioskKey {
@@ -334,10 +325,10 @@ async fn reconcile_repairs_the_shadow_from_the_session_rows() {
     assert!(again.plan.bind.is_empty() && again.plan.unbind.is_empty());
 }
 
-// Phase 2: reads of a request go to kiosk_key first, falling back to ephemeral_state.
+// Reads of a request go to the kiosk_key row.
 
-/// Only the `kiosk_key` row says the device is asking.
-fn request_only_in_kiosk_key(app: &TestApp, fingerprint: &str, expires_at: u64) {
+/// The device's request, on its `kiosk_key` row.
+fn request_in_kiosk_key(app: &TestApp, fingerprint: &str, expires_at: u64) {
     app.db.kiosk_keys.lock().unwrap().insert(
         fingerprint.to_string(),
         db::KioskKey {
@@ -354,7 +345,7 @@ fn request_only_in_kiosk_key(app: &TestApp, fingerprint: &str, expires_at: u64) 
 async fn a_request_is_read_from_the_kiosk_key_row() {
     let app = app_at_loc_a();
     let expires_at = seslogin::clock::now_sec() + 600;
-    request_only_in_kiosk_key(&app, "fp1", expires_at);
+    request_in_kiosk_key(&app, "fp1", expires_at);
 
     let data = run_admin(
         &app,
@@ -367,43 +358,11 @@ async fn a_request_is_read_from_the_kiosk_key_row() {
     );
 }
 
-/// A request only the old record knows about is still honoured (and logged as drift).
 #[tokio::test]
-async fn a_request_missing_from_kiosk_key_falls_back_to_ephemeral_state() {
-    let app = app_at_loc_a();
-    app.db
-        .put_ephemeral_state(
-            &seslogin::session_key::enroll_state_id("fp1"),
-            seslogin::session_key::ENROLL_STATE_KIND,
-            r#"{"public_key":"pk-fp1","submitted_at":0}"#,
-            u64::MAX,
-        )
-        .await
-        .unwrap();
-
-    let now = seslogin::clock::now_sec();
-    assert_eq!(
-        seslogin::session_key::pending_request_expiry(&app.db, "fp1", now)
-            .await
-            .unwrap(),
-        Some(u64::MAX)
-    );
-}
-
-#[tokio::test]
-async fn an_expired_request_in_either_place_is_no_request() {
+async fn an_expired_request_is_no_request() {
     let app = app_at_loc_a();
     let now = seslogin::clock::now_sec();
-    request_only_in_kiosk_key(&app, "fp1", now - 1);
-    app.db
-        .put_ephemeral_state(
-            &seslogin::session_key::enroll_state_id("fp1"),
-            seslogin::session_key::ENROLL_STATE_KIND,
-            r#"{"public_key":"pk-fp1","submitted_at":0}"#,
-            now - 1,
-        )
-        .await
-        .unwrap();
+    request_in_kiosk_key(&app, "fp1", now - 1);
 
     assert_eq!(
         seslogin::session_key::pending_request_expiry(&app.db, "fp1", now)
@@ -419,11 +378,10 @@ async fn an_expired_request_in_either_place_is_no_request() {
     assert!(data["pendingEnrollmentKey"].is_null());
 }
 
-/// Deleting a kiosk deletes its key row, request and all, while the ephemeral_state
-/// record lives on. The device's next publish must record the request again rather
-/// than being suppressed by the old record.
+/// Deleting a kiosk deletes its key row, request and all. The device's next publish
+/// must record the request again rather than being suppressed.
 #[tokio::test]
-async fn a_fresh_ephemeral_record_does_not_suppress_a_missing_kiosk_key_request() {
+async fn a_deleted_row_is_recorded_again() {
     let app = Arc::new(fake_app());
     submit(&app).await;
     app.db.kiosk_keys.lock().unwrap().remove(FINGERPRINT);
@@ -435,52 +393,6 @@ async fn a_fresh_ephemeral_record_does_not_suppress_a_missing_kiosk_key_request(
 }
 
 // Phase 3: the `kiosk_key` row decides binds.
-
-/// A request only the old `ephemeral_state` record knows about (from an API version that
-/// never wrote `kiosk_key`) isn't enough to set the device up.
-#[tokio::test]
-async fn a_request_only_in_ephemeral_state_cannot_be_enrolled() {
-    let app = app_at_loc_a();
-    app.db
-        .put_ephemeral_state(
-            &seslogin::session_key::enroll_state_id("fp1"),
-            seslogin::session_key::ENROLL_STATE_KIND,
-            r#"{"public_key":"pk-fp1","submitted_at":0}"#,
-            u64::MAX,
-        )
-        .await
-        .unwrap();
-
-    let response = run_admin_response(
-        &app,
-        r#"mutation { enrollSession(name: "New", locationId: "loc-a", keyFingerprint: "fp1") { id } }"#,
-    )
-    .await;
-    assert!(!response.errors.is_empty());
-    assert!(app.db.sessions.lock().unwrap().is_empty());
-}
-
-/// Binding deletes the old record as well, so an API version from before phase 3 (prod
-/// and preprod share the tables) can't bind the device a second time on the strength of it.
-#[tokio::test]
-async fn binding_deletes_the_old_ephemeral_state_request() {
-    let app = app_at_loc_a();
-    device_asking(&app, "fp1").await;
-
-    run_admin(
-        &app,
-        r#"mutation { enrollSession(name: "New", locationId: "loc-a", keyFingerprint: "fp1") { id } }"#,
-    )
-    .await;
-
-    assert_eq!(
-        app.db
-            .get_ephemeral_state(&seslogin::session_key::enroll_state_id("fp1"))
-            .await
-            .unwrap(),
-        None
-    );
-}
 
 /// The session to release comes from the key row: the one it names gives the key up,
 /// and the new kiosk takes it.
@@ -512,15 +424,6 @@ async fn enrolling_releases_the_session_the_key_row_names() {
 async fn reactivating_needs_a_request_in_the_key_row() {
     let app = app_at_loc_a();
     seed_bound(&app, "sess-1", "fp1");
-    app.db
-        .put_ephemeral_state(
-            &seslogin::session_key::enroll_state_id("fp1"),
-            seslogin::session_key::ENROLL_STATE_KIND,
-            r#"{"public_key":"pk-fp1","submitted_at":0}"#,
-            u64::MAX,
-        )
-        .await
-        .unwrap();
     let reactivate = r#"mutation { reactivateSession(id: "sess-1") { id } }"#;
 
     let refused = run_admin_response(&app, reactivate).await;

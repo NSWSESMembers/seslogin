@@ -553,10 +553,11 @@ type MemberSettings {
 
 type MutationRoot {
 	"""
-	Publish a kiosk's public key as a pending enrollment (public-key/QR flow). The
-	kiosk re-submits every ~10 min while unenrolled; an admin then scans the kiosk's
-	QR code to complete enrollment via [`enroll_session`]. Returns the server-computed
-	key fingerprint (hex SHA-256 of the SPKI DER) that the QR code carries.
+	Publish a kiosk's public key as a request to be set up (public-key/QR flow),
+	recorded in the key's `kiosk_key` row. The kiosk re-submits every ~10 min while
+	on its QR screen; an admin then scans the kiosk's QR code and binds the device
+	with [`bind_kiosk_device`]. Returns the server-computed key fingerprint (hex
+	SHA-256 of the SPKI DER) that the QR code carries.
 	
 	Intentionally unauthenticated and cheap to serve: the input is strictly validated
 	(must be a well-formed P-256 SPKI ≤200 bytes) and writes are keyed by fingerprint,

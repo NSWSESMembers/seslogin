@@ -375,7 +375,7 @@ Three kinds of row share the partition, told apart by the `sk` prefix:
 
 ### `{prefix}ephemeral_state`
 
-A generic key/value store with native TTL (`expires_at`). Items are namespaced by a `kind` discriminator: kiosk enrolment, WebAuthn challenges and the Tally assertion ids below.
+A generic key/value store with native TTL (`expires_at`). Items are namespaced by a `kind` discriminator: WebAuthn challenges and the Tally assertion ids below, among others. Kiosk set-up requests moved to `kiosk_key`; a leftover `kiosk_enroll_*` row expires within 30 minutes.
 
 
 **Member settings tokens** (`kind` = `member_settings`) are the `slms_` tokens that open a member's own settings page. The `id` is `member_settings_<sha256 hex of the token>` (never the token), and `payload` is JSON `{person_id, auth_expires_at, issued_at}`. The token works until `auth_expires_at` (2 weeks for a reminder email's link, 1 day after signing in with a code), checked in code; `expires_at` is 7 days later, so TTL lag never decides. Signing out deletes the row.
