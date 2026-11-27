@@ -253,7 +253,8 @@ today's race profile, no worse.
 | 4.1 | Remove the sign-in fallback and `get_session_id_by_key_fingerprint` | Phase 3 on every environment and workers, then no `kiosk_key fallback` lines and no drift for a few days |
 | 4.1b | Remove the `kiosk_enroll_*` `ephemeral_state` records: stop writing them, reading them as a fallback, and deleting them in binds | As 4.1. Phase 2's enrolment binds by these records, so no environment may still run it |
 | 4.2 | Remove `enrollSession`, `reactivateSession` and `replaceSessionDevice` | 3.4 on every environment long enough that no admin page from before it is still open |
-| 4.3 | Stop writing `session.public_key`, and remove it in a backfill | 4.1 on every environment: the sign-in fallback was the last reader. The backfill runs after the deploy |
+| 4.3a | Stop reading `session.public_key`. Retirement and the `ExtendKey`/`Retire` conditions tell a keyed kiosk by `key_fingerprint`, which is always written and removed with it. `reconcile` and `cli session edit --require-reactivation` take the public key from the key row | none |
+| 4.3b | Stop writing `session.public_key`, and remove it in a backfill | 4.3a on every environment **and workers**: older code reads a session without it as a keyless kiosk, which the checker would retire. The backfill runs after the deploy |
 | 4.4 | Terraform: drop `key_fingerprint-index` (an online change). `SCHEMA.md` | 4.1 on every environment, then a soak |
 
 4.4 is the only step that is slow to undo (re-creating a GSI backfills it). It

@@ -685,10 +685,10 @@ impl db::Handler for FakeDb {
                     && match reason {
                         db::RetireReason::KeyReleased => before(session.key_released_at),
                         db::RetireReason::KeyExpired => {
-                            session.public_key.is_some() && before(session.key_expires_at)
+                            session.key_fingerprint.is_some() && before(session.key_expires_at)
                         }
                         db::RetireReason::LegacyIdle => {
-                            session.public_key.is_none()
+                            session.key_fingerprint.is_none()
                                 && session.key_released_at.is_none()
                                 && before(session.last_contact)
                         }
@@ -709,10 +709,7 @@ impl db::Handler for FakeDb {
                 expires_at,
                 fingerprint,
             } => {
-                if !session.active
-                    || session.public_key.is_none()
-                    || session.key_fingerprint.as_deref() != Some(fingerprint)
-                {
+                if !session.active || session.key_fingerprint.as_deref() != Some(fingerprint) {
                     return Err(db::Error::NotFound(format!(
                         "session {id} no longer holds {fingerprint}"
                     )));

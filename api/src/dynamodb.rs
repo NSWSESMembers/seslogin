@@ -3597,7 +3597,7 @@ impl db::Handler for Handler {
                 fingerprint,
             } => {
                 // The condition keeps the write honest: a soft-deleted session (no
-                // `active`) or one with no key (no `public_key`) can never grow a
+                // `active`) or one with no key (no `key_fingerprint`) can never grow a
                 // `key_expires_at` attribute, whatever the caller asks for, and one whose
                 // key has moved to another computer since it was read is left alone.
                 let resp = self
@@ -3605,10 +3605,7 @@ impl db::Handler for Handler {
                     .update_item()
                     .table_name(self.table_name("session"))
                     .key("id", AttributeValue::S(id.to_string()))
-                    .condition_expression(
-                        "attribute_exists(active) AND attribute_exists(public_key) \
-                         AND key_fingerprint = :fp",
-                    )
+                    .condition_expression("attribute_exists(active) AND key_fingerprint = :fp")
                     .update_expression(
                         "SET key_expires_at = :key_expires_at, updated_at = :updated_at",
                     )
@@ -3701,11 +3698,11 @@ impl db::Handler for Handler {
                         "attribute_exists(active) AND key_released_at < :before"
                     }
                     db::RetireReason::KeyExpired => {
-                        "attribute_exists(active) AND attribute_exists(public_key) \
+                        "attribute_exists(active) AND attribute_exists(key_fingerprint) \
                          AND key_expires_at < :before"
                     }
                     db::RetireReason::LegacyIdle => {
-                        "attribute_exists(active) AND attribute_not_exists(public_key) \
+                        "attribute_exists(active) AND attribute_not_exists(key_fingerprint) \
                          AND attribute_not_exists(key_released_at) AND last_contact < :before"
                     }
                 };

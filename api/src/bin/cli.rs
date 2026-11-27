@@ -2356,13 +2356,22 @@ async fn run_session_edit(
             "session {id}'s key was already released (its device was re-enrolled as another session) — it can't be reactivated"
         ));
     }
-    let (Some(fingerprint), Some(public_key)) =
-        (session.key_fingerprint.clone(), session.public_key.clone())
-    else {
+    let Some(fingerprint) = session.key_fingerprint.clone() else {
         return Err(anyhow!(
             "session {id} has no enrolled key — it can't be reactivated"
         ));
     };
+    // The public key is on the key's row, which binds it to this session.
+    let public_key = db
+        .get_kiosk_key(&fingerprint)
+        .await?
+        .filter(|row| row.session_id.as_deref() == Some(id))
+        .and_then(|row| row.public_key)
+        .ok_or_else(|| {
+            anyhow!(
+                "key {fingerprint} has no kiosk_key row bound to session {id} — run `cli kiosk-key reconcile` first"
+            )
+        })?;
 
     let now = now_secs();
     // now - 1 rather than now: `key_expired` treats `now >= exp` as expired, but a
