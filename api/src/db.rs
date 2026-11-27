@@ -1350,14 +1350,6 @@ pub trait Handler:
         id: &str,
         change: PeriodUpdateShape<'_>,
     ) -> impl Future<Output = Result<u64>> + Send;
-    /// Returns the IDs of every session whose enrolled key fingerprint matches (from
-    /// the `key_fingerprint-index` GSI). Expected to be at most one active session;
-    /// callers should fetch each ID with [`get_sessions`](Self::get_sessions) to confirm
-    /// it exists and is active.
-    fn get_session_id_by_key_fingerprint(
-        &self,
-        fingerprint: &str,
-    ) -> impl Future<Output = Result<Vec<String>>> + Send;
     fn create_session(
         &self,
         location_id: &str,

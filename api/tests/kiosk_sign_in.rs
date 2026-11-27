@@ -1,7 +1,7 @@
-//! Kiosk sign-in (`verify_signed_key`) reads the `kiosk_key` table first and falls back
-//! to `key_fingerprint-index` (plans/kiosk-key-binding.md, phase 2). Each request here
-//! is signed for real, so the signature check runs against whichever public key the
-//! lookup chose.
+//! Kiosk sign-in (`verify_signed_key`) finds its session through the `kiosk_key` table
+//! alone (plans/kiosk-key-binding.md, phase 4): a key its row doesn't bind to a live
+//! session that holds it back is refused. Each request here is signed for real, so the
+//! signature check runs against the key row's public key.
 
 mod common;
 
@@ -135,41 +135,53 @@ async fn the_signature_is_checked_with_the_key_rows_public_key() {
     assert_eq!(signed_in_as(sign_in(&app, &signing, &fp).await), "sess-1");
 }
 
-/// A key some writer never mirrored still signs in, through the index.
+fn refused(result: Result<AuthInfo, AuthError>) -> bool {
+    matches!(result, Err(AuthError::Permanent(_)))
+}
+
+/// A session holding the key with no row to say so doesn't sign in: the row decides,
+/// and `key_fingerprint-index` is no longer read.
 #[tokio::test]
-async fn a_key_with_no_row_falls_back_to_the_index() {
+async fn a_key_with_no_row_is_refused_even_if_a_session_holds_it() {
     let app = fake_app();
     let (signing, spki, fp) = device_key();
     put_session(&app, session("sess-1", Some(&fp), &spki));
 
-    assert_eq!(signed_in_as(sign_in(&app, &signing, &fp).await), "sess-1");
+    assert!(refused(sign_in(&app, &signing, &fp).await));
 }
 
 #[tokio::test]
-async fn an_unbound_row_falls_back_to_the_index() {
+async fn an_unbound_row_is_refused() {
     let app = fake_app();
     let (signing, spki, fp) = device_key();
     put_session(&app, session("sess-1", Some(&fp), &spki));
     put_key_row(&app, &fp, &spki, None);
 
-    assert_eq!(signed_in_as(sign_in(&app, &signing, &fp).await), "sess-1");
+    assert!(refused(sign_in(&app, &signing, &fp).await));
 }
 
-/// A stale row naming a session that holds another key never signs in as that session:
-/// the pointer check sends it to the index, which finds the real holder.
+/// A stale row naming a session that holds another key never signs in as that session.
 #[tokio::test]
-async fn a_row_naming_the_wrong_session_never_signs_in_as_it() {
+async fn a_row_naming_a_session_holding_another_key_is_refused() {
     let app = fake_app();
     let (signing, spki, fp) = device_key();
     put_session(&app, session("stale", Some("other-key"), &spki));
-    put_session(&app, session("holder", Some(&fp), &spki));
     put_key_row(&app, &fp, &spki, Some("stale"));
 
-    assert_eq!(signed_in_as(sign_in(&app, &signing, &fp).await), "holder");
+    assert!(refused(sign_in(&app, &signing, &fp).await));
 }
 
 #[tokio::test]
-async fn a_row_naming_a_deleted_session_is_refused_when_nothing_else_holds_the_key() {
+async fn a_row_naming_a_missing_session_is_refused() {
+    let app = fake_app();
+    let (signing, spki, fp) = device_key();
+    put_key_row(&app, &fp, &spki, Some("gone"));
+
+    assert!(refused(sign_in(&app, &signing, &fp).await));
+}
+
+#[tokio::test]
+async fn a_row_naming_a_deleted_session_is_refused() {
     let app = fake_app();
     let (signing, spki, fp) = device_key();
     let mut deleted = session("gone", Some(&fp), &spki);

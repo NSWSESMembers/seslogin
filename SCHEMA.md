@@ -225,16 +225,16 @@ Kiosk sessions. Every kiosk enrols by QR code and holds a key: `public_key`, `ke
 
 **GSIs:**
 
-| GSI                        | Hash key          | Sort key      | Projection | Purpose                                                          |
-| -------------------------- | ----------------- | ------------- | ---------- | ---------------------------------------------------------------- |
-| `active-location_id-index` | `active`          | `location_id` | ALL        | Admin UI and CLI: list a location's sessions                     |
-| `key_fingerprint-index`    | `key_fingerprint` | —             | KEYS_ONLY  | Signed kiosk requests and enrollment: find the session for a key |
+| GSI                        | Hash key          | Sort key      | Projection | Purpose                                                                                  |
+| -------------------------- | ----------------- | ------------- | ---------- | ---------------------------------------------------------------------------------------- |
+| `active-location_id-index` | `active`          | `location_id` | ALL        | Admin UI and CLI: list a location's sessions                                             |
+| `key_fingerprint-index`    | `key_fingerprint` | —             | KEYS_ONLY  | Nothing: the `kiosk_key` table replaced it. Dropped by plans/kiosk-key-binding.md phase 4 |
 
 Both are sparse: a row is in an index only while it has that index's hash key attribute.
 
 `active` is set to `1` on creation and **removed** on soft-delete, so a deleted session disappears from `active-location_id-index` with no filter expression. Membership in that index is _not_ the same as being usable, though. Rows that can no longer authenticate keep `active` (see the lifecycle table below), so every caller that means "a working kiosk" must also check `Session::is_live` and `key_expires_at`.
 
-`key_fingerprint-index` is `KEYS_ONLY`: the caller only needs the session ID, and fetches the full row with `GetItem`.
+`key_fingerprint-index` is no longer read. Kiosk sign-in and set-up find a key's session through its `kiosk_key` row, which, unlike a GSI, is unique and can be read strongly consistent.
 
 There is no `code-index`, `active-super-index` or `legacy_id-index`. Setup codes and super-sessions are gone, and v1 IDs are no longer looked up. `legacy_id` is still _stored_ on rows migrated from v1, but nothing indexes or reads it. A `code` attribute may linger on old rows, but nothing reads it.
 
@@ -274,7 +274,7 @@ There is no `code-index`, `active-super-index` or `legacy_id-index`. Setup codes
 
 ### `{prefix}kiosk_key`
 
-One row per kiosk device key: the session it is bound to, and whether the device is on its QR screen asking to be set up. Being introduced by [plans/kiosk-key-binding.md](plans/kiosk-key-binding.md). Until that plan's phase 2 it is a **shadow** of the session table's key fields: written alongside them, read by nothing but `cli kiosk-key reconcile`. The session row and `key_fingerprint-index` still decide sign-in.
+One row per kiosk device key: the session it is bound to, and whether the device is on its QR screen asking to be set up. Introduced by [plans/kiosk-key-binding.md](plans/kiosk-key-binding.md). It decides which session a key signs in as, and whether a device can be set up: sign-in reads the row, then requires the session it names to hold the key back and be live. Every write that changes a binding writes the row and the session in one transaction.
 
 | Attribute     | Type | Role          |
 | ------------- | ---- | ------------- |

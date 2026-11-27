@@ -286,19 +286,6 @@ impl db::Handler for FakeDb {
     async fn get_session_consistent(&self, id: &str) -> db::Result<Option<db::Session>> {
         Ok(self.sessions.lock().unwrap().get(id).cloned())
     }
-    async fn get_session_id_by_key_fingerprint(
-        &self,
-        fingerprint: &str,
-    ) -> db::Result<Vec<String>> {
-        Ok(self
-            .sessions
-            .lock()
-            .unwrap()
-            .values()
-            .filter(|s| s.key_fingerprint.as_deref() == Some(fingerprint))
-            .map(|s| s.id.clone())
-            .collect())
-    }
     async fn list_sessions(&self, query: db::ListSessionsQuery) -> db::Result<Vec<db::Session>> {
         let db::ListSessionsQuery::ByLocation(location_id) = query;
         Ok(self

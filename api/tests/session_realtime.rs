@@ -16,7 +16,7 @@ use async_graphql::Request;
 use common::{FakeDb, fake_app, seed_location, seed_user};
 use seslogin::app::MyApp;
 use seslogin::auth::AuthInfo;
-use seslogin::db::{self, Handler as _};
+use seslogin::db;
 use seslogin::graphql;
 use seslogin::mockmail;
 use seslogin::mockqueue;
@@ -337,13 +337,16 @@ async fn only_one_enrolment_of_a_device_succeeds() {
     .await;
     assert!(!enrolled.errors.is_empty());
 
-    assert_eq!(
-        app.db
-            .get_session_id_by_key_fingerprint("fp-new")
-            .await
-            .unwrap(),
-        vec!["sess-old".to_string()]
-    );
+    let holders: Vec<String> = app
+        .db
+        .sessions
+        .lock()
+        .unwrap()
+        .values()
+        .filter(|s| s.key_fingerprint.as_deref() == Some("fp-new"))
+        .map(|s| s.id.clone())
+        .collect();
+    assert_eq!(holders, vec!["sess-old".to_string()]);
 }
 
 /// The admin chose the kiosk at one version and it changed before they confirmed (eg it came back online and was
