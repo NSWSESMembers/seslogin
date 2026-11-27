@@ -364,9 +364,8 @@ pub struct Session {
     pub config: serde_json::Map<String, serde_json::Value>,
     pub healthcheck_url: Option<String>,
     /// Hex SHA-256 of the SPKI DER of the kiosk's enrolled ECDSA P-256 public key: which
-    /// key this session holds. The key itself is on that key's `kiosk_key` row. Backs
-    /// the `key_fingerprint-index` GSI, so it must be omitted (never written as Null)
-    /// when absent.
+    /// key this session holds. The key itself is on that key's `kiosk_key` row. Omitted
+    /// (never written as Null) when absent, as every optional attribute is.
     pub key_fingerprint: Option<String>,
     /// Unix seconds after which the enrolled key no longer authenticates; extended on
     /// each verified request. A kiosk offline past this must re-enroll.
@@ -613,7 +612,7 @@ pub enum SessionUpdateShape<'a> {
         fingerprint: &'a str,
     },
     /// Drop the key fields from a session that is *not* being deleted, freeing its
-    /// `key_fingerprint-index` slot so the same device can enroll into a fresh session,
+    /// key so the same device can enroll into a fresh session,
     /// and stamp `key_released_at` to mark the leftover. Deliberately leaves `active`
     /// alone — that is what holds the record in `active-location_id-index` — so it stays
     /// visible to its own location's admins, who can tidy it up.

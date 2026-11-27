@@ -3696,8 +3696,8 @@ impl db::Handler for Handler {
             }
             db::SessionUpdateShape::ReleaseKey { fingerprint } => {
                 // Same REMOVE list as `Delete` minus `active`: the record stays in its
-                // location's kiosk list, it just stops holding the fingerprint, so the GSI
-                // row disappears and the device is free to enroll into a new session.
+                // location's kiosk list, it just stops holding the fingerprint, so the
+                // device is free to enroll into a new session.
                 // `key_released_at` marks it as a leftover that can never come back
                 // online; `Session::is_live` reads that.
                 //
@@ -3725,9 +3725,9 @@ impl db::Handler for Handler {
             }
             db::SessionUpdateShape::Delete => {
                 // Removing `active` soft-deletes the session. Also drop the key fields so
-                // a disabled key-enrolled session releases its fingerprint (the GSI row
-                // disappears): its next signed request 401s, and the same key is free to
-                // re-enroll into a fresh session.
+                // a disabled key-enrolled session releases its fingerprint: its next
+                // signed request 401s, and the same key is free to re-enroll into a fresh
+                // session.
                 let version = self
                     .unbind_session_key(
                         "delete_session",
