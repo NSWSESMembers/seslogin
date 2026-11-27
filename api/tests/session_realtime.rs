@@ -61,7 +61,6 @@ fn session(id: &str, location_id: &str, key_fingerprint: Option<&str>) -> db::Se
         client_info_updated_at: None,
         config: serde_json::Map::new(),
         healthcheck_url: None,
-        public_key: key_fingerprint.map(|_| "pk".to_string()),
         key_fingerprint: key_fingerprint.map(str::to_string),
         key_expires_at: key_fingerprint.map(|_| u64::MAX),
         key_released_at: None,
@@ -267,8 +266,8 @@ async fn replacing_a_kiosks_device_moves_the_new_key_onto_it() {
 
     let sessions = app.db.sessions.lock().unwrap();
     assert_eq!(
-        sessions["sess-old"].public_key.as_deref(),
-        Some("pk-fp-new")
+        sessions["sess-old"].key_fingerprint.as_deref(),
+        Some("fp-new")
     );
     assert_eq!(sessions["sess-dup"].key_fingerprint, None);
     assert!(sessions["sess-dup"].key_released_at.is_some());

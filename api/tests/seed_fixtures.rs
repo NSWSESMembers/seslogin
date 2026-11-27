@@ -203,16 +203,16 @@ fn demo_references_resolve_and_times_parse() {
     }
     for session in rows(&demo, "session") {
         assert!(locations.contains(&s(session, "location_id").expect("session.location_id")));
-        // A key-enrolled kiosk's fingerprint is the SHA-256 of its public key, as enrolment computes it.
-        if let Some(spki) = s(session, "public_key") {
-            let der = BASE64.decode(spki).expect("public_key is base64");
-            assert_eq!(
-                Some(hex::encode(Sha256::digest(der))),
-                s(session, "key_fingerprint"),
-                "{}'s key_fingerprint does not match its public_key",
-                id(session)
-            );
-        }
+    }
+    // A key's fingerprint is the SHA-256 of its public key, as enrolment computes it.
+    for key in rows(&demo, "kiosk_key") {
+        let spki = s(key, "public_key").expect("kiosk_key.public_key");
+        let der = BASE64.decode(spki).expect("public_key is base64");
+        assert_eq!(
+            Some(hex::encode(Sha256::digest(der))),
+            s(key, "fingerprint"),
+            "kiosk_key row's fingerprint does not match its public_key"
+        );
     }
     for user in rows(&demo, "user") {
         let email = s(user, "email").expect("user.email");
@@ -294,13 +294,11 @@ fn every_session_holds_a_key() {
     for session in rows(&synthetic(), "session") {
         // Kiosks authenticate only by signing with an enrolled key, so a keyless seeded
         // session could never be used.
-        for field in ["public_key", "key_fingerprint"] {
-            assert!(
-                s(session, field).is_some(),
-                "session {} has no {field}",
-                id(session)
-            );
-        }
+        assert!(
+            s(session, "key_fingerprint").is_some(),
+            "session {} has no key_fingerprint",
+            id(session)
+        );
 
         let config = s(session, "config").expect("session.config");
         serde_json::from_str::<Value>(&config)
@@ -358,10 +356,14 @@ fn kiosk_signing_key_matches_its_session() {
         key["fingerprint"].as_str().expect("fingerprint"),
         "fingerprint is not sha256 of the SPKI"
     );
+    let key_row = rows(&doc, "kiosk_key")
+        .iter()
+        .find(|k| s(k, "session_id").as_deref() == Some(session_id))
+        .unwrap_or_else(|| panic!("session {session_id} has no kiosk_key row"));
     assert_eq!(
-        s(session, "public_key").as_deref(),
+        s(key_row, "public_key").as_deref(),
         Some(spki_b64),
-        "session {session_id} carries a different public key than the key file"
+        "session {session_id}'s kiosk_key row carries a different public key than the key file"
     );
     assert_eq!(
         s(session, "key_fingerprint").as_deref(),
@@ -472,7 +474,7 @@ fn identifiers_hard_coded_in_the_examples_exist() {
 /// Each key-enrolled kiosk has its `kiosk_key` row bound to it, as a bind leaves it, and
 /// every row names a kiosk holding its key. The row decides which kiosk a key is
 /// (plans/kiosk-key-binding.md): without it the set-up page doesn't recognise the
-/// computer, and sign-in falls back to the index.
+/// computer and it can't sign in.
 #[test]
 fn keyed_kiosks_have_their_kiosk_key_rows() {
     for doc in [synthetic(), read_json("local/seed/demo.json")] {
@@ -487,7 +489,17 @@ fn keyed_kiosks_have_their_kiosk_key_rows() {
                 .find(|k| s(k, "fingerprint").as_deref() == Some(fingerprint.as_str()))
                 .unwrap_or_else(|| panic!("{} has no kiosk_key row", id(session)));
             assert_eq!(s(row, "session_id"), Some(id(session)));
-            assert_eq!(s(row, "public_key"), s(session, "public_key"));
+            assert!(
+                s(row, "public_key").is_some(),
+                "{}'s kiosk_key row has no public key",
+                id(session)
+            );
+            assert_eq!(
+                s(session, "public_key"),
+                None,
+                "{} keeps a public_key: it belongs on the kiosk_key row",
+                id(session)
+            );
         }
         for key in keys {
             let holder = s(key, "session_id").expect("a seeded key row is bound");

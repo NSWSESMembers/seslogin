@@ -218,7 +218,7 @@ The `start_time` sort key across the location/person GSIs means DynamoDB returns
 
 ### `{prefix}session`
 
-Kiosk sessions. Every kiosk enrols by QR code and holds a key: `public_key`, `key_fingerprint` and `key_expires_at`. It authenticates each request by signature (`SLKey`, see `api/src/session_key.rs`). Kiosks once set up with the removed 6-digit setup code ran on a session JWT. They converted themselves to key auth before JWTs were refused, and `cli session purge-legacy` (since removed) soft-deleted the rest.
+Kiosk sessions. Every kiosk enrols by QR code and holds a key: `key_fingerprint` and `key_expires_at`, with the key's public half on its `kiosk_key` row. It authenticates each request by signature (`SLKey`, see `api/src/session_key.rs`). Kiosks once set up with the removed 6-digit setup code ran on a session JWT. They converted themselves to key auth before JWTs were refused, and `cli session purge-legacy` (since removed) soft-deleted the rest.
 
 | Attribute         | Type | Role                                                                  |
 | ----------------- | ---- | --------------------------------------------------------------------- |
@@ -245,8 +245,8 @@ There is no `code-index`, `active-super-index` or `legacy_id-index`. Setup codes
 **Non-obvious attributes:**
 
 - `active` (N) — `1` on live rows; absent on deleted ones
-- `public_key` (S) — base64 SPKI DER of the kiosk's P-256 key; dropped when the key is released or the session deleted
-- `key_fingerprint` (S) — hex SHA-256 of `public_key`; dropped with it
+- `key_fingerprint` (S) — hex SHA-256 of the kiosk's P-256 public key (its SPKI DER), which is on the key's `kiosk_key` row; dropped when the key is released or the session deleted
+- `public_key` (S) — no longer written. Rows from before plans/kiosk-key-binding.md step 4.3b carried the key here; `cli session remove-public-keys` clears it, and every key write removes it
 - `key_expires_at` (N) — Unix seconds after which signed requests stop authenticating. Slid forward to now + 14 days by the throttled `last_contact` refresh, and set to a short window by `bindKioskDevice` reactivating the kiosk
 - `key_released_at` (N) — set when the session's key was handed to a new session enrolled from the same device (`ReleaseKey`). Such a row can never come back online
 - `retired_at` (N) — set when `SessionUpdateShape::Retire` hid a session that had been unusable for more than 14 days (see `api/src/session_retire.rs`). The row is otherwise like an admin delete — no `active` or key fields — and this is what tells the two apart
@@ -288,7 +288,7 @@ No GSIs. Native TTL on `ttl`.
 
 **Non-obvious attributes:**
 
-- `public_key` (S) — base64 SPKI DER of the device's P-256 key, as `session.public_key`
+- `public_key` (S) — base64 SPKI DER of the device's P-256 key. The only copy: sign-in checks signatures with it
 - `session_id` (S) — the session holding this key. Present **if and only if** the key is bound. When the plan is done, `kiosk_key(f).session_id = s` exactly when `session(s).key_fingerprint = f` and `s` is active, and both sides are written in one transaction
 - `bound_at` (N) — when it was bound
 - `requested_at` (N), `request_expires_at` (N) — when the device last published the key from its QR screen (`submitEnrollmentKey`), and 30 minutes after. The device is asking to be set up while `request_expires_at` is in the future. A request never changes `session_id`
