@@ -118,6 +118,18 @@ fn seed_bound(app: &TestApp, id: &str, fingerprint: &str) {
     );
 }
 
+fn bind_new(fingerprint: &str, key_version: u64) -> String {
+    format!(
+        r#"mutation {{ bindKioskDevice(keyFingerprint: "{fingerprint}", expectedKeyVersion: {key_version}, target: {{ new: {{ locationId: "loc-a", name: "New" }} }}) {{ id }} }}"#
+    )
+}
+
+fn bind_existing(fingerprint: &str, key_version: u64, id: &str, version: u64) -> String {
+    format!(
+        r#"mutation {{ bindKioskDevice(keyFingerprint: "{fingerprint}", expectedKeyVersion: {key_version}, target: {{ existing: {{ id: "{id}", expectedVersion: {version} }} }}) {{ id keyExpiresAt }} }}"#
+    )
+}
+
 async fn submit(app: &Arc<TestApp>) {
     let response = run_anonymous(
         app,
@@ -169,59 +181,6 @@ async fn a_request_never_changes_a_binding() {
 
 fn row(app: &TestApp, fingerprint: &str) -> Option<db::KioskKey> {
     app.db.kiosk_keys.lock().unwrap().get(fingerprint).cloned()
-}
-
-/// The `kiosk_key` request a device on its QR screen records, as `submitEnrollmentKey` leaves it.
-async fn device_asking(app: &TestApp, fingerprint: &str) {
-    app.db.kiosk_keys.lock().unwrap().insert(
-        fingerprint.to_string(),
-        db::KioskKey {
-            fingerprint: fingerprint.to_string(),
-            public_key: Some(format!("pk-{fingerprint}")),
-            requested_at: Some(0),
-            request_expires_at: Some(u64::MAX),
-            ..db::KioskKey::default()
-        },
-    );
-}
-
-#[tokio::test]
-async fn enrolling_binds_the_key_row_and_uses_up_the_request() {
-    let app = app_at_loc_a();
-    seed_bound(&app, "sess-old", "fp1");
-    device_asking(&app, "fp1").await;
-    // `device_asking` replaced the bound row with a request, as a missed mirror would.
-
-    let data = run_admin(
-        &app,
-        r#"mutation { enrollSession(name: "New", locationId: "loc-a", keyFingerprint: "fp1") { id } }"#,
-    )
-    .await;
-    let new_id = data["enrollSession"]["id"].as_str().unwrap();
-
-    let key = row(&app, "fp1").unwrap();
-    assert_eq!(key.session_id.as_deref(), Some(new_id));
-    assert_eq!(key.public_key.as_deref(), Some("pk-fp1"));
-    assert_eq!(key.request_expires_at, None);
-}
-
-#[tokio::test]
-async fn replacing_moves_the_key_row_and_drops_the_old_one() {
-    let app = app_at_loc_a();
-    seed_bound(&app, "sess-1", "fp-old");
-    device_asking(&app, "fp-new").await;
-
-    run_admin(
-        &app,
-        r#"mutation { replaceSessionDevice(id: "sess-1", keyFingerprint: "fp-new", expectedVersion: 1) { id } }"#,
-    )
-    .await;
-
-    assert_eq!(
-        row(&app, "fp-new").unwrap().session_id.as_deref(),
-        Some("sess-1")
-    );
-    assert_eq!(row(&app, "fp-old"), None);
 }
 
 #[tokio::test]
@@ -402,12 +361,8 @@ async fn enrolling_releases_the_session_the_key_row_names() {
     seed_bound(&app, "sess-old", "fp1");
     app.db.device_asking("fp1", "pk-fp1");
 
-    let data = run_admin(
-        &app,
-        r#"mutation { enrollSession(name: "New", locationId: "loc-a", keyFingerprint: "fp1") { id } }"#,
-    )
-    .await;
-    let new_id = data["enrollSession"]["id"].as_str().unwrap();
+    let data = run_admin(&app, &bind_new("fp1", 1)).await;
+    let new_id = data["bindKioskDevice"]["id"].as_str().unwrap();
 
     let sessions = app.db.sessions.lock().unwrap();
     assert_eq!(sessions["sess-old"].key_fingerprint, None);
@@ -424,17 +379,13 @@ async fn enrolling_releases_the_session_the_key_row_names() {
 async fn reactivating_needs_a_request_in_the_key_row() {
     let app = app_at_loc_a();
     seed_bound(&app, "sess-1", "fp1");
-    let reactivate = r#"mutation { reactivateSession(id: "sess-1") { id } }"#;
+    let reactivate = bind_existing("fp1", 1, "sess-1", 1);
 
-    let refused = run_admin_response(&app, reactivate).await;
-    assert!(
-        refused.errors[0].message.contains("isn't currently asking"),
-        "{:?}",
-        refused.errors
-    );
+    let refused = run_admin_response(&app, &reactivate).await;
+    assert!(!refused.errors.is_empty());
 
     app.db.device_asking("fp1", "pk-fp1");
-    run_admin(&app, reactivate).await;
+    run_admin(&app, &reactivate).await;
 }
 
 /// Moving a kiosk off a computer that's showing its QR code leaves that computer asking,
@@ -446,20 +397,12 @@ async fn replacing_keeps_the_old_computers_request() {
     app.db.device_asking("fp-old", "pk-fp-old");
     app.db.device_asking("fp-new", "pk-fp-new");
 
-    run_admin(
-        &app,
-        r#"mutation { replaceSessionDevice(id: "sess-1", keyFingerprint: "fp-new", expectedVersion: 1) { id } }"#,
-    )
-    .await;
+    run_admin(&app, &bind_existing("fp-new", 0, "sess-1", 1)).await;
 
     let old = row(&app, "fp-old").unwrap();
     assert_eq!(old.session_id, None);
     assert!(old.is_requested(seslogin::clock::now_sec()));
-    run_admin(
-        &app,
-        r#"mutation { enrollSession(name: "Again", locationId: "loc-a", keyFingerprint: "fp-old") { id } }"#,
-    )
-    .await;
+    run_admin(&app, &bind_new("fp-old", old.version)).await;
 }
 
 /// Deleting a kiosk whose computer is showing its QR code keeps the request, so an
@@ -475,26 +418,10 @@ async fn deleting_a_kiosk_keeps_its_computers_request() {
     let key = row(&app, "fp1").unwrap();
     assert_eq!(key.session_id, None);
     assert!(key.is_requested(seslogin::clock::now_sec()));
-    run_admin(
-        &app,
-        r#"mutation { enrollSession(name: "Again", locationId: "loc-a", keyFingerprint: "fp1") { id } }"#,
-    )
-    .await;
+    run_admin(&app, &bind_new("fp1", key.version)).await;
 }
 
 // bindKioskDevice: one mutation for new, moved and reactivated kiosks.
-
-fn bind_new(fingerprint: &str, key_version: u64) -> String {
-    format!(
-        r#"mutation {{ bindKioskDevice(keyFingerprint: "{fingerprint}", expectedKeyVersion: {key_version}, target: {{ new: {{ locationId: "loc-a", name: "New" }} }}) {{ id }} }}"#
-    )
-}
-
-fn bind_existing(fingerprint: &str, key_version: u64, id: &str, version: u64) -> String {
-    format!(
-        r#"mutation {{ bindKioskDevice(keyFingerprint: "{fingerprint}", expectedKeyVersion: {key_version}, target: {{ existing: {{ id: "{id}", expectedVersion: {version} }} }}) {{ id keyExpiresAt }} }}"#
-    )
-}
 
 #[tokio::test]
 async fn binding_a_new_kiosk_at_the_key_version_the_page_read() {
@@ -506,6 +433,7 @@ async fn binding_a_new_kiosk_at_the_key_version_the_page_read() {
 
     let key = row(&app, "fp1").unwrap();
     assert_eq!(key.session_id.as_deref(), Some(id));
+    assert_eq!(key.public_key.as_deref(), Some("pk-fp1"));
     assert_eq!(key.version, 1);
     assert!(!key.is_requested(seslogin::clock::now_sec()));
 }

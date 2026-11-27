@@ -243,7 +243,7 @@ There is no `code-index`, `active-super-index` or `legacy_id-index`. Setup codes
 - `active` (N) — `1` on live rows; absent on deleted ones
 - `public_key` (S) — base64 SPKI DER of the kiosk's P-256 key; dropped when the key is released or the session deleted
 - `key_fingerprint` (S) — hex SHA-256 of `public_key`; dropped with it
-- `key_expires_at` (N) — Unix seconds after which signed requests stop authenticating. Slid forward to now + 14 days by the throttled `last_contact` refresh, and set to a short window by `reactivateSession`
+- `key_expires_at` (N) — Unix seconds after which signed requests stop authenticating. Slid forward to now + 14 days by the throttled `last_contact` refresh, and set to a short window by `bindKioskDevice` reactivating the kiosk
 - `key_released_at` (N) — set when the session's key was handed to a new session enrolled from the same device (`ReleaseKey`). Such a row can never come back online
 - `retired_at` (N) — set when `SessionUpdateShape::Retire` hid a session that had been unusable for more than 14 days (see `api/src/session_retire.rs`). The row is otherwise like an admin delete — no `active` or key fields — and this is what tells the two apart
 - `last_contact` (N) — Unix timestamp of the last authenticated request, refreshed at most once per `LAST_CONTACT_REFRESH_SECS`
@@ -260,7 +260,7 @@ There is no `code-index`, `active-super-index` or `legacy_id-index`. Setup codes
 | State        | How it gets there                                               | `active-location_id-index` | `key_fingerprint-index` | Can authenticate                            | Unusable since                            |
 | ------------ | --------------------------------------------------------------- | -------------------------- | ----------------------- | ------------------------------------------- | ----------------------------------------- |
 | Live key     | Enrolled, and the kiosk checked in within 14 days               | yes                        | yes                     | yes                                         | —                                         |
-| Expired key  | No contact for 14 days                                          | yes                        | yes                     | no, but an admin can `reactivateSession` it | `key_expires_at`                          |
+| Expired key  | No contact for 14 days                                          | yes                        | yes                     | no, but an admin can reactivate it          | `key_expires_at`                          |
 | Released key | Its device re-enrolled as another session (`ReleaseKey`)        | yes                        | —                       | no, never again                             | `key_released_at`                         |
 | Deleted      | An admin deleted it (`Delete` removes `active` and keys)        | —                          | —                       | no                                          | `updated_at`                              |
 | Retired      | Unusable for more than 14 days (`Retire`, see `session_retire`) | —                          | —                       | no                                          | (`retired_at` records when it was hidden) |

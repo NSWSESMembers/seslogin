@@ -3642,7 +3642,7 @@ impl db::Handler for Handler {
                 // `key_released_at` marks it as a leftover that can never come back
                 // online; `Session::is_live` reads that.
                 //
-                // The condition keeps this honest against a race — `reactivateSession`, or
+                // The condition keeps this honest against a race — a reactivation, or
                 // another admin enrolling the same device: release only while the row still
                 // holds *this* fingerprint. A conditional-check failure surfaces as
                 // `NotFound`, which the caller reads as "this key has already moved on".

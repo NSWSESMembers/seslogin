@@ -704,22 +704,6 @@ type MutationRoot {
 		"""
 		expectedKeyVersion: Int!,		target: KioskBindTarget!
 	): Session!
-	"""
-	Set the device up as a new kiosk. Superseded by `bindKioskDevice`, and
-	kept until the web app has moved to it (plans/kiosk-key-binding.md, phase 4).
-	Binds at the key's version as read now, with no check on what the page saw.
-	"""
-	enrollSession(name: String!, locationId: ID!, config: String, healthcheckUrl: String, keyFingerprint: String!): Session!
-	"""
-	Move an existing kiosk to the device. Superseded by `bindKioskDevice`,
-	and kept until the web app has moved to it (plans/kiosk-key-binding.md, phase 4).
-	"""
-	replaceSessionDevice(		id: ID!,		keyFingerprint: String!,
-		"""
-		The kiosk's `version` when the admin chose it. Refused if it has changed since, so the admin decides with what is true now (eg that it isn't back online).
-		"""
-		expectedVersion: Int!
-	): Session!
 	createApiToken(name: String!, locationGrants: [String!]!, readOnly: Boolean!, expiresAt: Int): CreateApiTokenResult!
 	updateApiToken(id: ID!, name: String!, locationGrants: [String!]!, readOnly: Boolean!, expiresAt: Int): ApiToken!
 	revokeApiToken(id: ID!): Boolean!
@@ -781,18 +765,6 @@ type MutationRoot {
 	"""
 	finishTallyPasskeySetup(ticket: String!, challengeId: String!, credentialJson: String!): String!
 	deleteSession(id: ID!): Boolean!
-	"""
-	Bring back a QR-enrolled kiosk that expired after two weeks offline, without
-	deleting and re-enrolling it — it keeps its name, config and healthcheck URL.
-	
-	Only succeeds while the kiosk is switched on and showing its enrollment QR screen,
-	and only grants a short window: the kiosk must come back with one signed request,
-	which restores its normal two-week window. Otherwise the grant simply lapses.
-	
-	Superseded by `bindKioskDevice` with the kiosk as an existing target,
-	and kept until the web app has moved to it (plans/kiosk-key-binding.md, phase 4).
-	"""
-	reactivateSession(id: ID!): Session!
 	createLocation(name: String!, nitcEnabled: Int): Location!
 	updateLocation(id: ID!, name: String!, enabled: Boolean!, nitcEnabled: Int, nitcCompleteOnExport: Boolean, gamificationEnabled: Boolean, badgeEmailsEnabled: Boolean): Location!
 	createCategory(		name: String!,		isVirtual: Boolean!,		nitcGroupId: String,		nitcParticipantType: String,
@@ -1659,9 +1631,9 @@ type Session {
 	"""
 	keyFingerprint: String
 	"""
-	Whether `reactivateSession` would succeed right now: a QR-enrolled kiosk that has
-	expired *and* is currently switched on showing its enrollment QR screen. Drives the
-	Reactivate button in the admin kiosk list, so it is only offered when it will work.
+	Whether scanning the kiosk's QR code would bring it back right now: a QR-enrolled
+	kiosk that has expired *and* is currently switched on showing its QR screen, so
+	`bindKioskDevice` with it as the existing target would reactivate it.
 	"""
 	reactivatable: Boolean!
 	createdAt: Int
