@@ -288,7 +288,7 @@ ready-made user token for each, a key-enrolled kiosk session at Test A Unit
 with the 99 NITC groups they reference. Neither unit name contains the other, so a selector
 matching on name text cannot hit both.
 
-`TestAKiosk02` holds the public half of a fixed P-256 keypair and signs each request with
+`TestAKiosk02` holds a fixed P-256 keypair (the public half on its `kiosk_key` row) and signs each request with
 the private half
 (`SLKey`, see `api/src/session_key.rs`); the private half is committed in
 `local/seed/kiosk-signing-key.json` — a throwaway key valid only against a local database.
