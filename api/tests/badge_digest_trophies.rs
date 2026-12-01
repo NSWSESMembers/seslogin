@@ -85,6 +85,8 @@ async fn a_week_of_trophy_changes_is_mailed_with_who_took_what() {
     let sent = app.mail.sent();
     assert_eq!(sent.len(), 1, "a digest goes out with no badges awarded");
     assert!(sent[0].html);
+    let text = sent[0].text.as_deref().expect("a plain-text part");
+    assert!(text.contains("The Kettle: now held by"), "{text}");
     let html = &sent[0].body;
     assert!(html.contains("Changed hands this week"), "{html}");
     assert!(html.contains("0 badge awards, 2 trophy changes"), "{html}");

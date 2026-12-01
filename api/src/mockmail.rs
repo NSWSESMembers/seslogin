@@ -20,8 +20,11 @@ pub const DIR_VAR: &str = "MOCK_MAIL_DIR";
 pub struct Email {
     pub to: String,
     pub subject: String,
+    /// The HTML when `html`, otherwise the plain text.
     pub body: String,
     pub html: bool,
+    /// The plain-text alternative an HTML message carries; `None` for plain text.
+    pub text: Option<String>,
 }
 
 /// Clones share one log, so a caller can read what the app's copy sent.
@@ -59,16 +62,22 @@ impl Handler {
         self.sent.lock().expect("mockmail lock").clear();
     }
 
-    fn record(&self, to: &str, subject: &str, body: &str, html: bool) -> Result<()> {
+    /// `text` is the plain-text alternative of an HTML message, or `None` for a
+    /// plain-text one (whose text is `body`).
+    fn record(&self, to: &str, subject: &str, body: &str, text: Option<&str>) -> Result<()> {
         let to = mail::resolve_recipient(to);
+        let html = text.is_some();
+        // The text part when there is one: it's what a person can read in a log.
+        let readable = text.unwrap_or(body);
         tracing::info!(
-            "mock mail to {to}: {subject}\n--- begin message ---\n{body}\n--- end message ---"
+            "mock mail to {to}: {subject}\n--- begin message ---\n{readable}\n--- end message ---"
         );
         let email = Email {
             to,
             subject: subject.to_string(),
             body: body.to_string(),
             html,
+            text: text.map(str::to_string),
         };
         // One lock for the whole append, so the filename index and the vector
         // position can't disagree when two sends race.
@@ -77,16 +86,19 @@ impl Handler {
             // Best-effort would hide a typo'd MOCK_MAIL_DIR, and nothing here is on a
             // path where failing to write is better than saying so.
             std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-            let ext = if html { "html" } else { "txt" };
-            let path = dir.join(format!("{:04}-{}.{ext}", sent.len(), slug(subject)));
-            std::fs::write(
-                &path,
-                format!(
-                    "To: {}\nSubject: {}\n\n{}",
-                    email.to, email.subject, email.body
-                ),
-            )
-            .with_context(|| format!("writing {}", path.display()))?;
+            let stem = format!("{:04}-{}", sent.len(), slug(subject));
+            let mut files = vec![(if html { "html" } else { "txt" }, &email.body)];
+            if let Some(text) = &email.text {
+                files.push(("txt", text));
+            }
+            for (ext, content) in files {
+                let path = dir.join(format!("{stem}.{ext}"));
+                std::fs::write(
+                    &path,
+                    format!("To: {}\nSubject: {}\n\n{content}", email.to, email.subject),
+                )
+                .with_context(|| format!("writing {}", path.display()))?;
+            }
         }
         sent.push(email);
         Ok(())
@@ -105,15 +117,11 @@ fn slug(subject: &str) -> String {
 
 impl mail::Handler for Handler {
     async fn send_plain_text(&self, to: &str, subject: &str, content: &str) -> Result<()> {
-        self.record(to, subject, content, false)
+        self.record(to, subject, content, None)
     }
 
-    async fn send_html(&self, to: &str, subject: &str, html: &str) -> Result<()> {
-        self.record(to, subject, html, true)
-    }
-
-    async fn send_multipart(&self, to: &str, subject: &str, html: &str, _text: &str) -> Result<()> {
-        self.record(to, subject, html, true)
+    async fn send_multipart(&self, to: &str, subject: &str, html: &str, text: &str) -> Result<()> {
+        self.record(to, subject, html, Some(text))
     }
 }
 
@@ -135,8 +143,21 @@ mod tests {
                 subject: "Your SESLogin login code".into(),
                 body: "123456".into(),
                 html: false,
+                text: None,
             }]
         );
+    }
+
+    #[tokio::test]
+    async fn records_the_text_part_of_a_multipart_message() {
+        let m = Handler::new();
+        m.send_multipart("a@example.com", "Hi", "<p>Hi</p>", "Hi")
+            .await
+            .unwrap();
+        let sent = m.sent();
+        assert!(sent[0].html);
+        assert_eq!(sent[0].body, "<p>Hi</p>");
+        assert_eq!(sent[0].text.as_deref(), Some("Hi"));
     }
 
     #[test]
