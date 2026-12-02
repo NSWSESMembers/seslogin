@@ -364,5 +364,6 @@ If your unit has turned them on, SESLogin emails you at the end of a day you ear
 badge or take a trophy, at about 7 pm. One email covers everything you won that day,
 showing each badge and trophy and how you won it. Most trophies, and some badges, are
 worked out overnight, so they're in the next evening's email. It goes to the email
-address SES holds for you. If you'd rather not get these emails, ask your unit's
-administrators.
+address SES holds for you. If you'd rather not get these emails, follow the link at
+the bottom of one to [your email settings](email-settings.md#turning-badge-emails-off-or-on)
+and turn them off.

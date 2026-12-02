@@ -881,6 +881,7 @@ async fn multi_unit_app() -> Arc<TestApp> {
             deleted: None,
             missing_since: None,
             signed_in_reminders_off_at: None,
+            badge_emails_off_at: None,
             secondary_location_ids: vec!["loc-b".into()],
             created_at: Some(0),
             updated_at: Some(0),

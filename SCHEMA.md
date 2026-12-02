@@ -203,6 +203,10 @@ The `start_time` sort key across the location/person GSIs means DynamoDB returns
   signed in" reminder emails on their member settings page (`api/src/member_settings.rs`).
   Absent while they get them. Written only by `update_person`'s `SignedInReminders` shape.
   `sendPeriodEditLink` refuses an open entry's reminder while it is set.
+- `badge_emails_off_at` (N) — unix seconds at which the member turned off badge
+  congratulations emails on their member settings page. Absent while they get them.
+  Written only by `update_person`'s `BadgeEmails` shape; `badge_congrats` skips the member
+  while it is set.
 - `contact_feed` (S), `contact_key` (S) — left on some rows by the removed offline sync. Nothing reads them, and their index is gone
 - `email_key` (S) — `email` trimmed and lowercased (`db::email_key`), present exactly when
   `email` is. Written and removed with `email` by `update_person`'s `Email` shape. Several
@@ -378,7 +382,7 @@ Three kinds of row share the partition, told apart by the `sk` prefix:
 A generic key/value store with native TTL (`expires_at`). Items are namespaced by a `kind` discriminator: kiosk enrolment, WebAuthn challenges and the Tally assertion ids below.
 
 
-**Member settings tokens** (`kind` = `member_settings`) are the `slms_` tokens that open a member's own settings page. The `id` is `member_settings_<sha256 hex of the token>` (never the token), and `payload` is JSON `{person_id, auth_expires_at, issued_at}`. The token works until `auth_expires_at` (2 weeks for a reminder email's link, 1 day after signing in with a code), checked in code; `expires_at` is 7 days later, so TTL lag never decides. Signing out deletes the row.
+**Member settings tokens** (`kind` = `member_settings`) are the `slms_` tokens that open a member's own settings page. The `id` is `member_settings_<sha256 hex of the token>` (never the token), and `payload` is JSON `{person_id, auth_expires_at, issued_at}`. The token works until `auth_expires_at` (2 weeks for the link in a reminder or badge congratulations email, 1 day after signing in with a code), checked in code; `expires_at` is 7 days later, so TTL lag never decides. Signing out deletes the row.
 
 **Tally assertion ids** (`kind` = `tally_assertion`) record that a Tally-signed assertion (`jti`) has been used, so it can't be replayed. The `id` is `tally_assertion_jti_<sha256 hex of "<iss>|<jti>">` and `payload` is empty. The row is written with a PutItem conditional on `attribute_not_exists(id)`, so of two racing uses exactly one succeeds, and `expires_at` is the assertion's `exp` plus 60 seconds, after which the assertion would be refused as expired anyway.
 

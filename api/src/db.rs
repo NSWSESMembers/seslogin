@@ -221,6 +221,10 @@ pub struct Person {
     /// on their member settings page (`member_settings`), or `None` while they get
     /// them. Written only by `PersonUpdateShape::SignedInReminders`.
     pub signed_in_reminders_off_at: Option<u64>,
+    /// Unix seconds at which the member turned off badge congratulations emails
+    /// (`badge_congrats`) on their member settings page, or `None` while they get them.
+    /// Written only by `PersonUpdateShape::BadgeEmails`.
+    pub badge_emails_off_at: Option<u64>,
     /// The other units the member is a volunteer at, by location id, sorted: those of
     /// their `person_unit` rows that are one of our locations and carry a Volunteer
     /// assignment (`membership_type`), less `location_id` as it stood when written.
@@ -293,6 +297,11 @@ pub enum PersonUpdateShape<'a> {
     /// The member's own choice on their settings page: `Some` (when) turns off
     /// "still signed in" reminder emails, `None` turns them back on.
     SignedInReminders {
+        off_at: Option<u64>,
+    },
+    /// The member's own choice on their settings page: `Some` (when) turns off badge
+    /// congratulations emails, `None` turns them back on.
+    BadgeEmails {
         off_at: Option<u64>,
     },
     /// Replaces the whole badge state, but only if the stored state is still exactly
@@ -1764,6 +1773,7 @@ mod tests {
             deleted: None,
             missing_since: None,
             signed_in_reminders_off_at: None,
+            badge_emails_off_at: None,
             secondary_location_ids: secondary.iter().map(|s| s.to_string()).collect(),
             created_at: None,
             updated_at: None,

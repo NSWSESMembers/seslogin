@@ -1641,12 +1641,14 @@ impl<A: App + HasDb + HasQueues + HasMail + HasRealtime + Send + Sync + 'static>
     }
 
     /// Change a member's own settings, by the `slms_` token for their settings page.
+    /// Each setting left out is left as it is.
     async fn update_member_settings(
         &self,
         token: String,
-        signed_in_reminders: bool,
+        signed_in_reminders: Option<bool>,
+        badge_emails: Option<bool>,
     ) -> Result<super::member_settings::MemberSettings> {
-        super::member_settings::update(&*self.app, &token, signed_in_reminders).await
+        super::member_settings::update(&*self.app, &token, signed_in_reminders, badge_emails).await
     }
 
     /// End an `slms_` token, signing out of the member settings page. Always true.

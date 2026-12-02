@@ -1,5 +1,6 @@
 //! The member settings page (`member_settings`): signing in with an emailed code,
-//! reading and changing the "still signed in" reminder setting by token, and the
+//! reading and changing the "still signed in" reminder and badge email settings by
+//! token, and the
 //! settings link every reminder email carries. Turnstile is left to
 //! `requestMemberSettingsCode`'s own check; these call `member_settings::send_code`
 //! directly.
@@ -189,6 +190,46 @@ async fn signing_in_with_a_code_reads_and_changes_the_setting() {
     )
     .await;
     assert_eq!(error_code(&again).as_deref(), Some("BAD_REQUEST"));
+}
+
+#[tokio::test]
+async fn badge_emails_are_changed_on_their_own() {
+    let app = app();
+    let token = member_settings::issue_token(&app.db, "alice", 60)
+        .await
+        .unwrap();
+    const BADGES: &str = "mutation($token: String!, $on: Boolean!) {
+        updateMemberSettings(token: $token, badgeEmails: $on) { signedInReminders badgeEmails } }";
+
+    let resp = run(&app, None, BADGES, json!({ "token": token, "on": false })).await;
+    assert!(resp.errors.is_empty(), "{:?}", resp.errors);
+    assert_eq!(
+        resp.data.into_json().unwrap()["updateMemberSettings"],
+        json!({ "signedInReminders": true, "badgeEmails": false })
+    );
+    let off_at = person(&app, "alice").badge_emails_off_at;
+    assert!(off_at.is_some());
+    assert_eq!(person(&app, "alice").signed_in_reminders_off_at, None);
+
+    // Changing the other setting leaves this one as it is.
+    run(&app, None, UPDATE, json!({ "token": token, "on": false })).await;
+    let alice = person(&app, "alice");
+    assert_eq!(alice.badge_emails_off_at, off_at);
+    assert!(alice.signed_in_reminders_off_at.is_some());
+    let resp = run(
+        &app,
+        None,
+        "query($token: String!) { memberSettings(token: $token) { signedInReminders badgeEmails } }",
+        json!({ "token": token }),
+    )
+    .await;
+    assert_eq!(
+        resp.data.into_json().unwrap()["memberSettings"],
+        json!({ "signedInReminders": false, "badgeEmails": false })
+    );
+
+    run(&app, None, BADGES, json!({ "token": token, "on": true })).await;
+    assert_eq!(person(&app, "alice").badge_emails_off_at, None);
 }
 
 #[tokio::test]

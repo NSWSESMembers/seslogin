@@ -7,7 +7,8 @@
 //! - `requestMemberSettingsCode(email, turnstileToken)` emails a sign-in code, if
 //!   that email signs a member in; it answers `true` either way.
 //! - `signInToMemberSettings(email, code)` redeems it for a token.
-//! - `updateMemberSettings(token, signedInReminders)` saves a change.
+//! - `updateMemberSettings(token, signedInReminders, badgeEmails)` saves a change;
+//!   a setting left out is left as it is.
 //! - `signOutOfMemberSettings(token)` ends a token.
 
 use anyhow::Result;
@@ -30,6 +31,9 @@ pub struct MemberSettings {
     pub email: Option<String>,
     /// Whether they get an email when they've forgotten to sign out.
     pub signed_in_reminders: bool,
+    /// Whether they get an email when they earn a badge or take a trophy, should
+    /// one of their units send them.
+    pub badge_emails: bool,
 }
 
 impl From<&db::Person> for MemberSettings {
@@ -39,6 +43,7 @@ impl From<&db::Person> for MemberSettings {
             last_name: p.last_name.clone(),
             email: p.email.clone(),
             signed_in_reminders: p.signed_in_reminders_off_at.is_none(),
+            badge_emails: p.badge_emails_off_at.is_none(),
         }
     }
 }
@@ -95,43 +100,66 @@ pub(super) async fn sign_in<A: HasDb>(app: &A, email: &str, code: &str) -> Resul
 pub(super) async fn update<A: HasDb>(
     app: &A,
     token: &str,
-    signed_in_reminders: bool,
+    signed_in_reminders: Option<bool>,
+    badge_emails: Option<bool>,
 ) -> Result<MemberSettings> {
-    let person = resolve(app, token).await?;
-    let off_at = if signed_in_reminders {
-        None
-    } else {
-        // Keep the original time when it is already off.
-        Some(
-            person
-                .signed_in_reminders_off_at
-                .unwrap_or_else(crate::clock::now_sec),
+    let mut person = resolve(app, token).await?;
+    // The request carried no credentials, so a change is recorded as the member the
+    // token is for.
+    let audit_context = || {
+        AuditContext::new(
+            Actor::Member {
+                person_id: person.id.clone(),
+                via: Some(member_settings::AUDIT_VIA.to_string()),
+            },
+            audit::current_ip(),
         )
     };
-    if off_at != person.signed_in_reminders_off_at {
-        // The request carried no credentials, so it is recorded as the member the
-        // token is for.
-        let actor = Actor::Member {
-            person_id: person.id.clone(),
-            via: Some(member_settings::AUDIT_VIA.to_string()),
-        };
-        audit::scope(
-            AuditContext::new(actor, audit::current_ip()),
-            app.db().update_person(
-                &person.id,
-                db::PersonUpdateShape::SignedInReminders { off_at },
-            ),
-        )
-        .await?;
-        info!(
-            person_id = %person.id, signed_in_reminders,
-            "member settings: signed-in reminders changed"
-        );
+    if let Some(on) = signed_in_reminders {
+        let off_at = turned_off_at(on, person.signed_in_reminders_off_at);
+        if off_at != person.signed_in_reminders_off_at {
+            audit::scope(
+                audit_context(),
+                app.db().update_person(
+                    &person.id,
+                    db::PersonUpdateShape::SignedInReminders { off_at },
+                ),
+            )
+            .await?;
+            info!(
+                person_id = %person.id, signed_in_reminders = on,
+                "member settings: signed-in reminders changed"
+            );
+        }
+        person.signed_in_reminders_off_at = off_at;
     }
-    Ok(MemberSettings {
-        signed_in_reminders,
-        ..MemberSettings::from(&person)
-    })
+    if let Some(on) = badge_emails {
+        let off_at = turned_off_at(on, person.badge_emails_off_at);
+        if off_at != person.badge_emails_off_at {
+            audit::scope(
+                audit_context(),
+                app.db()
+                    .update_person(&person.id, db::PersonUpdateShape::BadgeEmails { off_at }),
+            )
+            .await?;
+            info!(
+                person_id = %person.id, badge_emails = on,
+                "member settings: badge emails changed"
+            );
+        }
+        person.badge_emails_off_at = off_at;
+    }
+    Ok(MemberSettings::from(&person))
+}
+
+/// The stored "turned off at" for a setting the member wants `on`: `None` when on,
+/// else when it was turned off, keeping the original time if it already was.
+fn turned_off_at(on: bool, current: Option<u64>) -> Option<u64> {
+    if on {
+        None
+    } else {
+        Some(current.unwrap_or_else(crate::clock::now_sec))
+    }
 }
 
 pub(super) async fn sign_out<A: HasDb>(app: &A, token: &str) -> Result<bool> {

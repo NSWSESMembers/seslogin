@@ -873,6 +873,7 @@ mod tests {
                 deleted: None,
                 missing_since: None,
                 signed_in_reminders_off_at: None,
+                badge_emails_off_at: None,
                 secondary_location_ids: vec![],
                 created_at: None,
                 updated_at: None,
