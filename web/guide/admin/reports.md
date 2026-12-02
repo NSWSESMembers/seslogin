@@ -130,7 +130,9 @@ turn it on or off: use **Help/Feedback?** at the bottom of any admin page, or em
   SES don't get one.
 - It covers all of your members, including those whose primary unit is elsewhere. A
   member is emailed if any of their units has it turned on.
-- There is no unsubscribe link, and turning it off stops the emails for the whole unit.
+- Each email ends with a link to the member's own email settings, where they can turn
+  these emails off for themselves. Turning the unit setting off stops them for the
+  whole unit.
 
 The kiosk guide tells members [what the email covers](../kiosk/badges.md#congratulations-emails).
 

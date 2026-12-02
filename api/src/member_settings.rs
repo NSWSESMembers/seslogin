@@ -1,13 +1,15 @@
 //! The member settings page: a standalone page (`web/src/member/`, at
-//! `/member/settings`) where a member manages their own email preferences, today
-//! whether they get "still signed in" reminder emails. It is not the admin site and
+//! `/member/settings`) where a member manages their own email preferences: whether
+//! they get "still signed in" reminder emails and badge congratulations emails
+//! ([`crate::badge_congrats`]). It is not the admin site and
 //! not Tally: nothing here issues an admin session or an OAuth grant.
 //!
 //! A member reaches it with a member settings token (`slms_`), which grants access to
 //! exactly one member's settings and nothing else. There are two ways to get one:
 //!
-//! - **The link in a reminder email.** `sendPeriodEditLink` mints one valid for
-//!   [`LINK_LIFETIME_S`] (two weeks) and puts it in the email ([`settings_url`]).
+//! - **The link in an email.** `sendPeriodEditLink` (reminders) and `badge_congrats`
+//!   (congratulations) mint one valid for [`LINK_LIFETIME_S`] (two weeks) and put it
+//!   in the email ([`settings_url`]).
 //! - **Signing in with an emailed code** at `/member/sign-in`: the member types their
 //!   service email ([`send_code`]), and the code they are sent is redeemed for a
 //!   token valid for [`SIGN_IN_LIFETIME_S`] ([`sign_in`]). An email signs in only
@@ -39,7 +41,7 @@ use crate::mail::Handler as _;
 pub const TOKEN_PREFIX: &str = "slms_";
 /// Random bytes in a token: 128 bits, as a period link's.
 const TOKEN_BYTES: usize = 16;
-/// How long the link in a reminder email works: two weeks.
+/// How long the link in a reminder or badge congratulations email works: two weeks.
 pub const LINK_LIFETIME_S: u64 = 14 * 24 * 60 * 60;
 /// How long signing in with a code lasts.
 pub const SIGN_IN_LIFETIME_S: u64 = 24 * 60 * 60;

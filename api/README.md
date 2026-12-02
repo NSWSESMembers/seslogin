@@ -655,7 +655,10 @@ emails each member what they won: every badge awarded to them in the last 3 days
 wherever they earned it, and every trophy they took at a unit of theirs in that time and
 still hold, with who they took it from. A member is mailed when any of their units
 (primary or secondary) has gamification and `badge_emails_enabled` on, which is off by
-default, at the email directory sync stored for them; no email, no message. The 3-day
+default, at the email directory sync stored for them; no email, no message. A member who
+turned them off on their member settings page (`Person.badge_emails_off_at`) is skipped,
+and each email ends with a link to that page (an `slms_` token good for 2 weeks, minted
+only when the email is sent, so a dry run shows a placeholder). The 3-day
 look-back covers `badge-nightly` dating a badge back to the sign-in that earned it and a
 missed run, and an `ephemeral_state` record per member (`badge-congrats:<person id>`,
 kept 7 days) lists what has been mailed, so each win is mailed once. The record is written
@@ -860,8 +863,9 @@ Sizes are bounded (2 KB per header, 128 characters per field, 256 for the user a
 
 A standalone page where a member manages their own email settings
 (`api/src/member_settings.rs`, `graphql/member_settings.rs`, `web/src/member/`):
-today, whether they get "still signed in" reminder emails, stored as
-`Person.signed_in_reminders_off_at`. It is neither the admin site nor Tally, and
+whether they get "still signed in" reminder emails
+(`Person.signed_in_reminders_off_at`) and badge congratulations emails
+(`Person.badge_emails_off_at`). It is neither the admin site nor Tally, and
 issues neither an admin session nor an OAuth grant.
 
 Access is an `slms_` token for one member, passed as a GraphQL **argument**
@@ -869,7 +873,8 @@ Access is an `slms_` token for one member, passed as a GraphQL **argument**
 other field. It is stored hashed in `ephemeral_state` (see SCHEMA.md). A member
 gets one two ways:
 
-- **A reminder email's link.** `sendPeriodEditLink` ends both of its emails with
+- **An email's link.** `sendPeriodEditLink` ends both of its emails, and
+  `badge_congrats` ends each congratulations email, with
   `<WEB_BASE_URL>/member/settings#token=<slms_…>&email=<email>`, a token good for
   2 weeks. The email rides along in the fragment (which no server sees) so that
   an expired link can send the member to `/member/sign-in` with it filled in.
@@ -879,8 +884,9 @@ gets one two ways:
   redeems it for a token good for 1 day. Codes share the `login_code` table, its
   10-minute expiry, 30-second resend limit and 5 attempts.
 
-`memberSettings(token)` reads, `updateMemberSettings(token, signedInReminders)`
-writes (audited as the member, `via: member_settings`) and
+`memberSettings(token)` reads, `updateMemberSettings(token, signedInReminders,
+badgeEmails)` writes whichever settings are given (audited as the member,
+`via: member_settings`) and
 `signOutOfMemberSettings(token)` deletes the token. An expired, unknown or
 signed-out token, or a deleted member's, fails with `UNAUTHENTICATED`.
 

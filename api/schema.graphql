@@ -549,6 +549,11 @@ type MemberSettings {
 	Whether they get an email when they've forgotten to sign out.
 	"""
 	signedInReminders: Boolean!
+	"""
+	Whether they get an email when they earn a badge or take a trophy, should
+	one of their units send them.
+	"""
+	badgeEmails: Boolean!
 }
 
 type MutationRoot {
@@ -577,8 +582,9 @@ type MutationRoot {
 	signInToMemberSettings(email: String!, code: String!): String!
 	"""
 	Change a member's own settings, by the `slms_` token for their settings page.
+	Each setting left out is left as it is.
 	"""
-	updateMemberSettings(token: String!, signedInReminders: Boolean!): MemberSettings!
+	updateMemberSettings(token: String!, signedInReminders: Boolean, badgeEmails: Boolean): MemberSettings!
 	"""
 	End an `slms_` token, signing out of the member settings page. Always true.
 	"""

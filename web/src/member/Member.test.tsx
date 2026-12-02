@@ -14,6 +14,7 @@ const endpoint = graphql.link(getGraphQLEndpoint());
 
 const GOOD = "slms_good";
 let remindersOn = true;
+let badgeEmailsOn = true;
 const updates: Record<string, unknown>[] = [];
 const signOuts: Record<string, unknown>[] = [];
 
@@ -32,6 +33,7 @@ const settings = () => ({
   lastName: "Anderson",
   email: "alice@example.com",
   signedInReminders: remindersOn,
+  badgeEmails: badgeEmailsOn,
 });
 
 const server = setupServer(
@@ -43,7 +45,10 @@ const server = setupServer(
   endpoint.mutation("UpdateMemberSettings", ({ variables }) => {
     updates.push(variables);
     if (variables.token !== GOOD) return HttpResponse.json(UNAUTHENTICATED);
-    remindersOn = variables.signedInReminders as boolean;
+    if (typeof variables.signedInReminders === "boolean")
+      remindersOn = variables.signedInReminders;
+    if (typeof variables.badgeEmails === "boolean")
+      badgeEmailsOn = variables.badgeEmails;
     return HttpResponse.json({ data: { updateMemberSettings: settings() } });
   }),
   endpoint.mutation("SignOutOfMemberSettings", ({ variables }) => {
@@ -72,6 +77,7 @@ beforeAll(() => server.listen({ onUnhandledRequest: "error" }));
 afterEach(() => {
   server.resetHandlers();
   remindersOn = true;
+  badgeEmailsOn = true;
   updates.length = 0;
   signOuts.length = 0;
 });
@@ -110,6 +116,26 @@ describe("MemberSettings", () => {
     await screen.findByText("Saved.");
     expect(box).not.toBeChecked();
     expect(updates).toEqual([{ token: GOOD, signedInReminders: false }]);
+  });
+
+  it("turns badge emails off on their own", async () => {
+    const user = UserEvent.setup();
+    renderAt(`/member/settings#token=${GOOD}&email=alice%40example.com`);
+
+    const box = await screen.findByRole("checkbox", {
+      name: /email me when i earn a badge or trophy/i,
+    });
+    expect(box).toBeChecked();
+
+    await user.click(box);
+    await screen.findByText("Saved.");
+    expect(box).not.toBeChecked();
+    expect(
+      screen.getByRole("checkbox", {
+        name: /remind me when i forget to sign out/i,
+      }),
+    ).toBeChecked();
+    expect(updates).toEqual([{ token: GOOD, badgeEmails: false }]);
   });
 
   it("sends an expired link to sign in with the email filled in", async () => {

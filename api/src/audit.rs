@@ -447,6 +447,7 @@ fn person_fields(p: &Person) -> Fields {
             "signed_in_reminders_off_at",
             opt_num(p.signed_in_reminders_off_at),
         )
+        .with("badge_emails_off_at", opt_num(p.badge_emails_off_at))
         .with(
             "secondary_location_ids",
             string_set(&p.secondary_location_ids),
@@ -512,6 +513,9 @@ pub fn person_update_changes(
         }
         db::PersonUpdateShape::SignedInReminders { off_at } => {
             after.set("signed_in_reminders_off_at", opt_num(*off_at));
+        }
+        db::PersonUpdateShape::BadgeEmails { off_at } => {
+            after.set("badge_emails_off_at", opt_num(*off_at));
         }
         db::PersonUpdateShape::BadgeState { .. } => {}
         db::PersonUpdateShape::Undelete => {
@@ -2333,6 +2337,7 @@ mod tests {
             deleted: None,
             missing_since: None,
             signed_in_reminders_off_at: None,
+            badge_emails_off_at: None,
             secondary_location_ids: vec![],
             created_at: Some(1),
             updated_at: Some(1),

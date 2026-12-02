@@ -23,13 +23,17 @@ interface Settings {
   lastName: string;
   email: string | null;
   signedInReminders: boolean;
+  badgeEmails: boolean;
 }
 
-const FIELDS = "firstName lastName email signedInReminders";
+/** The settings a member can change; a save sends only the one changed. */
+type Change = Partial<Pick<Settings, "signedInReminders" | "badgeEmails">>;
+
+const FIELDS = "firstName lastName email signedInReminders badgeEmails";
 
 /**
  * A member's own settings page, at `/member/settings#token=...&email=...`. The
- * `slms_` token comes from the link in a reminder email (good for two weeks) or
+ * `slms_` token comes from the link in a reminder or badge email (good for two weeks) or
  * from signing in at `/member/sign-in`; once it stops working, the member is sent
  * to sign in again with their email filled in.
  *
@@ -101,7 +105,7 @@ function SettingsPage({ hash }: { hash: string }) {
 
   if (!settings) return <LoadingIndicator />;
 
-  async function save(signedInReminders: boolean) {
+  async function save(change: Change) {
     setSaving(true);
     setStatus(null);
     try {
@@ -109,15 +113,17 @@ function SettingsPage({ hash }: { hash: string }) {
         `
           mutation UpdateMemberSettings(
             $token: String!
-            $signedInReminders: Boolean!
+            $signedInReminders: Boolean
+            $badgeEmails: Boolean
           ) {
             updateMemberSettings(
               token: $token
               signedInReminders: $signedInReminders
+              badgeEmails: $badgeEmails
             ) { ${FIELDS} }
           }
         `,
-        { token, signedInReminders },
+        { token, ...change },
       );
       if (reply.data?.updateMemberSettings) {
         setSettings(reply.data.updateMemberSettings);
@@ -173,7 +179,7 @@ function SettingsPage({ hash }: { hash: string }) {
             className="mt-1.5 size-5 shrink-0"
             checked={settings.signedInReminders}
             disabled={saving}
-            onChange={(e) => void save(e.target.checked)}
+            onChange={(e) => void save({ signedInReminders: e.target.checked })}
           />
           <span>
             <strong>Remind me when I forget to sign out</strong>
@@ -181,6 +187,22 @@ function SettingsPage({ hash }: { hash: string }) {
             Your unit can email you when you're still signed in after you've
             left, with a link to finish signing out. Untick this to stop those
             emails.
+          </span>
+        </label>
+
+        <label className="mt-4 mb-2 flex items-start gap-3 text-lg">
+          <input
+            type="checkbox"
+            className="mt-1.5 size-5 shrink-0"
+            checked={settings.badgeEmails}
+            disabled={saving}
+            onChange={(e) => void save({ badgeEmails: e.target.checked })}
+          />
+          <span>
+            <strong>Email me when I earn a badge or trophy</strong>
+            <br />
+            If your unit has turned them on, you get an email on the evening you
+            earn a badge or take a trophy. Untick this to stop those emails.
           </span>
         </label>
         <div className="mb-6 min-h-7">

@@ -467,6 +467,7 @@ impl db::Handler for FakeDb {
             deleted: None,
             missing_since: None,
             signed_in_reminders_off_at: None,
+            badge_emails_off_at: None,
             secondary_location_ids: vec![],
             created_at: Some(now),
             updated_at: Some(now),
@@ -513,6 +514,9 @@ impl db::Handler for FakeDb {
             }
             db::PersonUpdateShape::SignedInReminders { off_at } => {
                 person.signed_in_reminders_off_at = off_at;
+            }
+            db::PersonUpdateShape::BadgeEmails { off_at } => {
+                person.badge_emails_off_at = off_at;
             }
             db::PersonUpdateShape::BadgeState {
                 badge_state,
@@ -1435,6 +1439,7 @@ pub(crate) fn seed_person(
             deleted: None,
             missing_since: None,
             signed_in_reminders_off_at: None,
+            badge_emails_off_at: None,
             secondary_location_ids: vec![],
             created_at: Some(1_760_000_000),
             updated_at: Some(1_760_000_000),

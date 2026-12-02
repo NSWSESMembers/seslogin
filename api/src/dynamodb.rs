@@ -458,6 +458,10 @@ impl TryInto<Person> for Item {
                 .i64_field("signed_in_reminders_off_at")?
                 .map(|i| i as u64)
                 .filter(|&i| i != 0),
+            badge_emails_off_at: self
+                .i64_field("badge_emails_off_at")?
+                .map(|i| i as u64)
+                .filter(|&i| i != 0),
             secondary_location_ids: {
                 let mut ids = self.string_set_field("secondary_location_ids")?;
                 ids.sort();
@@ -2596,6 +2600,7 @@ impl db::Handler for Handler {
             deleted: None,
             missing_since: None,
             signed_in_reminders_off_at: None,
+            badge_emails_off_at: None,
             secondary_location_ids: vec![],
             created_at: Some(now),
             updated_at: Some(now),
@@ -2771,17 +2776,21 @@ impl db::Handler for Handler {
                     .map_err(|e| map_update_err(e, format!("Person {}", id)))?;
                 record_capacity("update_person", resp.consumed_capacity(), CapKind::Write);
             }
-            db::PersonUpdateShape::SignedInReminders { off_at } => {
+            db::PersonUpdateShape::SignedInReminders { off_at }
+            | db::PersonUpdateShape::BadgeEmails { off_at } => {
+                let attribute = if matches!(change, db::PersonUpdateShape::SignedInReminders { .. })
+                {
+                    "signed_in_reminders_off_at"
+                } else {
+                    "badge_emails_off_at"
+                };
                 let resp = set_or_remove(
                     self.client
                         .update_item()
                         .table_name(self.table_name("person"))
                         .key("id", AttributeValue::S(id.to_string()))
                         .condition_expression("attribute_exists(id)"),
-                    vec![(
-                        "signed_in_reminders_off_at",
-                        off_at.map(|v| AttributeValue::N(v.to_string())),
-                    )],
+                    vec![(attribute, off_at.map(|v| AttributeValue::N(v.to_string())))],
                 )
                 .return_consumed_capacity(ReturnConsumedCapacity::Total)
                 .send()
