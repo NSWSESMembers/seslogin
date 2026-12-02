@@ -8,15 +8,10 @@ mod common;
 use common::{FakeDb, fake_app, seed_location, seed_person};
 use seslogin::badge_congrats::{self, CongratsArgs};
 use seslogin::db::{self, TrophyEndReason};
-use seslogin::{mockmail, mockqueue, mockrealtime, mockstorage};
+use seslogin::{mockmail, mockqueue, mockrealtime};
 
-type App = seslogin::app::MyApp<
-    FakeDb,
-    mockqueue::Handler,
-    mockmail::Handler,
-    mockrealtime::Handler,
-    mockstorage::Handler,
->;
+type App =
+    seslogin::app::MyApp<FakeDb, mockqueue::Handler, mockmail::Handler, mockrealtime::Handler>;
 
 const DAY: u64 = 24 * 60 * 60;
 
@@ -131,6 +126,8 @@ async fn a_badge_and_a_trophy_are_mailed_once() {
     assert_eq!(sent.len(), 1, "{sent:?}");
     assert_eq!(sent[0].to, "alice@seslogin.test");
     assert!(sent[0].html);
+    let text = sent[0].text.as_deref().expect("a plain-text part");
+    assert!(text.contains("Congratulations, Alice!"), "{text}");
     assert_eq!(
         sent[0].subject,
         "Congratulations! You earned a new badge and a trophy"
@@ -142,6 +139,22 @@ async fn a_badge_and_a_trophy_are_mailed_once() {
     assert!(html.contains("9 busy days"));
     assert!(html.contains("You took it from Bob Brown."));
     assert!(html.contains("Unit A has badge emails turned on"));
+    // It ends with a link to Alice's own settings page.
+    let link = text
+        .lines()
+        .find(|l| l.contains("/member/settings#"))
+        .expect("a settings link");
+    let token = link
+        .split("token=")
+        .nth(1)
+        .unwrap()
+        .split('&')
+        .next()
+        .unwrap();
+    let member = seslogin::member_settings::resolve_token(&app.db, token)
+        .await
+        .unwrap();
+    assert_eq!(member.id, "alice");
     assert!(
         !html.contains("checkin-momentum-builder"),
         "a badge from ten days ago is not news"
@@ -179,6 +192,24 @@ async fn nobody_is_mailed_when_the_unit_has_badge_emails_off() {
     let app = setup(false);
     let now = seslogin::clock::now_sec();
     award(&app, "alice", &[("first-steps", now - 60)]);
+
+    run(&app).await;
+
+    assert!(app.mail.sent().is_empty());
+}
+
+#[tokio::test]
+async fn a_member_who_turned_them_off_is_skipped() {
+    let app = setup(true);
+    let now = seslogin::clock::now_sec();
+    award(&app, "alice", &[("first-steps", now - 60)]);
+    app.db
+        .persons
+        .lock()
+        .unwrap()
+        .get_mut("alice")
+        .unwrap()
+        .badge_emails_off_at = Some(now - DAY);
 
     run(&app).await;
 

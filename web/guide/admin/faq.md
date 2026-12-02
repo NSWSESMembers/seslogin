@@ -14,8 +14,9 @@ in their own history.
 ## People keep signing in as the wrong person
 
 That's almost always a mistyped SES ID that happens to belong to someone at
-another unit. Check that [Confirm visitors](kiosks.md#options) is on for the
-kiosk (it is unless someone turned it off): it asks anyone who isn't a member of your unit to confirm their name before signing them in.
+another unit. Every kiosk now asks anyone who isn't a member of your unit to
+[confirm their name](kiosks.md#how-members-use-a-kiosk) before signing them in,
+so ask your members to read that question rather than tapping straight through it.
 
 ## Can we have more than one kiosk?
 
@@ -63,8 +64,8 @@ Yes, once NITC export is turned on for your unit. See [NITC export](nitc.md).
 ## Our kiosk stopped working
 
 If it shows a QR code, it has expired, usually after two weeks switched off.
-Press **Reactivate** next to it on the **Kiosks** page — within two weeks, or it
-has to be set up again. See [When a kiosk expires](kiosks.md#when-a-kiosk-expires).
+Scan the QR code and press **Bring kiosk back** — within two weeks, or it has to
+be set up again. See [When a kiosk expires](kiosks.md#when-a-kiosk-expires).
 
 If it says **This computer's clock is wrong**, the kiosk is still set up — don't
 scan anything. Fix the computer's date and time and the kiosk carries on by

@@ -20,16 +20,10 @@ use seslogin::graphql::{self, ClientIp};
 use seslogin::mockmail;
 use seslogin::mockqueue;
 use seslogin::mockrealtime;
-use seslogin::mockstorage;
 use seslogin::server_secret::ServerSecret;
 
-type TestApp = MyApp<
-    AuditingHandler<FakeDb>,
-    mockqueue::Handler,
-    mockmail::Handler,
-    mockrealtime::Handler,
-    mockstorage::Handler,
->;
+type TestApp =
+    MyApp<AuditingHandler<FakeDb>, mockqueue::Handler, mockmail::Handler, mockrealtime::Handler>;
 
 const IP: &str = "203.0.113.7";
 const BASE_TS: u64 = 1_700_000_000;
@@ -83,7 +77,6 @@ fn location(id: &str, name: &str) -> db::Location {
         ses_details: Default::default(),
         directory_details: Default::default(),
         accreditations: None,
-        sop_notes: Default::default(),
         created_at: 0,
         updated_at: 0,
     }
@@ -98,7 +91,6 @@ fn db_user(id: &str, email: &str) -> db::User {
         enabled: true,
         location_grants: vec![],
         location_read_only_grants: vec![],
-        person_id: None,
         access_time: None,
         email_config: serde_json::Map::new(),
         disaggregate_virtual_periods: false,
@@ -241,7 +233,6 @@ async fn populated_app() -> (Arc<TestApp>, String) {
         mockqueue::Handler::new(),
         mockmail::Handler::new(),
         mockrealtime::Handler::new("test"),
-        mockstorage::Handler::in_memory(),
     );
     let fake = app.db.inner();
     fake.locations
@@ -860,7 +851,6 @@ async fn multi_unit_app() -> Arc<TestApp> {
         mockqueue::Handler::new(),
         mockmail::Handler::new(),
         mockrealtime::Handler::new("test"),
-        mockstorage::Handler::in_memory(),
     );
     let fake = app.db.inner();
     for (id, name) in [
@@ -890,6 +880,8 @@ async fn multi_unit_app() -> Arc<TestApp> {
             capability_tags: None,
             deleted: None,
             missing_since: None,
+            signed_in_reminders_off_at: None,
+            badge_emails_off_at: None,
             secondary_location_ids: vec!["loc-b".into()],
             created_at: Some(0),
             updated_at: Some(0),
@@ -993,4 +985,38 @@ async fn a_member_with_no_secondary_unit_is_logged_at_the_primary_unit_only() {
     for loc in ["loc-b", "loc-c"] {
         assert!(nodes(&log(&app, super_user(), Some(loc), json!({})).await).is_empty());
     }
+}
+
+#[tokio::test]
+async fn a_members_settings_page_change_says_so_to_the_units_admins() {
+    let app = multi_unit_app().await;
+    let token = seslogin::member_settings::issue_token(&app.db, "p1", 60)
+        .await
+        .unwrap();
+    // The settings page sends no credentials: only the token, as an argument.
+    let schema = graphql::build_schema(app.clone(), webauthn());
+    let request = Request::new(
+        "mutation($t: String!) { updateMemberSettings(token: $t, signedInReminders: false) { signedInReminders } }",
+    )
+    .variables(Variables::from_json(json!({ "t": token })))
+    .data(app.clone())
+    .data(ClientIp(Some(IP.to_string())))
+    .data(graphql::get_dataloader(app.clone()));
+    json_of(&audit::scope_for_request(None, Some(IP), schema.execute(request)).await);
+
+    let connection = log(
+        &app,
+        user("a-admin", &["loc-a"], &[]),
+        Some("loc-a"),
+        json!({}),
+    )
+    .await;
+    let entries = nodes(&connection);
+    assert_eq!(entries.len(), 1);
+    let entry = entries[0];
+    assert_eq!(entry["actor"]["kind"], "MEMBER");
+    assert_eq!(entry["actor"]["id"], "p1");
+    assert_eq!(entry["actor"]["via"], "member_settings");
+    assert!(entry["ip"].is_null(), "{entry}");
+    assert_eq!(entry["changes"][0]["field"], "signed_in_reminders_off_at");
 }

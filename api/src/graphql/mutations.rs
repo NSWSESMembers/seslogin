@@ -8,6 +8,7 @@ use async_graphql::ID;
 use async_graphql::MaybeUndefined;
 use async_graphql::Object;
 use async_graphql::SimpleObject;
+use async_graphql::{InputObject, OneofObject};
 use std::sync::Arc;
 use tracing::debug;
 use tracing::info;
@@ -17,13 +18,16 @@ use crate::app::App;
 use crate::app::HasDb;
 use crate::app::HasMail;
 use crate::app::HasQueues;
-use crate::app::{HasRealtime, HasStorage};
+use crate::app::HasRealtime;
 use crate::auth;
 use crate::auth::AuthInfo;
 use crate::badge_store;
 use crate::badges;
 use crate::db;
-use crate::db::Handler;
+use crate::db::{
+    EphemeralStateStore, Handler, KioskKeyStore, LoginCodeStore, OAuthGrantStore, PasskeyStore,
+    UserTokenStore,
+};
 use crate::mail::Handler as _;
 use crate::oauth;
 use crate::queue;
@@ -35,30 +39,14 @@ use crate::trophy_scan;
 use async_graphql::dataloader::DataLoader;
 use hex;
 
-use super::agenda_items::{self, AgendaItem};
-use super::assets::{self, Asset, AssetUpload, CreateAssetUploadInput};
 use super::auth::{
     AuthGuard, AuthRequirement, require_location_access, require_location_write_access,
     require_not_oauth_grant, require_period_write_access, require_writable,
 };
-use super::calendar::{self, Calendar, CalendarColor, CalendarEvent, EventRepeat};
 use super::dataloader::DatabaseLoader;
-use super::equipment::{self, Equipment, EquipmentStatus, EquipmentType};
 use super::error::{ApiError, ErrorCode};
-use super::location_share::{self, LocationShare, LocationSharePositionInput};
-use super::map::{self, MapLayer, MapPin, MapPinType};
-use super::meetings::{self, Meeting};
-use super::notes::{self, Note, NoteFolder};
-use super::notifications::{self, MarkNotificationsReadPayload};
-use super::on_call::{self, OnCallRole};
-use super::photos::{self, Photo};
 use super::query::{QuickPick, build_quick_pick};
-use super::reservations::{self, EquipmentReservation};
 use super::self_sign_in::{open_period_at, require_linked_person, sign_in_location_id};
-use super::shared_contacts::{self, SharedContact};
-use super::sop_notes;
-use super::tally::TallyLocation;
-use super::tasks::{self, Task, TaskList, TaskRecurrenceInput};
 use super::{
     ApiToken, Category, Location, NitcGroup, PasskeyInfo, Period, Person, PersonId, Session, User,
 };
@@ -109,6 +97,17 @@ fn reminder_greeting(first_name: &str) -> String {
     }
 }
 
+/// The end of every reminder email: a link to the member's settings page, signed
+/// in already, where they can turn off reminders for forgetting to sign out.
+fn reminder_settings_footer(settings_url: &str) -> String {
+    format!(
+        "--\n\
+         Don't want emails when you forget to sign out? Manage your SESLogin email \
+         settings here (this link works for 2 weeks):\n\
+         {settings_url}\n"
+    )
+}
+
 fn reminder_activity_line(category_name: Option<&str>) -> String {
     category_name
         .map(|c| format!("  Activity: {c}\n"))
@@ -128,6 +127,7 @@ fn build_period_reminder_email(
     start_time: u64,
     end_time: u64,
     url: &str,
+    settings_url: &str,
 ) -> String {
     format!(
         "{}\n\n\
@@ -138,11 +138,13 @@ fn build_period_reminder_email(
          This link works for the next 48 hours and only opens this one entry. \
          If the details above are already correct, you don't need to do anything.\n\n\
          Thanks,\n\
-         SESLogin administrators\n",
+         SESLogin administrators\n\n\
+         {}",
         reminder_greeting(first_name),
         reminder_activity_line(category_name),
         format_reminder_datetime(start_time),
         format_reminder_datetime(end_time),
+        reminder_settings_footer(settings_url),
     )
 }
 
@@ -159,6 +161,7 @@ fn build_period_still_open_reminder_email(
     category_name: Option<&str>,
     start_time: u64,
     url: &str,
+    settings_url: &str,
 ) -> String {
     format!(
         "{}\n\n\
@@ -172,10 +175,12 @@ fn build_period_still_open_reminder_email(
          If you aren't ready to sign out yet you can come back here and click \
          link later.\n\n\
          Thanks,\n\
-         SESLogin administrators\n",
+         SESLogin administrators\n\n\
+         {}",
         reminder_greeting(first_name),
         reminder_activity_line(category_name),
         format_reminder_datetime(start_time),
+        reminder_settings_footer(settings_url),
     )
 }
 
@@ -363,15 +368,11 @@ fn feedback_body(message: &str, user_id: &str, email: &str, site: &str) -> Strin
     )
 }
 
-pub struct MutationRoot<
-    A: App + HasDb + HasQueues + HasMail + HasRealtime + HasStorage + Send + Sync,
-> {
+pub struct MutationRoot<A: App + HasDb + HasQueues + HasMail + HasRealtime + Send + Sync> {
     pub(super) app: Arc<A>,
 }
 
-impl<A: App + HasDb + HasQueues + HasMail + HasRealtime + HasStorage + Send + Sync + 'static>
-    MutationRoot<A>
-{
+impl<A: App + HasDb + HasQueues + HasMail + HasRealtime + Send + Sync + 'static> MutationRoot<A> {
     /// Validate the two per-location grant lists of a user: every location must exist,
     /// and no location may appear in both (a user is Admin or Read only at a location,
     /// never both).
@@ -470,6 +471,65 @@ impl<A: App + HasDb + HasQueues + HasMail + HasRealtime + HasStorage + Send + Sy
             .any(|unit| unit.gamification_enabled))
     }
 
+    /// The visiting member a sign-in at `location` should credit with the passport stamps
+    /// and distance badges alone (`apply_passport_check_in`), or `None`: only when `location` is not
+    /// taking part in badges, is none of the member's units, and at least one of their
+    /// units is taking part. A unit that is not taking part still counts towards a
+    /// visitor's passport and distance badges, though it shows no badges itself.
+    async fn passport_badge_member(
+        &self,
+        location: &db::Location,
+        person_id: &str,
+    ) -> Result<Option<db::Person>> {
+        if location.gamification_enabled {
+            return Ok(None);
+        }
+        let Some(person) = self
+            .app
+            .db()
+            .get_persons(&[person_id])
+            .await?
+            .into_iter()
+            .next()
+            .flatten()
+        else {
+            return Ok(None);
+        };
+        Ok(self
+            .passport_applies(&person, location)
+            .await?
+            .then_some(person))
+    }
+
+    /// `passport_badge_member` for a member already read.
+    async fn passport_applies(&self, person: &db::Person, location: &db::Location) -> Result<bool> {
+        Ok(!location.gamification_enabled
+            && !person.is_member_of(&location.id)
+            && self.member_gamification_enabled(person, location).await?)
+    }
+
+    /// Record a visitor's sign-in at a unit not taking part (see `passport_badge_member`):
+    /// the passport stamps, and the distance badges when both ends have coordinates.
+    /// Anything earned is left undisplayed, to be celebrated at the member's next scan at
+    /// a kiosk that shows badges.
+    async fn apply_passport_check_in(
+        &self,
+        person: &db::Person,
+        location: &db::Location,
+        at: u64,
+    ) -> Result<()> {
+        let away_distance_km = self.away_distance_km(person, location).await?;
+        badge_store::update(self.app.db(), person, |_, state| {
+            let _ = badges::apply_passport_check_in(state, &location.id, at);
+            if let Some(km) = away_distance_km {
+                let _ = badges::apply_away_distance(state, &location.id, km, at);
+            }
+            Some(())
+        })
+        .await?;
+        Ok(())
+    }
+
     /// How far `location` is from the nearest of the member's units that has
     /// coordinates, for the distance badges, or `None` when `location` or all of those
     /// units have none.
@@ -534,6 +594,14 @@ impl<A: App + HasDb + HasQueues + HasMail + HasRealtime + HasStorage + Send + Sy
                 .kiosk_badge_member(session_id, &location, person_id)
                 .await?
             else {
+                if matches!(event, badges::BadgeEvent::CheckIn)
+                    && let Some(person) = self.passport_badge_member(&location, person_id).await?
+                {
+                    // This kiosk doesn't celebrate badges, so any stamp waits for one
+                    // that does.
+                    self.apply_passport_check_in(&person, &location, crate::clock::now_sec())
+                        .await?;
+                }
                 return Ok(vec![]);
             };
             // Kiosks don't list virtual categories, but a quick-pick can still offer one
@@ -709,6 +777,10 @@ impl<A: App + HasDb + HasQueues + HasMail + HasRealtime + HasStorage + Send + Sy
     ) {
         let result = async {
             if !location.gamification_enabled {
+                if !category.is_virtual && self.passport_applies(person, location).await? {
+                    self.apply_passport_check_in(person, location, start_time)
+                        .await?;
+                }
                 return Ok(());
             }
             if !self.member_gamification_enabled(person, location).await? {
@@ -1186,6 +1258,229 @@ impl<A: App + HasDb + HasQueues + HasMail + HasRealtime + HasStorage + Send + Sy
         }
     }
 
+    /// The `kiosk_key` row of a device asking to be set up: on its QR screen, having
+    /// published its key (it re-publishes while it shows the QR code). Only read here:
+    /// [`db::Handler::bind_session_key`] uses the request up in the same write that binds
+    /// the key, conditional on the row's version as read, so of two admins setting up one
+    /// device at once only one succeeds.
+    async fn requested_kiosk_key(&self, fingerprint: &str) -> Result<db::KioskKey> {
+        let now = crate::clock::now_sec();
+        self.app
+            .db()
+            .get_kiosk_key(fingerprint)
+            .await?
+            .filter(|row| row.is_requested(now) && row.public_key.is_some())
+            .ok_or_else(enrollment_gone)
+    }
+
+    /// The session `row` is bound to, as read now, if it isn't `keep` and still holds the
+    /// key: it gives the key up so the device can become another kiosk.
+    ///
+    /// Enrollment never dead-ends here: whatever that session is (a stale record from a
+    /// kiosk that sat offline past KEY_LIFETIME_S, or a working kiosk being re-enrolled
+    /// because it was set up as the wrong kiosk or at the wrong location) it has its key
+    /// released so this device can enroll afresh.
+    ///
+    /// No location check on it, and nothing about it reported back: it may belong to a
+    /// location this admin cannot see, and requiring rights there would block the very
+    /// case this exists for. Releasing is safe regardless of location — only the device
+    /// holding the matching private key ever authenticated as that record, and that
+    /// device is the one in front of the admin asking to enroll. The record is left in
+    /// place rather than deleted, so its own location's admins can see what became of it.
+    async fn key_holder_to_release(
+        &self,
+        row: &db::KioskKey,
+        keep: Option<&str>,
+    ) -> Result<Option<db::Session>> {
+        let Some(holder_id) = row.session_id.as_deref().filter(|id| Some(*id) != keep) else {
+            return Ok(None);
+        };
+        Ok(self
+            .app
+            .db()
+            .get_session_consistent(holder_id)
+            .await?
+            .filter(|s| s.key_fingerprint.as_deref() == Some(row.fingerprint.as_str())))
+    }
+
+    /// Bind a scanned device's key in one atomic write (see [`db::SessionKeyBind`]), answering a write that lost a
+    /// race with what to do about it. The caller tells the kiosk it released to refetch, once the enrolling device
+    /// has been told.
+    async fn bind_session_key(
+        &self,
+        row: &db::KioskKey,
+        expires_at: u64,
+        release: Option<&db::Session>,
+        target: db::SessionKeyTarget<'_>,
+        enrolling_as: &str,
+    ) -> Result<db::SessionKeyBound> {
+        let public_key = row.public_key.as_deref().ok_or_else(enrollment_gone)?;
+        let bound = self
+            .app
+            .db()
+            .bind_session_key(db::SessionKeyBind {
+                now: crate::clock::now_sec(),
+                key: db::SessionKeyParams {
+                    public_key,
+                    fingerprint: &row.fingerprint,
+                    expires_at,
+                },
+                key_version: row.version,
+                release,
+                target,
+            })
+            .await
+            .map_err(|e| match e {
+                db::Error::Conflict(_) => ApiError::new(
+                    ErrorCode::Conflict,
+                    "Someone else is setting up this kiosk at the same moment — try again",
+                )
+                .into(),
+                e => anyhow::Error::from(e),
+            })?
+            .map_err(|conflict| match conflict {
+                db::SessionKeyBindConflict::Enrollment => enrollment_gone(),
+                db::SessionKeyBindConflict::Holder => ApiError::new(
+                    ErrorCode::Conflict,
+                    "This device was enrolled by someone else while you were setting it up — rescan its QR code and try again",
+                )
+                .into(),
+                db::SessionKeyBindConflict::Target => ApiError::new(
+                    ErrorCode::Conflict,
+                    "This kiosk was changed or deleted since you opened this page — check it and try again",
+                )
+                .into(),
+            })?;
+        if let Some(holder) = release {
+            info!(
+                "Released key {} from kiosk session {} ({:?}) at location {} so its device could enroll as {}",
+                row.fingerprint, holder.id, holder.name, holder.location_id, enrolling_as
+            );
+        }
+        Ok(bound)
+    }
+
+    /// Make the device holding `row`'s key a new kiosk. See [`MutationRoot::bind_kiosk_device`].
+    async fn bind_as_new_kiosk(
+        &self,
+        ctx: &Context<'_>,
+        row: &db::KioskKey,
+        kiosk: NewKioskInput,
+    ) -> Result<Session<A>> {
+        require_location_write_access(ctx, &kiosk.location_id)?;
+        self.app
+            .db()
+            .get_locations(&[&kiosk.location_id])
+            .await?
+            .into_iter()
+            .next()
+            .flatten()
+            .ok_or_else(|| anyhow!("Location {:?} not found", kiosk.location_id))?;
+        let config = parse_session_config_json(kiosk.config.as_deref())?;
+        let healthcheck_url = normalize_healthcheck_url(kiosk.healthcheck_url.as_deref())?;
+
+        let release = self.key_holder_to_release(row, None).await?;
+        let bound = self
+            .bind_session_key(
+                row,
+                crate::clock::now_sec() + crate::session_key::KEY_LIFETIME_S,
+                release.as_ref(),
+                db::SessionKeyTarget::New {
+                    location_id: &kiosk.location_id,
+                    name: &kiosk.name,
+                    config: &config,
+                    healthcheck_url: healthcheck_url.as_deref(),
+                },
+                &format!("{:?} at location {}", kiosk.name, *kiosk.location_id),
+            )
+            .await?;
+        self.publish_enrollment_completed(
+            &row.fingerprint,
+            &format!("enrolled:{}", bound.session.id),
+        )
+        .await;
+        // A kiosk re-enrolled from its status dialog is still running as the session it
+        // was released from, and listening on that session's channel. Only now, with
+        // the new session written, does its refetch resolve the key to it.
+        if let Some((session_id, version)) = bound.released {
+            self.publish_session_changed(&session_id, version).await;
+        }
+        Ok(Session::new(bound.session))
+    }
+
+    /// Make the device holding `row`'s key the existing kiosk `kiosk.id`, which keeps its
+    /// name, location, config and history. If the kiosk already holds this key, that is
+    /// reactivation: only a short window is granted, which the kiosk's first signed
+    /// request widens. See [`MutationRoot::bind_kiosk_device`].
+    async fn bind_as_existing_kiosk(
+        &self,
+        ctx: &Context<'_>,
+        row: &db::KioskKey,
+        kiosk: ExistingKioskInput,
+    ) -> Result<Session<A>> {
+        let existing = self
+            .app
+            .db()
+            .get_session_consistent(&kiosk.id)
+            .await?
+            .ok_or_else(|| anyhow!("Session with ID {:?} missing", kiosk.id))?;
+        require_location_write_access(ctx, &existing.location_id)?;
+        if !existing.active {
+            return Err(anyhow!("This kiosk has been deleted."));
+        }
+        if i64::try_from(existing.version) != Ok(kiosk.expected_version) {
+            return Err(ApiError::new(
+                ErrorCode::Conflict,
+                "This kiosk was changed since you opened this page — check it and try again",
+            )
+            .into());
+        }
+
+        let now = crate::clock::now_sec();
+        let reactivating = existing.key_fingerprint.as_deref() == Some(row.fingerprint.as_str());
+        let expires_at = if reactivating {
+            crate::session_key::reactivated_key_expiry(existing.key_expires_at, now)
+        } else {
+            now + crate::session_key::KEY_LIFETIME_S
+        };
+        let release = self.key_holder_to_release(row, Some(&existing.id)).await?;
+        let bound = self
+            .bind_session_key(
+                row,
+                expires_at,
+                release.as_ref(),
+                db::SessionKeyTarget::Existing(&existing),
+                &format!("{:?} at location {}", existing.name, existing.location_id),
+            )
+            .await?;
+        if reactivating {
+            info!(
+                "Reactivated kiosk session {} at location {} until {}",
+                existing.id, existing.location_id, expires_at
+            );
+        } else {
+            info!(
+                "Kiosk session {} at location {} replaced its device with key {}",
+                existing.id, existing.location_id, row.fingerprint
+            );
+        }
+        self.publish_enrollment_completed(
+            &row.fingerprint,
+            &format!("bound:{}:{}", existing.id, bound.session.version),
+        )
+        .await;
+        // The released kiosk, and (unless this is the device it was already on) the old
+        // device still running as this kiosk, refetch and find their key gone.
+        let changed = bound
+            .released
+            .into_iter()
+            .chain((!reactivating).then(|| (bound.session.id.clone(), bound.session.version)));
+        for (session_id, version) in changed {
+            self.publish_session_changed(&session_id, version).await;
+        }
+        Ok(Session::new(bound.session))
+    }
+
     /// Reject the mutation if any non-deleted person already holds `registration_number`.
     ///
     /// Registration numbers (member numbers) are intended to be globally unique. DynamoDB cannot
@@ -1231,10 +1526,42 @@ impl<A: App + HasDb + HasQueues + HasMail + HasRealtime + HasStorage + Send + Sy
     }
 }
 
+/// The error for a pending enrollment that is gone or expired.
+fn enrollment_gone() -> anyhow::Error {
+    anyhow!(
+        "Enrollment request not found or expired — make sure the kiosk is still showing its QR code, and that no one \
+         else has just set it up"
+    )
+}
+
+/// What `bindKioskDevice` makes the device: exactly one of a new kiosk or an existing one.
+#[derive(OneofObject)]
+pub enum KioskBindTarget {
+    New(NewKioskInput),
+    Existing(ExistingKioskInput),
+}
+
+/// A kiosk to create for the device.
+#[derive(InputObject)]
+pub struct NewKioskInput {
+    pub location_id: ID,
+    pub name: String,
+    /// JSON object of kiosk settings.
+    pub config: Option<String>,
+    pub healthcheck_url: Option<String>,
+}
+
+/// An existing kiosk for the device to become.
+#[derive(InputObject)]
+pub struct ExistingKioskInput {
+    pub id: ID,
+    /// The kiosk's `version` when the admin chose it. Refused if it has changed since,
+    /// so the admin decides with what is true now (eg that it isn't back online).
+    pub expected_version: i64,
+}
+
 #[Object]
-impl<A: App + HasDb + HasQueues + HasMail + HasRealtime + HasStorage + Send + Sync + 'static>
-    MutationRoot<A>
-{
+impl<A: App + HasDb + HasQueues + HasMail + HasRealtime + Send + Sync + 'static> MutationRoot<A> {
     /// Publish a kiosk's public key as a pending enrollment (public-key/QR flow). The
     /// kiosk re-submits every ~10 min while unenrolled; an admin then scans the kiosk's
     /// QR code to complete enrollment via [`enroll_session`]. Returns the server-computed
@@ -1250,22 +1577,39 @@ impl<A: App + HasDb + HasQueues + HasMail + HasRealtime + HasStorage + Send + Sy
         let id = crate::session_key::enroll_state_id(&fingerprint);
         let now = crate::clock::now_sec();
 
-        // Write-suppression: if a fresh record already exists (written in roughly the last
-        // 10 min, i.e. >20 min TTL remaining), skip the write. The kiosk polls every
-        // ~10 min, so steady state is about one write per 20 min per kiosk.
+        // Write-suppression: if fresh records already exist (written in roughly the last
+        // 10 min, i.e. >20 min TTL remaining), skip the writes. The kiosk polls every
+        // ~10 min, so steady state is about one write per 20 min per kiosk. Both must be
+        // fresh: unbinding a key (deleting or retiring its kiosk) deletes its kiosk_key
+        // row, request and all, while the ephemeral_state record lives on, and the
+        // reads of a request now go to kiosk_key first.
         let fresh_threshold = now + crate::session_key::PENDING_ENROLLMENT_TTL_S - 10 * 60;
         if let Some(existing) = self.app.db().get_ephemeral_state(&id).await?
             && existing.kind == crate::session_key::ENROLL_STATE_KIND
             && existing.expires_at > fresh_threshold
+            && self
+                .app
+                .db()
+                .get_kiosk_key(&fingerprint)
+                .await?
+                .and_then(|row| row.request_expires_at)
+                .is_some_and(|t| t > fresh_threshold)
         {
             return Ok(fingerprint);
         }
 
+        let expires_at = now + crate::session_key::PENDING_ENROLLMENT_TTL_S;
+        // The `kiosk_key` row decides enrolment (plans/kiosk-key-binding.md, phase 3), so
+        // this must succeed. The `ephemeral_state` record below is still written for API
+        // versions from before phase 3, which share prod's tables.
+        self.app
+            .db()
+            .record_kiosk_key_request(&fingerprint, &public_key, now, expires_at)
+            .await?;
         let payload = serde_json::to_string(&crate::session_key::EnrollPayload {
             public_key,
             submitted_at: now,
         })?;
-        let expires_at = now + crate::session_key::PENDING_ENROLLMENT_TTL_S;
         self.app
             .db()
             .put_ephemeral_state(
@@ -1276,6 +1620,40 @@ impl<A: App + HasDb + HasQueues + HasMail + HasRealtime + HasStorage + Send + Sy
             )
             .await?;
         Ok(fingerprint)
+    }
+
+    /// Email a member settings sign-in code, if exactly one member has that email
+    /// (see `member_settings`). Always returns true to avoid email enumeration.
+    /// Requires a valid Cloudflare Turnstile token.
+    async fn request_member_settings_code(
+        &self,
+        ctx: &Context<'_>,
+        email: String,
+        turnstile_token: String,
+    ) -> bool {
+        super::member_settings::request_code(ctx, &*self.app, &email, &turnstile_token).await
+    }
+
+    /// Redeem a member settings sign-in code for an `slms_` token to the member's
+    /// settings page. Fails the same way for any wrong, expired or used-up code.
+    async fn sign_in_to_member_settings(&self, email: String, code: String) -> Result<String> {
+        super::member_settings::sign_in(&*self.app, &email, &code).await
+    }
+
+    /// Change a member's own settings, by the `slms_` token for their settings page.
+    /// Each setting left out is left as it is.
+    async fn update_member_settings(
+        &self,
+        token: String,
+        signed_in_reminders: Option<bool>,
+        badge_emails: Option<bool>,
+    ) -> Result<super::member_settings::MemberSettings> {
+        super::member_settings::update(&*self.app, &token, signed_in_reminders, badge_emails).await
+    }
+
+    /// End an `slms_` token, signing out of the member settings page. Always true.
+    async fn sign_out_of_member_settings(&self, token: String) -> Result<bool> {
+        super::member_settings::sign_out(&*self.app, &token).await
     }
 
     /// Email a Tally sign-in code, if that email can sign in to Tally (see
@@ -1726,50 +2104,6 @@ impl<A: App + HasDb + HasQueues + HasMail + HasRealtime + HasStorage + Send + Sy
                 .flatten()
                 .ok_or_else(|| anyhow!("User with ID {:?} missing", id))?,
         ))
-    }
-
-    /// Set the member a user acts as when signing in or out from the mobile app, or
-    /// clear it with a null `personId`. Any user may be given any member, the super
-    /// user themselves included, and several users may share one member.
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::SuperUser)")]
-    async fn set_user_member(
-        &self,
-        user_id: ID,
-        #[graphql(desc = "The member to act as; null clears the link.")] person_id: Option<ID>,
-    ) -> Result<User<A>> {
-        self.app
-            .db()
-            .get_users(&[&user_id])
-            .await?
-            .into_iter()
-            .next()
-            .flatten()
-            .ok_or_else(|| anyhow!("User {:?} not found", user_id))?;
-        if let Some(person_id) = &person_id {
-            self.app
-                .db()
-                .get_persons(&[person_id])
-                .await?
-                .into_iter()
-                .next()
-                .flatten()
-                .filter(|p| p.deleted.is_none())
-                .ok_or_else(|| anyhow!("Member {:?} not found", person_id))?;
-        }
-        self.app
-            .db()
-            .update_user(
-                &user_id,
-                db::UserUpdateShape::Person {
-                    person_id: person_id.as_ref().map(|id| id.as_str()),
-                },
-            )
-            .await?;
-
-        let rec = self.app.db().get_users(&[&user_id]).await?;
-        Ok(User::new(rec.into_iter().next().flatten().ok_or_else(
-            || anyhow!("User with ID {:?} missing", user_id),
-        )?))
     }
 
     #[graphql(guard = "AuthGuard::new(AuthRequirement::User)")]
@@ -2302,8 +2636,25 @@ impl<A: App + HasDb + HasQueues + HasMail + HasRealtime + HasStorage + Send + Sy
             None => None,
         };
 
+        // An open entry's email is a "still signed in" reminder, which the member
+        // can turn off on their settings page.
+        if period.end_time.is_none() && person.signed_in_reminders_off_at.is_some() {
+            return Err(ApiError::bad_request(format!(
+                "{} {} has turned off emails reminding them to sign out",
+                person.first_name, person.last_name
+            ))
+            .into());
+        }
+
         let token = crate::period_link::issue_period_link_token(self.app.db(), &id).await?;
         let url = crate::period_link::edit_link_url(&token);
+        let settings_token = crate::member_settings::issue_token(
+            self.app.db(),
+            &person.id,
+            crate::member_settings::LINK_LIFETIME_S,
+        )
+        .await?;
+        let settings_url = crate::member_settings::settings_url(&settings_token, &email);
         let (subject, body) = match period.end_time {
             Some(end_time) => (
                 PERIOD_REMINDER_SUBJECT,
@@ -2314,6 +2665,7 @@ impl<A: App + HasDb + HasQueues + HasMail + HasRealtime + HasStorage + Send + Sy
                     period.start_time,
                     end_time,
                     &url,
+                    &settings_url,
                 ),
             ),
             None => (
@@ -2324,6 +2676,7 @@ impl<A: App + HasDb + HasQueues + HasMail + HasRealtime + HasStorage + Send + Sy
                     category.as_ref().map(|c| c.name.as_str()),
                     period.start_time,
                     &url,
+                    &settings_url,
                 ),
             ),
         };
@@ -2381,19 +2734,47 @@ impl<A: App + HasDb + HasQueues + HasMail + HasRealtime + HasStorage + Send + Sy
         Ok(true)
     }
 
-    /// Complete a public-key kiosk enrollment: create a session bound to the public key a
-    /// kiosk previously published via [`submit_enrollment_key`], identified by its
-    /// `key_fingerprint`. The kiosk then authenticates every request by signing it.
-    /// Reached from the admin SessionEnroll page after scanning
-    /// the kiosk's QR code.
+    /// Set up the device on a kiosk's QR screen (identified by its key fingerprint, from
+    /// the QR code) as a new kiosk or an existing one. This is the one way a device is
+    /// bound to a kiosk (plans/kiosk-key-binding.md): it covers enrolling a new kiosk,
+    /// moving an existing kiosk to a computer that lost its key, and reactivating a kiosk
+    /// that expired, which is binding it to the device it is already on.
     ///
-    /// Works whatever state the device's current enrollment is in — live, expired, or
-    /// deleted. Any session still holding the key has it released (`key_released_at`
-    /// stamped, key material dropped) before the new one takes it, so a kiosk set up as
-    /// the wrong kiosk, or at the wrong location, is fixed by re-enrolling the device
-    /// itself. The released record stays listed at its own location so the admins there
-    /// can see the kiosk was replaced; nothing about it is reported back to the caller,
-    /// who may have no access to that location.
+    /// Refused unless the device is still asking and its key is still at
+    /// `expectedKeyVersion`, the `version` the admin's page read from
+    /// `pendingEnrollmentKey`: so a page left open after someone else set the device up
+    /// can't move it again. Any other kiosk holding the key gives it up, wherever it is.
+    /// It stays listed at its own location so the admins there can see what became of
+    /// it, and nothing about it is reported back to the caller, who may have no access
+    /// to that location.
+    #[graphql(guard = "AuthGuard::new(AuthRequirement::User)")]
+    async fn bind_kiosk_device(
+        &self,
+        ctx: &Context<'_>,
+        key_fingerprint: String,
+        #[graphql(desc = "The `version` from `pendingEnrollmentKey` when the page loaded.")]
+        expected_key_version: i64,
+        target: KioskBindTarget,
+    ) -> Result<Session<A>> {
+        require_writable(ctx)?;
+        require_not_oauth_grant(ctx, "Setting up a kiosk")?;
+        let row = self.requested_kiosk_key(&key_fingerprint).await?;
+        if i64::try_from(row.version) != Ok(expected_key_version) {
+            return Err(ApiError::new(
+                ErrorCode::Conflict,
+                "This computer was set up by someone else since you opened this page — check it and try again",
+            )
+            .into());
+        }
+        match target {
+            KioskBindTarget::New(kiosk) => self.bind_as_new_kiosk(ctx, &row, kiosk).await,
+            KioskBindTarget::Existing(kiosk) => self.bind_as_existing_kiosk(ctx, &row, kiosk).await,
+        }
+    }
+
+    /// Set the device up as a new kiosk. Superseded by `bindKioskDevice`, and
+    /// kept until the web app has moved to it (plans/kiosk-key-binding.md, phase 4).
+    /// Binds at the key's version as read now, with no check on what the page saw.
     #[graphql(guard = "AuthGuard::new(AuthRequirement::User)")]
     async fn enroll_session(
         &self,
@@ -2406,154 +2787,59 @@ impl<A: App + HasDb + HasQueues + HasMail + HasRealtime + HasStorage + Send + Sy
     ) -> Result<Session<A>> {
         require_writable(ctx)?;
         require_not_oauth_grant(ctx, "Adding a kiosk")?;
+        // Checked before the device's state, so a caller without access learns nothing.
         require_location_write_access(ctx, &location_id)?;
-        self.app
+        let row = self.requested_kiosk_key(&key_fingerprint).await?;
+        self.bind_as_new_kiosk(
+            ctx,
+            &row,
+            NewKioskInput {
+                location_id,
+                name,
+                config,
+                healthcheck_url,
+            },
+        )
+        .await
+    }
+
+    /// Move an existing kiosk to the device. Superseded by `bindKioskDevice`,
+    /// and kept until the web app has moved to it (plans/kiosk-key-binding.md, phase 4).
+    #[graphql(guard = "AuthGuard::new(AuthRequirement::User)")]
+    async fn replace_session_device(
+        &self,
+        ctx: &Context<'_>,
+        id: ID,
+        key_fingerprint: String,
+        #[graphql(
+            desc = "The kiosk's `version` when the admin chose it. Refused if it has changed since, so the admin \
+                    decides with what is true now (eg that it isn't back online)."
+        )]
+        expected_version: i64,
+    ) -> Result<Session<A>> {
+        require_writable(ctx)?;
+        require_not_oauth_grant(ctx, "Replacing a kiosk's computer")?;
+        let existing = self
+            .app
             .db()
-            .get_locations(&[&location_id])
+            .get_sessions(&[&id])
             .await?
             .into_iter()
             .next()
             .flatten()
-            .ok_or_else(|| anyhow!("Location {:?} not found", location_id))?;
-
-        let config = parse_session_config_json(config.as_deref())?;
-        let healthcheck_url = normalize_healthcheck_url(healthcheck_url.as_deref())?;
-
-        // Look up the pending enrollment record the kiosk published (and is keeping alive
-        // by re-submitting while it displays the QR code).
-        let now = crate::clock::now_sec();
-        let state_id = crate::session_key::enroll_state_id(&key_fingerprint);
-        let pending = self
-            .app
-            .db()
-            .get_ephemeral_state(&state_id)
-            .await?
-            .filter(|s| s.kind == crate::session_key::ENROLL_STATE_KIND && s.expires_at > now)
-            .ok_or_else(|| {
-                anyhow!(
-                    "Enrollment request not found or expired — make sure the kiosk is still showing its QR code"
-                )
-            })?;
-        let payload: crate::session_key::EnrollPayload = serde_json::from_str(&pending.payload)
-            .map_err(|e| anyhow!("Corrupt enrollment record: {e}"))?;
-
-        // Deal with any session already holding this fingerprint. Enrollment never
-        // dead-ends here: a soft-deleted holder has already given its key up, and any
-        // other one — a stale record from a kiosk that sat offline past KEY_LIFETIME_S,
-        // or a working kiosk being re-enrolled because it was set up as the wrong kiosk
-        // or at the wrong location — has its key released so this device can enroll
-        // afresh. Only one session may hold a fingerprint at a time (`auth` rejects the
-        // key outright if two ever do), so this must happen before the create below.
-        //
-        // No location check on the old record, and nothing about it reported back: it may
-        // belong to a location this admin cannot see, and requiring rights there would
-        // block the very case this exists for. Releasing is safe regardless of location —
-        // only the device holding the matching private key ever authenticated as that
-        // record, and that device is the one in front of the admin asking to enroll. The
-        // record is left in place rather than deleted, so its own location's admins can
-        // see what became of it.
-        let existing_ids = self
-            .app
-            .db()
-            .get_session_id_by_key_fingerprint(&key_fingerprint)
-            .await?;
-        // (session id, its version after the release) for each holder released below,
-        // told to refetch once the new session exists.
-        let mut released = Vec::new();
-        for existing in self
-            .app
-            .db()
-            .get_sessions(&existing_ids)
-            .await?
-            .into_iter()
-            .flatten()
-        {
-            let holder = crate::session_key::classify_fingerprint_holder(
-                existing.active,
-                existing.key_expires_at,
-                now,
-            );
-            if !holder.needs_release() {
-                continue;
-            }
-            match self
-                .app
-                .db()
-                .update_session(
-                    &existing.id,
-                    db::SessionUpdateShape::ReleaseKey {
-                        fingerprint: &key_fingerprint,
-                    },
-                )
-                .await
-            {
-                Ok(version) => {
-                    info!(
-                        "Released {} key {} from kiosk session {} ({:?}) at location {} so its device \
-                         could enroll as {:?} at location {}",
-                        match holder {
-                            crate::session_key::FingerprintHolder::ReleaseLive => "live",
-                            _ => "expired",
-                        },
-                        key_fingerprint,
-                        existing.id,
-                        existing.name,
-                        existing.location_id,
-                        name,
-                        *location_id
-                    );
-                    if let Some(version) = version {
-                        released.push((existing.id, version));
-                    }
-                }
-                // The conditional write failed: the row stopped holding this fingerprint
-                // between our read and our write, so another enrollment of the same device
-                // got there first. Nothing sensible to take over any more.
-                Err(db::Error::NotFound(_)) => {
-                    return Err(ApiError::new(
-                        ErrorCode::Conflict,
-                        "This device was enrolled by someone else while you were setting it up — rescan its QR code and try again",
-                    )
-                    .into());
-                }
-                Err(e) => return Err(e.into()),
-            }
-        }
-
-        let item = self
-            .app
-            .db()
-            .create_session(
-                &location_id,
-                &name,
-                &config,
-                healthcheck_url.as_deref(),
-                db::SessionKeyParams {
-                    public_key: &payload.public_key,
-                    fingerprint: &key_fingerprint,
-                    expires_at: now + crate::session_key::KEY_LIFETIME_S,
-                },
-            )
-            .await?;
-
-        // Best-effort cleanup; the record TTLs out anyway if this fails.
-        if let Err(e) = self.app.db().delete_ephemeral_state(&state_id).await {
-            warn!(
-                "Failed to delete pending enrollment record {}: {}",
-                state_id, e
-            );
-        }
-
-        self.publish_enrollment_completed(&key_fingerprint, &format!("enrolled:{}", item.id))
-            .await;
-        // A kiosk re-enrolled from its status dialog is still running as the session it
-        // was released from, and listening on that session's channel. Only now, with
-        // the new session written, does its refetch resolve the key to it.
-        for (session_id, version) in released {
-            self.publish_session_changed(&session_id, version).await;
-        }
-
-        Ok(Session::new(item))
+            .ok_or_else(|| anyhow!("Session with ID {:?} missing", id))?;
+        // Checked before the device's state, so a caller without access learns nothing.
+        require_location_write_access(ctx, &existing.location_id)?;
+        let row = self.requested_kiosk_key(&key_fingerprint).await?;
+        self.bind_as_existing_kiosk(
+            ctx,
+            &row,
+            ExistingKioskInput {
+                id,
+                expected_version,
+            },
+        )
+        .await
     }
 
     #[graphql(guard = "AuthGuard::new(AuthRequirement::SuperUser)")]
@@ -2831,1074 +3117,6 @@ impl<A: App + HasDb + HasQueues + HasMail + HasRealtime + HasStorage + Send + Sy
         .await
     }
 
-    /// Add a task to a location's shared to-do list. Any member who can use the
-    /// unit in Tally may. `dueDate` (`YYYY-MM-DD`, Sydney) hides the
-    /// task until that day; a recurring task with no date is due today.
-    /// `assigneeIds` assigns it to members (by person ID, from any unit, at most 20),
-    /// who are notified; with none it is the whole unit's.
-    /// `photoAssetIds` attaches up to 10 photos, in order: ready images uploaded for this
-    /// unit (with `createAssetUpload`), or ones from its photo stream.
-    /// `noteIds` links up to 10 of the unit's notes, in order (live notes only).
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::Member)")]
-    async fn create_task(
-        &self,
-        ctx: &Context<'_>,
-        location_id: ID,
-        title: String,
-        description: Option<String>,
-        list_id: Option<ID>,
-        due_date: Option<String>,
-        recurrence: Option<TaskRecurrenceInput>,
-        assignee_ids: Option<Vec<ID>>,
-        photo_asset_ids: Option<Vec<ID>>,
-        note_ids: Option<Vec<ID>>,
-    ) -> Result<Task<A>> {
-        tasks::create_task(
-            ctx,
-            self.app.as_ref(),
-            tasks::CreateTaskArgs {
-                location_id,
-                title,
-                description,
-                list_id,
-                due_date,
-                recurrence,
-                assignee_ids,
-                photo_asset_ids,
-                note_ids,
-            },
-        )
-        .await
-    }
-
-    /// Change an open task. Omitted arguments are left as they are; `null` clears
-    /// `description`, `listId`, `dueDate` or `recurrence`. `assigneeIds` replaces who
-    /// it is assigned to (an empty list unassigns everyone); members newly assigned
-    /// are notified. Fails with `CONFLICT` if the task is no longer at
-    /// `expectedVersion`.
-    /// `photoAssetIds` replaces the attached photos (an empty list removes them all;
-    /// omitted, they are left as they are).
-    /// `noteIds` replaces the linked notes (an empty list unlinks them all; omitted, they
-    /// are left as they are). The notes themselves are never changed.
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::Member)")]
-    async fn update_task(
-        &self,
-        ctx: &Context<'_>,
-        id: ID,
-        expected_version: i32,
-        title: Option<String>,
-        description: MaybeUndefined<String>,
-        list_id: MaybeUndefined<ID>,
-        due_date: MaybeUndefined<String>,
-        recurrence: MaybeUndefined<TaskRecurrenceInput>,
-        assignee_ids: Option<Vec<ID>>,
-        photo_asset_ids: Option<Vec<ID>>,
-        note_ids: Option<Vec<ID>>,
-    ) -> Result<Task<A>> {
-        tasks::update_task(
-            ctx,
-            self.app.as_ref(),
-            tasks::UpdateTaskArgs {
-                id,
-                expected_version,
-                title,
-                description,
-                list_id,
-                due_date,
-                recurrence,
-                assignee_ids,
-                photo_asset_ids,
-                note_ids,
-            },
-        )
-        .await
-    }
-
-    /// Complete a task. A recurring task stays open, due again its interval after
-    /// today; any other task is done. Fails with `CONFLICT` if someone else completed
-    /// or changed it since `expectedVersion` was read.
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::Member)")]
-    async fn complete_task(
-        &self,
-        ctx: &Context<'_>,
-        id: ID,
-        expected_version: i32,
-    ) -> Result<Task<A>> {
-        tasks::complete_task(ctx, self.app.as_ref(), &id, expected_version).await
-    }
-
-    /// Delete a task. Returns its ID.
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::Member)")]
-    async fn delete_task(&self, ctx: &Context<'_>, id: ID) -> Result<ID> {
-        tasks::delete_task(ctx, self.app.as_ref(), &id).await
-    }
-
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::Member)")]
-    async fn create_task_list(
-        &self,
-        ctx: &Context<'_>,
-        location_id: ID,
-        name: String,
-    ) -> Result<TaskList<A>> {
-        tasks::create_task_list(ctx, self.app.as_ref(), &location_id, &name).await
-    }
-
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::Member)")]
-    async fn rename_task_list(
-        &self,
-        ctx: &Context<'_>,
-        id: ID,
-        name: String,
-    ) -> Result<TaskList<A>> {
-        tasks::rename_task_list(ctx, self.app.as_ref(), &id, &name).await
-    }
-
-    /// Delete a task list. Its tasks stay on the location. Returns its ID.
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::Member)")]
-    async fn delete_task_list(&self, ctx: &Context<'_>, id: ID) -> Result<ID> {
-        tasks::delete_task_list(ctx, self.app.as_ref(), &id).await
-    }
-
-    /// Start uploading a JPEG or WebP image from Tally: creates a pending asset and
-    /// returns a form to POST the file to (fields in order, then the file as a part
-    /// named `file` last). Call `completeAssetUpload` once it is posted. Fails
-    /// `RATE_LIMITED` after 200 uploads in a Sydney day, and `BAD_REQUEST` for a file
-    /// type or size that isn't accepted or on an environment with no upload storage.
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::Member)")]
-    async fn create_asset_upload(
-        &self,
-        ctx: &Context<'_>,
-        input: CreateAssetUploadInput,
-    ) -> Result<AssetUpload<A>> {
-        assets::create_asset_upload(ctx, self.app.as_ref(), input).await
-    }
-
-    /// Check the file arrived intact and make the asset ready. Completing an asset that
-    /// is already ready returns it. `BAD_REQUEST` if the file hasn't arrived or isn't
-    /// the image that was described.
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::Member)")]
-    async fn complete_asset_upload(&self, ctx: &Context<'_>, id: ID) -> Result<Asset<A>> {
-        assets::complete_asset_upload(ctx, self.app.as_ref(), &id).await
-    }
-
-    /// Add a ready image the caller uploaded to a unit's photo stream. `NOT_FOUND` for
-    /// an unknown asset, `BAD_REQUEST` if it isn't complete or belongs to another unit,
-    /// `FORBIDDEN` if someone else uploaded it, `RATE_LIMITED` after 100 photos at the
-    /// unit in a Sydney day.
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::Member)")]
-    async fn create_photo(
-        &self,
-        ctx: &Context<'_>,
-        location_id: ID,
-        asset_id: ID,
-    ) -> Result<Photo<A>> {
-        photos::create_photo(ctx, self.app.as_ref(), &location_id, &asset_id).await
-    }
-
-    /// Remove a photo from the stream for everyone now; it is deleted within seven days.
-    /// There is no undo. `NOT_FOUND` if it is unknown or already hidden.
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::Member)")]
-    async fn hide_photo(&self, ctx: &Context<'_>, id: ID) -> Result<Photo<A>> {
-        photos::hide_photo(ctx, self.app.as_ref(), &id).await
-    }
-
-    /// Add a note to a location's shared notebook. Any member who can use the
-    /// unit in Tally may.
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::Member)")]
-    async fn create_note(
-        &self,
-        ctx: &Context<'_>,
-        location_id: ID,
-        title: String,
-        content: Option<String>,
-        folder_id: Option<ID>,
-    ) -> Result<Note<A>> {
-        notes::create_note(
-            ctx,
-            self.app.as_ref(),
-            notes::CreateNoteArgs {
-                location_id,
-                title,
-                content,
-                folder_id,
-            },
-        )
-        .await
-    }
-
-    /// Change a note. Omitted arguments are left as they are; `null` takes it out of
-    /// its folder. Fails with `CONFLICT` if the note is no longer at
-    /// `expectedVersion`.
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::Member)")]
-    async fn update_note(
-        &self,
-        ctx: &Context<'_>,
-        id: ID,
-        expected_version: i32,
-        title: Option<String>,
-        content: Option<String>,
-        folder_id: MaybeUndefined<ID>,
-    ) -> Result<Note<A>> {
-        notes::update_note(
-            ctx,
-            self.app.as_ref(),
-            notes::UpdateNoteArgs {
-                id,
-                expected_version,
-                title,
-                content,
-                folder_id,
-            },
-        )
-        .await
-    }
-
-    /// Link one of the unit's notes as its standard operating procedure for a Tally
-    /// screen, replacing any note linked there, or unlink the place with `noteId: null`.
-    /// `BAD_REQUEST` if the note does not exist, is deleted or is another unit's. Any
-    /// member who can use the unit in Tally may. Returns the unit, for `sopNotes`.
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::Member)")]
-    async fn set_sop_note(
-        &self,
-        ctx: &Context<'_>,
-        location_id: ID,
-        place: sop_notes::SopPlace,
-        note_id: Option<ID>,
-    ) -> Result<TallyLocation<A>> {
-        sop_notes::set_sop_note(ctx, self.app.as_ref(), &location_id, place.into(), note_id).await
-    }
-
-    /// Delete a note. Returns its ID.
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::Member)")]
-    async fn delete_note(&self, ctx: &Context<'_>, id: ID) -> Result<ID> {
-        notes::delete_note(ctx, self.app.as_ref(), &id).await
-    }
-
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::Member)")]
-    async fn create_note_folder(
-        &self,
-        ctx: &Context<'_>,
-        location_id: ID,
-        name: String,
-    ) -> Result<NoteFolder<A>> {
-        notes::create_note_folder(ctx, self.app.as_ref(), &location_id, &name).await
-    }
-
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::Member)")]
-    async fn rename_note_folder(
-        &self,
-        ctx: &Context<'_>,
-        id: ID,
-        name: String,
-    ) -> Result<NoteFolder<A>> {
-        notes::rename_note_folder(ctx, self.app.as_ref(), &id, &name).await
-    }
-
-    /// Delete a note folder. Its notes stay on the location. Returns its ID.
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::Member)")]
-    async fn delete_note_folder(&self, ctx: &Context<'_>, id: ID) -> Result<ID> {
-        notes::delete_note_folder(ctx, self.app.as_ref(), &id).await
-    }
-
-    /// Add a piece of equipment to a location's register, logged in `status` (in
-    /// service unless given) with an optional `comment`. Any member who can use the
-    /// unit in Tally may.
-    /// `photoAssetIds` attaches up to 10 photos, in order: ready images uploaded for this
-    /// unit (with `createAssetUpload`), or ones from its photo stream.
-    /// `noteIds` links up to 10 of the unit's notes, in order (live notes only).
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::Member)")]
-    async fn create_equipment(
-        &self,
-        ctx: &Context<'_>,
-        location_id: ID,
-        #[graphql(name = "type")] equipment_type: EquipmentType,
-        name: String,
-        description: Option<String>,
-        #[graphql(default_with = "EquipmentStatus::InService")] status: EquipmentStatus,
-        comment: Option<String>,
-        photo_asset_ids: Option<Vec<ID>>,
-        note_ids: Option<Vec<ID>>,
-    ) -> Result<Equipment<A>> {
-        equipment::create_equipment(
-            ctx,
-            self.app.as_ref(),
-            equipment::CreateEquipmentArgs {
-                location_id,
-                equipment_type,
-                name,
-                description,
-                status,
-                comment,
-                photo_asset_ids,
-                note_ids,
-            },
-        )
-        .await
-    }
-
-    /// Edit a piece of equipment's type, name, description or photos; omitted arguments
-    /// are left as they are. The status is changed with `changeEquipmentStatus`. Fails
-    /// with `CONFLICT` if it is no longer at `expectedVersion`.
-    /// `photoAssetIds` replaces the attached photos (an empty list removes them all;
-    /// omitted, they are left as they are).
-    /// `noteIds` replaces the linked notes (an empty list unlinks them all; omitted, they
-    /// are left as they are). The notes themselves are never changed.
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::Member)")]
-    async fn update_equipment(
-        &self,
-        ctx: &Context<'_>,
-        id: ID,
-        expected_version: i32,
-        #[graphql(name = "type")] equipment_type: Option<EquipmentType>,
-        name: Option<String>,
-        description: Option<String>,
-        photo_asset_ids: Option<Vec<ID>>,
-        note_ids: Option<Vec<ID>>,
-    ) -> Result<Equipment<A>> {
-        equipment::update_equipment(
-            ctx,
-            self.app.as_ref(),
-            equipment::UpdateEquipmentArgs {
-                id,
-                expected_version,
-                equipment_type,
-                name,
-                description,
-                photo_asset_ids,
-                note_ids,
-            },
-        )
-        .await
-    }
-
-    /// Delete a piece of equipment. Returns its ID.
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::Member)")]
-    async fn delete_equipment(&self, ctx: &Context<'_>, id: ID) -> Result<ID> {
-        equipment::delete_equipment(ctx, self.app.as_ref(), &id).await
-    }
-
-    /// Change a piece of equipment's status, logging it with `comment` saying why
-    /// (required). Fails with `CONFLICT` if someone else changed it at the same moment.
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::Member)")]
-    async fn change_equipment_status(
-        &self,
-        ctx: &Context<'_>,
-        id: ID,
-        status: EquipmentStatus,
-        comment: String,
-    ) -> Result<Equipment<A>> {
-        equipment::change_equipment_status(ctx, self.app.as_ref(), &id, status, &comment).await
-    }
-
-    /// Log that you have checked a piece of equipment, with an optional comment. The
-    /// status is unchanged.
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::Member)")]
-    async fn check_equipment(
-        &self,
-        ctx: &Context<'_>,
-        id: ID,
-        comment: Option<String>,
-    ) -> Result<Equipment<A>> {
-        equipment::check_equipment(ctx, self.app.as_ref(), &id, comment.as_deref()).await
-    }
-
-    /// Reserve one or more pieces of a location's equipment from `startTime` to
-    /// `endTime` (Unix seconds; the end must be in the future). It is for the members in
-    /// `reservedForMemberIds` (any unit's, the caller among them or not), or for whoever
-    /// `reservedFor` names, such as someone outside the organisation; with neither, the
-    /// caller. Members and text together are refused. Overlapping another
-    /// reservation is allowed: read `conflicts` on the result to warn about it. Any member
-    /// who can use the unit in Tally may.
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::Member)")]
-    async fn create_equipment_reservation(
-        &self,
-        ctx: &Context<'_>,
-        location_id: ID,
-        equipment_ids: Vec<ID>,
-        start_time: i64,
-        end_time: i64,
-        reserved_for: Option<String>,
-        reserved_for_member_ids: Option<Vec<ID>>,
-        description: Option<String>,
-    ) -> Result<EquipmentReservation<A>> {
-        reservations::create_reservation(
-            ctx,
-            self.app.as_ref(),
-            reservations::CreateReservationArgs {
-                location_id,
-                equipment_ids,
-                start_time,
-                end_time,
-                reserved_for,
-                reserved_for_member_ids,
-                description,
-            },
-        )
-        .await
-    }
-
-    /// Change a reservation; omitted arguments are left as they are. Who it is for
-    /// changes when `reservedFor` or `reservedForMemberIds` is given, decided by the two
-    /// as on create, so `reservedFor: null` or blank with no members makes it the
-    /// caller's. A changed time range must end in the future. Fails with `CONFLICT` if it is no longer at `expectedVersion`.
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::Member)")]
-    async fn update_equipment_reservation(
-        &self,
-        ctx: &Context<'_>,
-        id: ID,
-        expected_version: i32,
-        equipment_ids: Option<Vec<ID>>,
-        start_time: Option<i64>,
-        end_time: Option<i64>,
-        reserved_for: MaybeUndefined<String>,
-        reserved_for_member_ids: Option<Vec<ID>>,
-        description: Option<String>,
-    ) -> Result<EquipmentReservation<A>> {
-        reservations::update_reservation(
-            ctx,
-            self.app.as_ref(),
-            reservations::UpdateReservationArgs {
-                id,
-                expected_version,
-                equipment_ids,
-                start_time,
-                end_time,
-                reserved_for,
-                reserved_for_member_ids,
-                description,
-            },
-        )
-        .await
-    }
-
-    /// Cancel (delete) a reservation. Returns its ID.
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::Member)")]
-    async fn delete_equipment_reservation(&self, ctx: &Context<'_>, id: ID) -> Result<ID> {
-        reservations::delete_reservation(ctx, self.app.as_ref(), &id).await
-    }
-
-    /// Add a pin to a location's shared map, optionally of a `type` (a plain pin
-    /// without). Any member who can use the unit in Tally may.
-    /// `photoAssetIds` attaches up to 10 photos, in order: ready images uploaded for this
-    /// unit (with `createAssetUpload`), or ones from its photo stream.
-    /// `noteIds` links up to 10 of the unit's notes, in order (live notes only).
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::Member)")]
-    async fn create_map_pin(
-        &self,
-        ctx: &Context<'_>,
-        location_id: ID,
-        title: String,
-        latitude: f64,
-        longitude: f64,
-        address: Option<String>,
-        note: Option<String>,
-        layer_id: Option<ID>,
-        #[graphql(name = "type")] pin_type: Option<MapPinType>,
-        photo_asset_ids: Option<Vec<ID>>,
-        note_ids: Option<Vec<ID>>,
-    ) -> Result<MapPin<A>> {
-        map::create_map_pin(
-            ctx,
-            self.app.as_ref(),
-            map::CreateMapPinArgs {
-                location_id,
-                title,
-                latitude,
-                longitude,
-                address,
-                note,
-                layer_id,
-                pin_type,
-                photo_asset_ids,
-                note_ids,
-            },
-        )
-        .await
-    }
-
-    /// Change a map pin. Omitted arguments are left as they are; `layerId: null` takes
-    /// it off its layer and `type: null` makes it a plain pin. Fails with `CONFLICT` if the pin is no longer at
-    /// `expectedVersion`.
-    /// `photoAssetIds` replaces the attached photos (an empty list removes them all;
-    /// omitted, they are left as they are).
-    /// `noteIds` replaces the linked notes (an empty list unlinks them all; omitted, they
-    /// are left as they are). The notes themselves are never changed.
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::Member)")]
-    async fn update_map_pin(
-        &self,
-        ctx: &Context<'_>,
-        id: ID,
-        expected_version: i32,
-        title: Option<String>,
-        latitude: Option<f64>,
-        longitude: Option<f64>,
-        address: Option<String>,
-        note: Option<String>,
-        layer_id: MaybeUndefined<ID>,
-        #[graphql(name = "type")] pin_type: MaybeUndefined<MapPinType>,
-        photo_asset_ids: Option<Vec<ID>>,
-        note_ids: Option<Vec<ID>>,
-    ) -> Result<MapPin<A>> {
-        map::update_map_pin(
-            ctx,
-            self.app.as_ref(),
-            map::UpdateMapPinArgs {
-                id,
-                expected_version,
-                title,
-                latitude,
-                longitude,
-                address,
-                note,
-                layer_id,
-                pin_type,
-                photo_asset_ids,
-                note_ids,
-            },
-        )
-        .await
-    }
-
-    /// Delete a map pin. Returns its ID.
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::Member)")]
-    async fn delete_map_pin(&self, ctx: &Context<'_>, id: ID) -> Result<ID> {
-        map::delete_map_pin(ctx, self.app.as_ref(), &id).await
-    }
-
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::Member)")]
-    async fn create_map_layer(
-        &self,
-        ctx: &Context<'_>,
-        location_id: ID,
-        name: String,
-    ) -> Result<MapLayer<A>> {
-        map::create_map_layer(ctx, self.app.as_ref(), &location_id, &name).await
-    }
-
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::Member)")]
-    async fn rename_map_layer(
-        &self,
-        ctx: &Context<'_>,
-        id: ID,
-        name: String,
-    ) -> Result<MapLayer<A>> {
-        map::rename_map_layer(ctx, self.app.as_ref(), &id, &name).await
-    }
-
-    /// Delete a map layer. Its pins stay on the location's map. Returns its ID.
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::Member)")]
-    async fn delete_map_layer(&self, ctx: &Context<'_>, id: ID) -> Result<ID> {
-        map::delete_map_layer(ctx, self.app.as_ref(), &id).await
-    }
-
-    /// Add an event to a location's calendar, optionally in one of its calendars.
-    /// Timed events take `startTime` and `endTime` (Unix seconds); all-day ones take
-    /// `startDate` and optionally `endDate` (`YYYY-MM-DD`, inclusive; default one day).
-    /// `repeat` makes it repeat daily or weekly, through `repeatUntil` or forever. Any
-    /// member who can use the unit in Tally may.
-    /// `noteIds` links up to 10 of the unit's notes, in order (live notes only).
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::Member)")]
-    async fn create_calendar_event(
-        &self,
-        ctx: &Context<'_>,
-        location_id: ID,
-        calendar_id: Option<ID>,
-        title: String,
-        description: Option<String>,
-        all_day: bool,
-        start_time: Option<i64>,
-        end_time: Option<i64>,
-        start_date: Option<String>,
-        end_date: Option<String>,
-        repeat: Option<EventRepeat>,
-        repeat_until: Option<String>,
-        note_ids: Option<Vec<ID>>,
-    ) -> Result<CalendarEvent<A>> {
-        calendar::create_event(
-            ctx,
-            self.app.as_ref(),
-            calendar::CreateEventArgs {
-                location_id,
-                calendar_id,
-                title,
-                description,
-                all_day,
-                start_time,
-                end_time,
-                start_date,
-                end_date,
-                repeat,
-                repeat_until,
-                note_ids,
-            },
-        )
-        .await
-    }
-
-    /// Change an event, every occurrence of it. Omitted arguments are left as they are:
-    /// `calendarId: null` takes it out of its calendar, `repeat: null` stops it
-    /// repeating and `repeatUntil: null` makes it repeat forever. Giving a new start
-    /// without an end keeps its length; changing `allDay` needs the new start. Fails
-    /// with `CONFLICT` if it is no longer at `expectedVersion`.
-    /// `noteIds` replaces the linked notes (an empty list unlinks them all; omitted, they
-    /// are left as they are). The notes themselves are never changed.
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::Member)")]
-    async fn update_calendar_event(
-        &self,
-        ctx: &Context<'_>,
-        id: ID,
-        expected_version: i32,
-        calendar_id: MaybeUndefined<ID>,
-        title: Option<String>,
-        description: Option<String>,
-        all_day: Option<bool>,
-        start_time: Option<i64>,
-        end_time: Option<i64>,
-        start_date: Option<String>,
-        end_date: Option<String>,
-        repeat: MaybeUndefined<EventRepeat>,
-        repeat_until: MaybeUndefined<String>,
-        note_ids: Option<Vec<ID>>,
-    ) -> Result<CalendarEvent<A>> {
-        calendar::update_event(
-            ctx,
-            self.app.as_ref(),
-            calendar::UpdateEventArgs {
-                id,
-                expected_version,
-                calendar_id,
-                title,
-                description,
-                all_day,
-                start_time,
-                end_time,
-                start_date,
-                end_date,
-                repeat,
-                repeat_until,
-                note_ids,
-            },
-        )
-        .await
-    }
-
-    /// Delete an event, every occurrence of it. Returns its ID.
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::Member)")]
-    async fn delete_calendar_event(&self, ctx: &Context<'_>, id: ID) -> Result<ID> {
-        calendar::delete_event(ctx, self.app.as_ref(), &id).await
-    }
-
-    /// Add a meeting (Agendas) to a unit, planned for `startsAt` (Unix seconds). Any
-    /// member who can use the unit in Tally may.
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::Member)")]
-    async fn create_meeting(
-        &self,
-        ctx: &Context<'_>,
-        location_id: ID,
-        title: String,
-        description: Option<String>,
-        starts_at: i64,
-    ) -> Result<Meeting<A>> {
-        meetings::create_meeting(
-            ctx,
-            self.app.as_ref(),
-            meetings::CreateMeetingArgs {
-                location_id,
-                title,
-                description,
-                starts_at,
-            },
-        )
-        .await
-    }
-
-    /// Change a meeting. Omitted arguments are left as they are. Fails with
-    /// `CONFLICT` if it is no longer at `expectedVersion`.
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::Member)")]
-    async fn update_meeting(
-        &self,
-        ctx: &Context<'_>,
-        id: ID,
-        expected_version: i32,
-        title: Option<String>,
-        description: Option<String>,
-        starts_at: Option<i64>,
-    ) -> Result<Meeting<A>> {
-        meetings::update_meeting(
-            ctx,
-            self.app.as_ref(),
-            meetings::UpdateMeetingArgs {
-                id,
-                expected_version,
-                title,
-                description,
-                starts_at,
-            },
-        )
-        .await
-    }
-
-    /// Delete a meeting. Returns its ID.
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::Member)")]
-    async fn delete_meeting(&self, ctx: &Context<'_>, id: ID) -> Result<ID> {
-        meetings::delete_meeting(ctx, self.app.as_ref(), &id).await
-    }
-
-    /// Start a meeting now: `startedAt` is set and its status becomes `IN_PROGRESS`. A
-    /// finished meeting is reopened, keeping its original `startedAt`. One already in
-    /// progress is refused with `BAD_REQUEST`. Fails with `CONFLICT` if it is no longer
-    /// at `expectedVersion`.
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::Member)")]
-    async fn start_meeting(
-        &self,
-        ctx: &Context<'_>,
-        id: ID,
-        expected_version: i32,
-    ) -> Result<Meeting<A>> {
-        meetings::start_meeting(ctx, self.app.as_ref(), &id, expected_version).await
-    }
-
-    /// Finish a meeting that is in progress. Any other status is refused with
-    /// `BAD_REQUEST`. Fails with `CONFLICT` if it is no longer at `expectedVersion`.
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::Member)")]
-    async fn finish_meeting(
-        &self,
-        ctx: &Context<'_>,
-        id: ID,
-        expected_version: i32,
-    ) -> Result<Meeting<A>> {
-        meetings::finish_meeting(ctx, self.app.as_ref(), &id, expected_version).await
-    }
-
-    /// Add a topic to a meeting's agenda (Agendas), at the end, at any status. `text`
-    /// (Markdown as in Notes) is what it is about; a topic needs text or at least one
-    /// link. `presenterId` defaults to the caller; the presenter may be a member of any
-    /// unit. It may link up to ten each of the unit's tasks, equipment, on-call roles,
-    /// photos (ready image assets) and notes (`taskIds`, `equipmentIds`,
-    /// `onCallRoleIds`, `photoAssetIds`, `noteIds`), in the order given. Fails with
-    /// `NOT_FOUND` if the meeting is missing or deleted and `BAD_REQUEST` for a link
-    /// that is not usable or a topic with neither text nor a link.
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::Member)")]
-    async fn create_agenda_item(
-        &self,
-        ctx: &Context<'_>,
-        meeting_id: ID,
-        text: Option<String>,
-        presenter_id: Option<ID>,
-        task_ids: Option<Vec<ID>>,
-        equipment_ids: Option<Vec<ID>>,
-        on_call_role_ids: Option<Vec<ID>>,
-        photo_asset_ids: Option<Vec<ID>>,
-        note_ids: Option<Vec<ID>>,
-    ) -> Result<AgendaItem<A>> {
-        agenda_items::create_agenda_item(
-            ctx,
-            self.app.as_ref(),
-            agenda_items::CreateAgendaItemArgs {
-                meeting_id,
-                text,
-                presenter_id,
-                task_ids,
-                equipment_ids,
-                on_call_role_ids,
-                photo_asset_ids,
-                note_ids,
-            },
-        )
-        .await
-    }
-
-    /// Change a topic. Omitted arguments are left as they are; the presenter cannot be
-    /// cleared. A list of links replaces the topic's (`[]` clears it); ones already
-    /// linked may stay whatever has become of them. A topic must keep text or at least
-    /// one link (else `BAD_REQUEST`). Fails with `CONFLICT` if it is no longer at
-    /// `expectedVersion`.
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::Member)")]
-    async fn update_agenda_item(
-        &self,
-        ctx: &Context<'_>,
-        id: ID,
-        expected_version: i32,
-        text: Option<String>,
-        presenter_id: Option<ID>,
-        task_ids: Option<Vec<ID>>,
-        equipment_ids: Option<Vec<ID>>,
-        on_call_role_ids: Option<Vec<ID>>,
-        photo_asset_ids: Option<Vec<ID>>,
-        note_ids: Option<Vec<ID>>,
-    ) -> Result<AgendaItem<A>> {
-        agenda_items::update_agenda_item(
-            ctx,
-            self.app.as_ref(),
-            agenda_items::UpdateAgendaItemArgs {
-                id,
-                expected_version,
-                text,
-                presenter_id,
-                task_ids,
-                equipment_ids,
-                on_call_role_ids,
-                photo_asset_ids,
-                note_ids,
-            },
-        )
-        .await
-    }
-
-    /// Delete a topic. Returns its ID.
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::Member)")]
-    async fn delete_agenda_item(&self, ctx: &Context<'_>, id: ID) -> Result<ID> {
-        agenda_items::delete_agenda_item(ctx, self.app.as_ref(), &id).await
-    }
-
-    /// Put a meeting's topics in the order of `itemIds`, which must name exactly its
-    /// live topics, each once (else `BAD_REQUEST`). Returns them in the new order.
-    /// Fails with `CONFLICT` if a topic changed while this ran.
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::Member)")]
-    async fn reorder_agenda_items(
-        &self,
-        ctx: &Context<'_>,
-        meeting_id: ID,
-        item_ids: Vec<ID>,
-    ) -> Result<Vec<AgendaItem<A>>> {
-        agenda_items::reorder_agenda_items(ctx, self.app.as_ref(), &meeting_id, item_ids).await
-    }
-
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::Member)")]
-    async fn create_calendar(
-        &self,
-        ctx: &Context<'_>,
-        location_id: ID,
-        name: String,
-        color: CalendarColor,
-    ) -> Result<Calendar<A>> {
-        calendar::create_calendar(ctx, self.app.as_ref(), &location_id, &name, color).await
-    }
-
-    /// Rename a calendar or change its colour; omitted arguments are left as they are.
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::Member)")]
-    async fn update_calendar(
-        &self,
-        ctx: &Context<'_>,
-        id: ID,
-        name: Option<String>,
-        color: Option<CalendarColor>,
-    ) -> Result<Calendar<A>> {
-        calendar::update_calendar(ctx, self.app.as_ref(), &id, name.as_deref(), color).await
-    }
-
-    /// Delete a calendar. Its events stay, in no calendar. Returns its ID.
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::Member)")]
-    async fn delete_calendar(&self, ctx: &Context<'_>, id: ID) -> Result<ID> {
-        calendar::delete_calendar(ctx, self.app.as_ref(), &id).await
-    }
-
-    /// Share your position with a location's members for `durationMinutes` (5, 15, 30
-    /// or 60), saying how often you will send it (`intervalSeconds`, 60 to 300).
-    /// Replaces any share you already have. Any member who can use the unit in
-    /// Tally may.
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::Member)")]
-    async fn start_location_share(
-        &self,
-        ctx: &Context<'_>,
-        location_id: ID,
-        duration_minutes: i32,
-        interval_seconds: i32,
-        position: LocationSharePositionInput,
-    ) -> Result<LocationShare<A>> {
-        location_share::start_location_share(
-            ctx,
-            self.app.as_ref(),
-            location_share::StartLocationShareArgs {
-                location_id,
-                duration_minutes,
-                interval_seconds,
-                position,
-            },
-        )
-        .await
-    }
-
-    /// Send your latest position for your share. Fails with `NOT_FOUND` once it has
-    /// ended or been stopped: stop sending then.
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::Member)")]
-    async fn update_location_share(
-        &self,
-        ctx: &Context<'_>,
-        position: LocationSharePositionInput,
-    ) -> Result<LocationShare<A>> {
-        location_share::update_location_share(ctx, self.app.as_ref(), position).await
-    }
-
-    /// Stop sharing your position; it stops showing straight away. False if you
-    /// weren't sharing.
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::Member)")]
-    async fn stop_location_share(&self, ctx: &Context<'_>) -> Result<bool> {
-        location_share::stop_location_share(ctx, self.app.as_ref()).await
-    }
-
-    /// Mark some of your notifications read (at most 200 IDs). One that is already read,
-    /// or is not yours, is ignored. Returns how many you still have unread.
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::Member)")]
-    async fn mark_notifications_read(
-        &self,
-        ctx: &Context<'_>,
-        ids: Vec<ID>,
-    ) -> Result<MarkNotificationsReadPayload> {
-        notifications::mark_notifications_read(ctx, self.app.as_ref(), ids).await
-    }
-
-    /// Mark all your notifications read. Returns how many you still have unread (usually
-    /// none).
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::Member)")]
-    async fn mark_all_notifications_read(
-        &self,
-        ctx: &Context<'_>,
-    ) -> Result<MarkNotificationsReadPayload> {
-        notifications::mark_all_notifications_read(ctx, self.app.as_ref()).await
-    }
-
-    /// Add an on-call role (e.g. Duty Officer) to a location, optionally with the people
-    /// in it. Anyone in it needs a primary. Any member who can use the unit in
-    /// Tally may.
-    /// `noteIds` links up to 10 of the unit's notes, in order (live notes only).
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::Member)")]
-    async fn create_on_call_role(
-        &self,
-        ctx: &Context<'_>,
-        location_id: ID,
-        name: String,
-        description: Option<String>,
-        phone: Option<String>,
-        primary_person_id: Option<ID>,
-        secondary_person_ids: Option<Vec<ID>>,
-        note_ids: Option<Vec<ID>>,
-    ) -> Result<OnCallRole<A>> {
-        on_call::create_on_call_role(
-            ctx,
-            self.app.as_ref(),
-            on_call::CreateOnCallRoleArgs {
-                location_id,
-                name,
-                description,
-                phone,
-                primary_person_id,
-                secondary_person_ids,
-                note_ids,
-            },
-        )
-        .await
-    }
-
-    /// Change an on-call role, or who is in it. Omitted arguments are left as they are;
-    /// `phone: null` removes the number and `primaryPersonId: null` (with
-    /// `secondaryPersonIds: []`) empties the role. Fails with `CONFLICT` if the role is
-    /// no longer at `expectedVersion`.
-    /// `noteIds` replaces the linked notes (an empty list unlinks them all; omitted, they
-    /// are left as they are). The notes themselves are never changed.
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::Member)")]
-    async fn update_on_call_role(
-        &self,
-        ctx: &Context<'_>,
-        id: ID,
-        expected_version: i32,
-        name: Option<String>,
-        description: Option<String>,
-        phone: MaybeUndefined<String>,
-        primary_person_id: MaybeUndefined<ID>,
-        secondary_person_ids: Option<Vec<ID>>,
-        note_ids: Option<Vec<ID>>,
-    ) -> Result<OnCallRole<A>> {
-        on_call::update_on_call_role(
-            ctx,
-            self.app.as_ref(),
-            on_call::UpdateOnCallRoleArgs {
-                id,
-                expected_version,
-                name,
-                description,
-                phone,
-                primary_person_id,
-                secondary_person_ids,
-                note_ids,
-            },
-        )
-        .await
-    }
-
-    /// Delete an on-call role. Returns its ID.
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::Member)")]
-    async fn delete_on_call_role(&self, ctx: &Context<'_>, id: ID) -> Result<ID> {
-        on_call::delete_on_call_role(ctx, self.app.as_ref(), &id).await
-    }
-
-    /// Add a contact by hand: to a location's contacts (its Duty Officer phone, …), or,
-    /// without `locationId`, to the statewide ones (the SOC, the EAP, …). Any member who
-    /// can use the unit in Tally may add a unit's; only super users a statewide one.
-    /// `phoneCanSms` is ignored without a phone.
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::Member)")]
-    async fn create_shared_contact(
-        &self,
-        ctx: &Context<'_>,
-        location_id: Option<ID>,
-        name: String,
-        description: Option<String>,
-        phone: Option<String>,
-        phone_can_sms: Option<bool>,
-        email: Option<String>,
-    ) -> Result<SharedContact<A>> {
-        shared_contacts::create_shared_contact(
-            ctx,
-            self.app.as_ref(),
-            shared_contacts::CreateSharedContactArgs {
-                location_id,
-                name,
-                description,
-                phone,
-                phone_can_sms,
-                email,
-            },
-        )
-        .await
-    }
-
-    /// Change a shared contact. Omitted arguments are left as they are; `phone: null`
-    /// and `email: null` remove them, and removing the phone turns `phoneCanSms` off.
-    /// Fails with `CONFLICT` if the contact is no longer at `expectedVersion`.
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::Member)")]
-    async fn update_shared_contact(
-        &self,
-        ctx: &Context<'_>,
-        id: ID,
-        expected_version: i32,
-        name: Option<String>,
-        description: Option<String>,
-        phone: MaybeUndefined<String>,
-        phone_can_sms: Option<bool>,
-        email: MaybeUndefined<String>,
-    ) -> Result<SharedContact<A>> {
-        shared_contacts::update_shared_contact(
-            ctx,
-            self.app.as_ref(),
-            shared_contacts::UpdateSharedContactArgs {
-                id,
-                expected_version,
-                name,
-                description,
-                phone,
-                phone_can_sms,
-                email,
-            },
-        )
-        .await
-    }
-
-    /// Delete a shared contact. Returns its ID.
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::Member)")]
-    async fn delete_shared_contact(&self, ctx: &Context<'_>, id: ID) -> Result<ID> {
-        shared_contacts::delete_shared_contact(ctx, self.app.as_ref(), &id).await
-    }
-
     #[graphql(guard = "AuthGuard::new(AuthRequirement::User)")]
     async fn delete_session(&self, ctx: &Context<'_>, id: ID) -> Result<bool> {
         require_writable(ctx)?;
@@ -3931,8 +3149,11 @@ impl<A: App + HasDb + HasQueues + HasMail + HasRealtime + HasStorage + Send + Sy
     /// Only succeeds while the kiosk is switched on and showing its enrollment QR screen,
     /// and only grants a short window: the kiosk must come back with one signed request,
     /// which restores its normal two-week window. Otherwise the grant simply lapses.
-    // Implementation: the "switched on" test is a live pending-enrollment record (the
-    // kiosk republishes its key every 10 min), and the short window is
+    ///
+    /// Superseded by `bindKioskDevice` with the kiosk as an existing target,
+    /// and kept until the web app has moved to it (plans/kiosk-key-binding.md, phase 4).
+    // Implementation: the "switched on" test is a live request in the key's kiosk_key
+    // row (the kiosk republishes its key every 10 min), and the short window is
     // session_key::REACTIVATE_GRACE_S, widened back to KEY_LIFETIME_S by
     // auth::touch_session on the redeeming request.
     #[graphql(guard = "AuthGuard::new(AuthRequirement::User)")]
@@ -3972,38 +3193,29 @@ impl<A: App + HasDb + HasQueues + HasMail + HasRealtime + HasStorage + Send + Sy
         };
 
         // The kiosk republishes its key every 10 minutes while it sits on the enrollment
-        // screen, so a live record means the device is switched on and asking to come back.
+        // screen, so a live request means the device is switched on and asking to come
+        // back. Reactivating is binding the kiosk to the device it is already on.
         let now = crate::clock::now_sec();
-        self.app
+        let row = self
+            .app
             .db()
-            .get_ephemeral_state(&crate::session_key::enroll_state_id(key_fingerprint))
+            .get_kiosk_key(key_fingerprint)
             .await?
-            .filter(|s| s.kind == crate::session_key::ENROLL_STATE_KIND && s.expires_at > now)
+            .filter(|row| row.is_requested(now) && row.public_key.is_some())
             .ok_or_else(|| {
                 anyhow!(
                     "The kiosk isn't currently asking to be re-enrolled — switch it on, wait for the QR code screen, then try again."
                 )
             })?;
-
-        let expires_at = crate::session_key::reactivated_key_expiry(existing.key_expires_at, now);
-        self.app
-            .db()
-            .update_session(&id, db::SessionUpdateShape::ExtendKey { expires_at })
-            .await?;
-        info!(
-            "Reactivated kiosk session {} at location {} until {}",
-            existing.id, existing.location_id, expires_at
-        );
-        self.publish_enrollment_completed(
-            key_fingerprint,
-            &format!("reactivated:{}:{}", existing.id, expires_at),
+        self.bind_as_existing_kiosk(
+            ctx,
+            &row,
+            ExistingKioskInput {
+                id: ID(existing.id.clone()),
+                expected_version: existing.version as i64,
+            },
         )
-        .await;
-
-        let rec = self.app.db().get_sessions(&[&id]).await?;
-        Ok(Session::new(rec.into_iter().next().flatten().ok_or_else(
-            || anyhow!("Session with ID {:?} missing", id),
-        )?))
+        .await
     }
 
     #[graphql(guard = "AuthGuard::new(AuthRequirement::SuperUser)")]
@@ -5337,6 +4549,8 @@ mod tests {
 
         // 2026-07-24 09:53 and 09:55 Sydney time.
         const START: u64 = 1784850780;
+        const SETTINGS: &str =
+            "https://new.seslogin.com/member/settings#token=slms_x&email=sam%40example.com";
         const END: u64 = 1784850959;
 
         fn body(first_name: &str, category: Option<&str>, end: u64) -> String {
@@ -5347,6 +4561,7 @@ mod tests {
                 START,
                 end,
                 "https://new.seslogin.com/period#slp_abc",
+                SETTINGS,
             )
         }
 
@@ -5358,6 +4573,13 @@ mod tests {
             assert!(out.contains("Activity: Training"));
             assert!(out.contains("https://new.seslogin.com/period#slp_abc"));
             assert!(out.contains("48 hours"));
+        }
+
+        #[test]
+        fn ends_with_the_settings_link() {
+            let out = body("Sam", None, END);
+            assert!(out.trim_end().ends_with(SETTINGS), "got: {out}");
+            assert!(out.contains("2 weeks"));
         }
 
         #[test]
@@ -5385,6 +4607,8 @@ mod tests {
 
         // 2026-07-24 09:53 Sydney time.
         const START: u64 = 1784850780;
+        const SETTINGS: &str =
+            "https://new.seslogin.com/member/settings#token=slms_x&email=sam%40example.com";
 
         fn body(first_name: &str, category: Option<&str>) -> String {
             build_period_still_open_reminder_email(
@@ -5393,6 +4617,7 @@ mod tests {
                 category,
                 START,
                 "https://new.seslogin.com/period#slp_abc",
+                SETTINGS,
             )
         }
 
@@ -5406,6 +4631,13 @@ mod tests {
             assert!(out.contains("You signed in at:"));
             assert!(out.contains("https://new.seslogin.com/period#slp_abc"));
             assert!(out.contains("48 hours"));
+        }
+
+        #[test]
+        fn ends_with_the_settings_link() {
+            let out = body("Sam", None);
+            assert!(out.trim_end().ends_with(SETTINGS), "got: {out}");
+            assert!(out.contains("forget to sign out"));
         }
 
         #[test]

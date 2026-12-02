@@ -53,19 +53,13 @@ The panel shows:
 
 - their name, and the name they prefer to be called if SES has one;
 - their SES ID and member number;
-- their email address, mobile number and any other phone numbers, with what
-  each number is used for. Tap an email address or number to start a message or
-  call;
-- their **qualifications** (SES capability tags), such as first aid or
-  chainsaw operation. Hover over one to see its description;
-- their **units**: every unit, cluster or team they are assigned to in SES, with
-  their membership type, ranks, roles and positions. Their main unit is marked
-  **Primary**.
+- their email address. Tap it to start an email;
+- their **units**: every unit, cluster or team they are assigned to in SES.
+  Their main unit is marked **Primary**.
 
 Anything SES doesn't have is left out, or shown as "None recorded". You can't
 change any of it here. Correct it in SES and the change arrives with the next
-update: contact details and units are refreshed once a day, early each morning,
-and qualifications come with the daily member update.
+update: contact details and units are refreshed once a day, early each morning.
 
 > [!NOTE]
 > These are personal details. Only people who can see your unit can open the
@@ -75,9 +69,8 @@ and qualifications come with the daily member update.
 
 Next to **Last successful member sync** at the top of the list, press **Unit
 details** to see what SES holds about your unit: its SES code and ID, its
-zone, location on a map, street and postal addresses, contact email and phone, and
-rescue accreditations with their status. Like the member panel it is read-only,
-and it is refreshed once a day.
+zone, and its SES directory entry. Like the member panel it is read-only, and it
+is refreshed once a day.
 
 ## When members leave your unit
 

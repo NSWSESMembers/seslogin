@@ -1,5 +1,5 @@
-//! Coverage for the SES details exposed on `Person` (contact details, qualifications,
-//! unit assignments) and `Location` (code, zone, coordinates, addresses, accreditations).
+//! Coverage for the SES details exposed on `Person` (contact details, unit assignments)
+//! and `Location` (code, zone, directory entity).
 //!
 //! These are personal and unit contact details, so they need access to the person's
 //! *primary* location and are never served to a kiosk — unlike `Person`'s identity fields,
@@ -19,15 +19,8 @@ use seslogin::graphql;
 use seslogin::mockmail;
 use seslogin::mockqueue;
 use seslogin::mockrealtime;
-use seslogin::mockstorage;
 
-type TestApp = MyApp<
-    FakeDb,
-    mockqueue::Handler,
-    mockmail::Handler,
-    mockrealtime::Handler,
-    mockstorage::Handler,
->;
+type TestApp = MyApp<FakeDb, mockqueue::Handler, mockmail::Handler, mockrealtime::Handler>;
 
 fn webauthn() -> Arc<webauthn_rs::prelude::Webauthn> {
     Arc::new(
@@ -69,13 +62,7 @@ fn app() -> Arc<TestApp> {
     {
         let mut persons = app.db.persons.lock().unwrap();
         let bob = persons.get_mut("bob").unwrap();
-        bob.mobile = Some("+61400000123".into());
-        bob.phones = Some(
-            r#"[{"number":"+61400000123","types":["SMS"]},{"number":"+61255500142","types":["Home Telephone"]}]"#
-                .into(),
-        );
         bob.preferred_name = Some("Bobby".into());
-        bob.capability_tags = Some(r#"[{"id":101,"name":"First Aid","description":"d"}]"#.into());
     }
     app.db.person_units.lock().unwrap().insert(
         "bob".to_string(),
@@ -97,7 +84,6 @@ fn app() -> Arc<TestApp> {
                 entity_id: "3".into(),
                 entity_name: Some("Alpha Unit".into()),
                 location_id: Some("loc-a".into()),
-                ranks: vec!["Team Leader".into()],
                 is_primary: true,
                 ..Default::default()
             },
@@ -153,18 +139,13 @@ fn assert_forbidden(response: &async_graphql::Response) {
 }
 
 const PERSON: &str = r#"{ person(id: "bob") {
-    preferredName mobile
-    phones { number types }
-    capabilityTags { id name description }
-    units { entityId entityName isPrimary ranks locationId }
+    preferredName
+    units { entityId entityName isPrimary locationId }
 } }"#;
 
 const LOCATION: &str = r#"{ location(id: "loc-a") {
-    code latitude longitude sesDirectoryEntityId
+    code sesDirectoryEntityId
     zone { id name }
-    address { formatted line1 } postalAddress { formatted }
-    email phone
-    accreditations { type status number note }
 } }"#;
 
 #[tokio::test]
@@ -175,11 +156,6 @@ async fn read_only_user_of_the_primary_location_reads_the_person_details() {
     let data = response.data.into_json().unwrap();
     let p = &data["person"];
     assert_eq!(p["preferredName"], "Bobby");
-    assert_eq!(p["mobile"], "+61400000123");
-    assert_eq!(p["phones"][1]["number"], "+61255500142");
-    assert_eq!(p["phones"][1]["types"][0], "Home Telephone");
-    assert_eq!(p["capabilityTags"][0]["id"], "101");
-    assert_eq!(p["capabilityTags"][0]["name"], "First Aid");
     // Primary first, then by name.
     let names: Vec<_> = p["units"]
         .as_array()
@@ -189,28 +165,8 @@ async fn read_only_user_of_the_primary_location_reads_the_person_details() {
         .collect();
     assert_eq!(names, ["Alpha Unit", "Beta Unit", "Zeta Cluster"]);
     assert_eq!(p["units"][0]["isPrimary"], true);
-    assert_eq!(p["units"][0]["ranks"][0], "Team Leader");
     assert_eq!(p["units"][0]["locationId"], "loc-a");
     assert!(p["units"][1]["locationId"].is_null());
-}
-
-#[tokio::test]
-async fn unreadable_json_yields_empty_lists_not_an_error() {
-    let app = app();
-    {
-        let mut persons = app.db.persons.lock().unwrap();
-        let bob = persons.get_mut("bob").unwrap();
-        bob.phones = Some("not json".into());
-        bob.capability_tags = Some("{}".into());
-    }
-    let response = run(&app, user(&[], &["loc-a"]), PERSON).await;
-    assert!(response.errors.is_empty(), "{:?}", response.errors);
-    let data = response.data.into_json().unwrap();
-    assert_eq!(data["person"]["phones"].as_array().unwrap().len(), 0);
-    assert_eq!(
-        data["person"]["capabilityTags"].as_array().unwrap().len(),
-        0
-    );
 }
 
 #[tokio::test]
@@ -219,7 +175,7 @@ async fn user_without_access_to_the_primary_location_is_refused_the_person_detai
     seed_person(&app, "carol", "loc-b", "Carol", "Cole", "20000009", None);
     // Another unit's member, reached by id: `Query.person` refuses first, so this also
     // covers the primary-location check the fields repeat.
-    let query = r#"{ person(id: "carol") { mobile } }"#;
+    let query = r#"{ person(id: "carol") { preferredName } }"#;
     assert_forbidden(&run(&app, user(&["loc-a"], &[]), query).await);
     assert_forbidden(&run(&app, user(&[], &["loc-a"]), query).await);
 }
@@ -237,13 +193,7 @@ fn assert_not_for_kiosks(response: &async_graphql::Response) {
 #[tokio::test]
 async fn kiosk_is_refused_the_person_details_even_at_the_primary_location() {
     let app = app();
-    for field in [
-        "preferredName",
-        "mobile",
-        "phones { number }",
-        "capabilityTags { id }",
-        "units { entityId }",
-    ] {
+    for field in ["preferredName", "units { entityId }"] {
         let query = format!(r#"{{ person(id: "bob") {{ {field} }} }}"#);
         assert_not_for_kiosks(&run(&app, kiosk_at("loc-a"), &query).await);
     }
@@ -270,22 +220,10 @@ async fn read_only_user_reads_the_location_details() {
     let data = response.data.into_json().unwrap();
     let l = &data["location"];
     assert_eq!(l["code"], "TST-A");
-    assert_eq!(l["latitude"], -33.5);
-    assert_eq!(l["longitude"], 151.25);
     assert_eq!(l["sesDirectoryEntityId"], "70001");
     // The zone's name, though the caller has no access to the zone itself.
     assert_eq!(l["zone"]["id"], "loc-z");
     assert_eq!(l["zone"]["name"], "Zone Z");
-    assert_eq!(
-        l["address"]["formatted"],
-        "1 Example Street, Exampleville NSW 2000"
-    );
-    assert!(l["postalAddress"].is_null());
-    assert_eq!(l["email"], "unit-a@example.com");
-    assert_eq!(l["phone"], "02 5550 0100");
-    assert_eq!(l["accreditations"][0]["type"], "Flood Rescue");
-    assert_eq!(l["accreditations"][0]["status"], "Accredited");
-    assert!(l["accreditations"][0]["number"].is_null());
 }
 
 #[tokio::test]

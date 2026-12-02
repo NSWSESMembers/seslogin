@@ -157,19 +157,22 @@ pub async fn run(
 
         // Build email.
         let subject = format!("SESLogin Summary — {}", date_label);
-        let html = build_summary_html(
-            &date_label,
-            &locations_data
-                .iter()
-                .map(|ld| LocationSummaryInput {
-                    name: &ld.name,
-                    periods: &ld.periods,
-                })
-                .collect::<Vec<_>>(),
-            &persons,
-            &categories,
-            user.disaggregate_virtual_periods,
-        );
+        let reports: Vec<LocationReport> = locations_data
+            .iter()
+            .map(|ld| {
+                location_report(
+                    &LocationSummaryInput {
+                        name: &ld.name,
+                        periods: &ld.periods,
+                    },
+                    &persons,
+                    &categories,
+                    user.disaggregate_virtual_periods,
+                )
+            })
+            .collect();
+        let html = build_summary_html(&date_label, &reports);
+        let text = build_summary_text(&date_label, &reports);
 
         let effective_to = args.override_to.as_deref().unwrap_or(&to_email);
 
@@ -177,10 +180,14 @@ pub async fn run(
             println!("--- DRY RUN: would send to {} ---", effective_to);
             println!("Subject: {}", subject);
             println!("{}", html);
+            println!("--- TEXT ---");
+            println!("{}", text);
             println!("--- END ---");
         } else {
             info!("Sending activity summary to {}", effective_to);
-            mailer.send_html(effective_to, &subject, &html).await?;
+            mailer
+                .send_multipart(effective_to, &subject, &html, &text)
+                .await?;
         }
     }
 
@@ -253,13 +260,208 @@ fn member_display_name(period: &db::Period, persons: &HashMap<String, db::Person
     }
 }
 
-fn build_summary_html(
-    date_label: &str,
-    locations: &[LocationSummaryInput<'_>],
+/// One location's part of the summary, worked out once and rendered by both
+/// [`build_summary_html`] and [`build_summary_text`].
+struct LocationReport {
+    name: String,
+    /// One row per period, in the order given.
+    rows: Vec<DetailRow>,
+    /// The by-category and by-member totals; empty when `rows` is.
+    tables: Vec<SummaryTable>,
+}
+
+struct DetailRow {
+    member: String,
+    registration: Option<String>,
+    sign_in: String,
+    /// `None` while the member is still signed in.
+    sign_out: Option<String>,
+    category: String,
+}
+
+/// A left-hand name column plus one hours column per `value_headers` entry;
+/// every row holds `value_headers.len()` values.
+struct SummaryTable {
+    heading: &'static str,
+    name_header: &'static str,
+    value_headers: &'static [&'static str],
+    rows: Vec<(String, Vec<f64>)>,
+}
+
+fn location_report(
+    loc: &LocationSummaryInput<'_>,
     persons: &HashMap<String, db::Person>,
     categories: &HashMap<String, db::Category>,
     disaggregate_virtual: bool,
-) -> String {
+) -> LocationReport {
+    let mut report = LocationReport {
+        name: loc.name.to_string(),
+        rows: Vec::new(),
+        tables: Vec::new(),
+    };
+    if loc.periods.is_empty() {
+        return report;
+    }
+
+    // --- Detail rows ---
+    for period in loc.periods {
+        // Only resolve a person (and its registration sub-line) for
+        // non-guest periods, matching how `member_display_name` names them.
+        let person = if period.guest_name.is_some() {
+            None
+        } else {
+            period.person_id.as_ref().and_then(|id| persons.get(id))
+        };
+        report.rows.push(DetailRow {
+            member: member_display_name(period, persons),
+            registration: person.and_then(|p| p.registration_number.clone()),
+            sign_in: format_time(period.start_time),
+            sign_out: period.end_time.map(format_time),
+            category: period
+                .category_id
+                .as_ref()
+                .and_then(|id| categories.get(id))
+                .map(|c| c.name.clone())
+                .unwrap_or_else(|| "—".to_string()),
+        });
+    }
+
+    // --- Category summary ---
+    // One pass accumulates each category label's (virtual, non-virtual)
+    // hours (a category is wholly one or the other; uncategorised counts as
+    // non-virtual). The flag then only chooses how those totals are rendered.
+    let mut cat_hours: HashMap<String, (f64, f64)> = HashMap::new();
+    for period in loc.periods {
+        // Only count periods that have been signed out.
+        let Some(end_time) = period.end_time else {
+            continue;
+        };
+        let hours = duration_hours(period.start_time, end_time);
+        let category = period
+            .category_id
+            .as_ref()
+            .and_then(|id| categories.get(id));
+        let label = category
+            .map(|c| c.name.clone())
+            .unwrap_or_else(|| "Uncategorised".to_string());
+        let entry = cat_hours.entry(label).or_insert((0.0, 0.0));
+        if category.is_some_and(|c| c.is_virtual) {
+            entry.0 += hours;
+        } else {
+            entry.1 += hours;
+        }
+    }
+
+    if disaggregate_virtual {
+        let mut virtual_rows: Vec<(String, Vec<f64>)> = cat_hours
+            .iter()
+            .filter(|(_, hours)| hours.0 > 0.0)
+            .map(|(label, hours)| (label.clone(), vec![hours.0]))
+            .collect();
+        virtual_rows.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut non_virtual_rows: Vec<(String, Vec<f64>)> = cat_hours
+            .iter()
+            .filter(|(_, hours)| hours.1 > 0.0)
+            .map(|(label, hours)| (label.clone(), vec![hours.1]))
+            .collect();
+        non_virtual_rows.sort_by(|a, b| a.0.cmp(&b.0));
+
+        report.tables.push(SummaryTable {
+            heading: "By category — Virtual",
+            name_header: "Category",
+            value_headers: &["Total hours"],
+            rows: virtual_rows,
+        });
+        report.tables.push(SummaryTable {
+            heading: "By category — Non-virtual",
+            name_header: "Category",
+            value_headers: &["Total hours"],
+            rows: non_virtual_rows,
+        });
+    } else {
+        let mut cat_rows: Vec<(String, Vec<f64>)> = cat_hours
+            .into_iter()
+            .map(|(label, (virtual_hours, non_virtual_hours))| {
+                (label, vec![virtual_hours + non_virtual_hours])
+            })
+            .collect();
+        cat_rows.sort_by(|a, b| a.0.cmp(&b.0));
+
+        report.tables.push(SummaryTable {
+            heading: "By category",
+            name_header: "Category",
+            value_headers: &["Total hours"],
+            rows: cat_rows,
+        });
+    }
+
+    // --- Member summary ---
+    // One pass accumulates each member's (virtual, non-virtual) hours; the
+    // flag only chooses whether to render the split or the combined total.
+    let mut member_hours: HashMap<String, (String, f64, f64)> = HashMap::new();
+    for period in loc.periods {
+        // Only count periods that have been signed out.
+        let Some(end_time) = period.end_time else {
+            continue;
+        };
+        let hours = duration_hours(period.start_time, end_time);
+        let is_virtual = period
+            .category_id
+            .as_ref()
+            .and_then(|id| categories.get(id))
+            .is_some_and(|c| c.is_virtual);
+        let key = match (&period.person_id, &period.guest_name) {
+            (Some(pid), _) => pid.clone(),
+            (None, Some(name)) => format!("guest:{name}"),
+            (None, None) => continue,
+        };
+        let entry = member_hours
+            .entry(key)
+            .or_insert_with(|| (member_display_name(period, persons), 0.0, 0.0));
+        if is_virtual {
+            entry.1 += hours;
+        } else {
+            entry.2 += hours;
+        }
+    }
+
+    let (value_headers, mut member_rows): (&'static [&'static str], Vec<(String, Vec<f64>)>) =
+        if disaggregate_virtual {
+            (
+                &["Virtual hours", "Non-virtual hours"],
+                member_hours
+                    .into_values()
+                    .map(|(name, virtual_hours, non_virtual_hours)| {
+                        (name, vec![virtual_hours, non_virtual_hours])
+                    })
+                    .collect(),
+            )
+        } else {
+            (
+                &["Total hours"],
+                member_hours
+                    .into_values()
+                    .map(|(name, virtual_hours, non_virtual_hours)| {
+                        (name, vec![virtual_hours + non_virtual_hours])
+                    })
+                    .collect(),
+            )
+        };
+    member_rows.sort_by(|a, b| a.0.cmp(&b.0));
+    report.tables.push(SummaryTable {
+        heading: "By member",
+        name_header: "Member",
+        value_headers,
+        rows: member_rows,
+    });
+
+    report
+}
+
+const NO_ACTIVITY: &str = "No activity recorded for this location on this date.";
+const SETTINGS_URL: &str = "https://new.seslogin.com/admin/settings";
+
+fn build_summary_html(date_label: &str, locations: &[LocationReport]) -> String {
     let mut html = format!(
         r#"<!DOCTYPE html>
 <html lang="en">
@@ -273,11 +475,11 @@ fn build_summary_html(
     for loc in locations {
         html.push_str(&format!(
             "<h3 style=\"border-bottom:2px solid #e5e7eb;padding-bottom:6px;margin-top:24px\">{}</h3>\n",
-            escape_html(loc.name)
+            escape_html(&loc.name)
         ));
 
-        if loc.periods.is_empty() {
-            html.push_str("<p style=\"color:#6b7280\">No activity recorded for this location on this date.</p>\n");
+        if loc.rows.is_empty() {
+            html.push_str(&format!("<p style=\"color:#6b7280\">{NO_ACTIVITY}</p>\n"));
             continue;
         }
 
@@ -291,187 +493,88 @@ fn build_summary_html(
             th("Category")
         ));
 
-        for (i, period) in loc.periods.iter().enumerate() {
-            // Only resolve a person (and its registration sub-line) for
-            // non-guest periods, matching how `member_display_name` names them.
-            let person = if period.guest_name.is_some() {
-                None
-            } else {
-                period.person_id.as_ref().and_then(|id| persons.get(id))
-            };
-            let name = member_display_name(period, persons);
-            let member_cell = match person.and_then(|p| p.registration_number.as_deref()) {
+        for (i, row) in loc.rows.iter().enumerate() {
+            let member_cell = match &row.registration {
                 Some(reg) => format!(
                     "{}<br><span style=\"font-size:11px;color:#6b7280\">{}</span>",
-                    escape_html(&name),
+                    escape_html(&row.member),
                     escape_html(reg)
                 ),
-                None => escape_html(&name),
+                None => escape_html(&row.member),
             };
-            let sign_in = format_time(period.start_time);
-            let sign_out = match period.end_time {
-                Some(t) => format_time(t),
+            let sign_out = match &row.sign_out {
+                Some(t) => t.clone(),
                 None => "<em>Still signed in</em>".to_string(),
             };
-            let category = period
-                .category_id
-                .as_ref()
-                .and_then(|id| categories.get(id))
-                .map(|c| c.name.clone())
-                .unwrap_or_else(|| "—".to_string());
 
             let row_bg = if i % 2 == 0 { "#fff" } else { "#f9fafb" };
             html.push_str(&format!(
                 "<tr style=\"background:{bg}\">{}{}{}{}</tr>\n",
                 td(&member_cell),
-                td(&sign_in),
+                td(&row.sign_in),
                 td(&sign_out),
-                td(&escape_html(&category)),
+                td(&escape_html(&row.category)),
                 bg = row_bg,
             ));
         }
         html.push_str("</tbody></table>\n");
 
-        // --- Category summary ---
-        // One pass accumulates each category label's (virtual, non-virtual)
-        // hours (a category is wholly one or the other; uncategorised counts as
-        // non-virtual). The flag then only chooses how those totals are rendered.
-        let mut cat_hours: HashMap<String, (f64, f64)> = HashMap::new();
-        for period in loc.periods {
-            // Only count periods that have been signed out.
-            let Some(end_time) = period.end_time else {
-                continue;
-            };
-            let hours = duration_hours(period.start_time, end_time);
-            let category = period
-                .category_id
-                .as_ref()
-                .and_then(|id| categories.get(id));
-            let label = category
-                .map(|c| c.name.clone())
-                .unwrap_or_else(|| "Uncategorised".to_string());
-            let entry = cat_hours.entry(label).or_insert((0.0, 0.0));
-            if category.is_some_and(|c| c.is_virtual) {
-                entry.0 += hours;
-            } else {
-                entry.1 += hours;
-            }
-        }
-
-        if disaggregate_virtual {
-            let mut virtual_rows: Vec<(String, Vec<f64>)> = cat_hours
-                .iter()
-                .filter(|(_, hours)| hours.0 > 0.0)
-                .map(|(label, hours)| (label.clone(), vec![hours.0]))
-                .collect();
-            virtual_rows.sort_by(|a, b| a.0.cmp(&b.0));
-            let mut non_virtual_rows: Vec<(String, Vec<f64>)> = cat_hours
-                .iter()
-                .filter(|(_, hours)| hours.1 > 0.0)
-                .map(|(label, hours)| (label.clone(), vec![hours.1]))
-                .collect();
-            non_virtual_rows.sort_by(|a, b| a.0.cmp(&b.0));
-
-            html.push_str(&render_summary_table(
-                "By category — Virtual",
-                "Category",
-                &["Total hours"],
-                &virtual_rows,
-            ));
-            html.push_str(&render_summary_table(
-                "By category — Non-virtual",
-                "Category",
-                &["Total hours"],
-                &non_virtual_rows,
-            ));
-        } else {
-            let mut cat_rows: Vec<(String, Vec<f64>)> = cat_hours
-                .into_iter()
-                .map(|(label, (virtual_hours, non_virtual_hours))| {
-                    (label, vec![virtual_hours + non_virtual_hours])
-                })
-                .collect();
-            cat_rows.sort_by(|a, b| a.0.cmp(&b.0));
-
-            html.push_str(&render_summary_table(
-                "By category",
-                "Category",
-                &["Total hours"],
-                &cat_rows,
-            ));
-        }
-
-        // --- Member summary ---
-        // One pass accumulates each member's (virtual, non-virtual) hours; the
-        // flag only chooses whether to render the split or the combined total.
-        let mut member_hours: HashMap<String, (String, f64, f64)> = HashMap::new();
-        for period in loc.periods {
-            // Only count periods that have been signed out.
-            let Some(end_time) = period.end_time else {
-                continue;
-            };
-            let hours = duration_hours(period.start_time, end_time);
-            let is_virtual = period
-                .category_id
-                .as_ref()
-                .and_then(|id| categories.get(id))
-                .is_some_and(|c| c.is_virtual);
-            let key = match (&period.person_id, &period.guest_name) {
-                (Some(pid), _) => pid.clone(),
-                (None, Some(name)) => format!("guest:{name}"),
-                (None, None) => continue,
-            };
-            let entry = member_hours
-                .entry(key)
-                .or_insert_with(|| (member_display_name(period, persons), 0.0, 0.0));
-            if is_virtual {
-                entry.1 += hours;
-            } else {
-                entry.2 += hours;
-            }
-        }
-
-        if disaggregate_virtual {
-            let mut member_rows: Vec<(String, Vec<f64>)> = member_hours
-                .into_values()
-                .map(|(name, virtual_hours, non_virtual_hours)| {
-                    (name, vec![virtual_hours, non_virtual_hours])
-                })
-                .collect();
-            member_rows.sort_by(|a, b| a.0.cmp(&b.0));
-
-            html.push_str(&render_summary_table(
-                "By member",
-                "Member",
-                &["Virtual hours", "Non-virtual hours"],
-                &member_rows,
-            ));
-        } else {
-            let mut member_rows: Vec<(String, Vec<f64>)> = member_hours
-                .into_values()
-                .map(|(name, virtual_hours, non_virtual_hours)| {
-                    (name, vec![virtual_hours + non_virtual_hours])
-                })
-                .collect();
-            member_rows.sort_by(|a, b| a.0.cmp(&b.0));
-
-            html.push_str(&render_summary_table(
-                "By member",
-                "Member",
-                &["Total hours"],
-                &member_rows,
-            ));
+        for table in &loc.tables {
+            html.push_str(&render_summary_table(table));
         }
     }
 
-    html.push_str(
+    html.push_str(&format!(
         r#"<p style="font-size:12px;color:#6b7280;margin-top:32px;border-top:1px solid #e5e7eb;padding-top:12px">
-Manage notification settings at <a href="https://new.seslogin.com/admin/settings" style="color:#1a56db">seslogin.com</a>.
+Manage notification settings at <a href="{SETTINGS_URL}" style="color:#1a56db">seslogin.com</a>.
 </p>
 </body></html>"#,
-    );
+    ));
 
     html
+}
+
+/// The plain-text alternative to [`build_summary_html`], with the same content.
+fn build_summary_text(date_label: &str, locations: &[LocationReport]) -> String {
+    let mut out = format!("SESLogin Summary - {date_label}\n");
+    for loc in locations {
+        out.push_str(&format!(
+            "\n{}\n{}\n",
+            loc.name,
+            "=".repeat(loc.name.chars().count())
+        ));
+        if loc.rows.is_empty() {
+            out.push_str(&format!("{NO_ACTIVITY}\n"));
+            continue;
+        }
+        for row in &loc.rows {
+            let member = match &row.registration {
+                Some(reg) => format!("{} ({reg})", row.member),
+                None => row.member.clone(),
+            };
+            let out_time = row.sign_out.as_deref().unwrap_or("still signed in");
+            out.push_str(&format!(
+                "- {member}: in {}, out {out_time}, {}\n",
+                row.sign_in, row.category
+            ));
+        }
+        for table in &loc.tables {
+            out.push_str(&format!("\n{}\n", table.heading));
+            for (label, values) in &table.rows {
+                let values: Vec<String> = table
+                    .value_headers
+                    .iter()
+                    .zip(values)
+                    .map(|(header, v)| format!("{header} {v:.1}"))
+                    .collect();
+                out.push_str(&format!("- {label}: {}\n", values.join(", ")));
+            }
+        }
+    }
+    out.push_str(&format!(
+        "\nManage notification settings at {SETTINGS_URL}\n"
+    ));
+    out
 }
 
 const TABLE_HEADER: &str =
@@ -516,12 +619,13 @@ fn escape_html(s: &str) -> String {
 /// right-aligned hours column per `value_headers` entry. Each row supplies a
 /// name and one value per column (formatted to one decimal place); rows are
 /// zebra-striped. Every row is expected to hold `value_headers.len()` values.
-fn render_summary_table(
-    heading: &str,
-    name_header: &str,
-    value_headers: &[&str],
-    rows: &[(String, Vec<f64>)],
-) -> String {
+fn render_summary_table(table: &SummaryTable) -> String {
+    let SummaryTable {
+        heading,
+        name_header,
+        value_headers,
+        rows,
+    } = table;
     let mut html = format!(
         "<h4 style=\"margin-bottom:4px;margin-top:16px\">{}</h4>\n",
         escape_html(heading)
@@ -548,4 +652,71 @@ fn render_summary_table(
     }
     html.push_str("</tbody></table>\n");
     html
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn report() -> Vec<LocationReport> {
+        vec![
+            LocationReport {
+                name: "Unit A".to_string(),
+                rows: vec![
+                    DetailRow {
+                        member: "Alice Anderson".to_string(),
+                        registration: Some("10000001".to_string()),
+                        sign_in: "09:00".to_string(),
+                        sign_out: Some("12:30".to_string()),
+                        category: "Training".to_string(),
+                    },
+                    DetailRow {
+                        member: "Pat <Guest> (Guest)".to_string(),
+                        registration: None,
+                        sign_in: "10:00".to_string(),
+                        sign_out: None,
+                        category: "—".to_string(),
+                    },
+                ],
+                tables: vec![SummaryTable {
+                    heading: "By member",
+                    name_header: "Member",
+                    value_headers: &["Virtual hours", "Non-virtual hours"],
+                    rows: vec![("Alice Anderson".to_string(), vec![0.0, 3.5])],
+                }],
+            },
+            LocationReport {
+                name: "Unit B".to_string(),
+                rows: vec![],
+                tables: vec![],
+            },
+        ]
+    }
+
+    #[test]
+    fn text_has_every_row_and_total_unescaped() {
+        let text = build_summary_text("Wed 2 Dec 2026", &report());
+        assert!(text.starts_with("SESLogin Summary - Wed 2 Dec 2026\n"));
+        assert!(text.contains("\nUnit A\n======\n"), "{text}");
+        assert!(text.contains("- Alice Anderson (10000001): in 09:00, out 12:30, Training\n"));
+        assert!(text.contains("- Pat <Guest> (Guest): in 10:00, out still signed in, —\n"));
+        assert!(
+            text.contains(
+                "\nBy member\n- Alice Anderson: Virtual hours 0.0, Non-virtual hours 3.5\n"
+            ),
+            "{text}"
+        );
+        assert!(text.contains(&format!("\nUnit B\n======\n{NO_ACTIVITY}\n")));
+        assert!(text.ends_with(&format!("Manage notification settings at {SETTINGS_URL}\n")));
+    }
+
+    #[test]
+    fn html_has_the_same_content_escaped() {
+        let html = build_summary_html("Wed 2 Dec 2026", &report());
+        assert!(html.contains("Alice Anderson<br><span"));
+        assert!(html.contains("Pat &lt;Guest&gt; (Guest)"));
+        assert!(html.contains("<em>Still signed in</em>"));
+        assert!(html.contains("Non-virtual hours"));
+        assert!(html.contains(NO_ACTIVITY));
+    }
 }

@@ -193,8 +193,9 @@ token (`AuthInfo::User { grant_id: Some(_), .. }`) is refused, by
 `graphql::auth::require_not_oauth_grant`, anything that would hand out a
 credential outliving or escaping the grant: `createApiToken`,
 `beginPasskeyRegistration`/`finishPasskeyRegistration`,
-`approveOauthAuthorization`, and `enrollSession`/`reactivateSession` (which
-bind a kiosk key to a location). Revoking, deleting and renaming stay allowed:
+`approveOauthAuthorization`, and `bindKioskDevice` and its predecessors
+`enrollSession`/`reactivateSession`/`replaceSessionDevice` (which bind a kiosk key to a
+location). Revoking, deleting and renaming stay allowed:
 they are within the user's own permissions. This applies to MCP and GraphQL
 grants alike. Writes through either are audited with
 `actor_via = oauth_grant:<id>`.
@@ -247,8 +248,7 @@ it, plus `beginPasskeyLogin`, shared with the admin login:
   recognised"; a passkey whose owner signs in as nobody, with a message saying
   the account isn't linked to an SES member.
 
-Who an email signs in as (`tally_sign_in::identify`): an enabled user linked to
-a live member is that user and member; otherwise exactly one live member with
+Who an email signs in as (`tally_sign_in::identify`): exactly one live member with
 that email (compared trimmed and lowercased, through the person table's
 `email_key-index`), plus the enabled user with that email if there is one;
 otherwise nobody — a user with no member, or an email several members share.
@@ -463,7 +463,6 @@ the MCP authorization spec's discovery flow.
 | `create_user`                                                   | Create a user (email, `isSuper`, `locationGrants`, optional `readOnlyLocationGrants`). Super user only.                                                                                                                                                                                                                                                                                                                                                                                      |
 | `update_user`                                                   | Change a user's email/`isSuper`/`isDev`/`locationGrants`/`readOnlyLocationGrants`; omitted fields keep their current value. Never touches `enabled`. Super user only.                                                                                                                                                                                                                                                                                                                        |
 | `disable_user` / `enable_user`                                  | Flip `enabled` — SESLogin has no user delete, only disable. Super user only.                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `set_user_member`                                               | Set (`personId`) or clear (`null`) the member a user acts as when signing in or out from the mobile app. Any user, the caller included; several users may share a member. Super user only.                                                                                                                                                                                                                                                                                                   |
 | `list_locations`                                                | The locations you can access (id, name, `enabled`, `viewerCanEdit`, `nitcEnabled`, `lastSuccessfulMemberSync`): every enabled one for a super user, otherwise your Admin and Read only grants. Start here for location ids.                                                                                                                                                                                                                                                                  |
 | `get_location`                                                  | One location's details (adds NITC and SES headquarters settings, created/updated). Needs a grant for it.                                                                                                                                                                                                                                                                                                                                                                                     |
 | `list_members`                                                  | A location's active members, optionally filtered by `query` (case-insensitive substring of first/last/full name or member number). Deleted members are never listed. Each carries `syncManaged` (`sesApiPersonId` set). Admin, Read only or super user.                                                                                                                                                                                                                                      |
@@ -505,8 +504,8 @@ the MCP authorization spec's discovery flow.
   `slgn_` token is a long-lived credential that works on `/graphql` outside this tool set,
   so a grant must not be able to mint one. The API token tools never return a secret or
   hash.
-- _Enrolling or reactivating kiosks, and the pending-enrolment lookup_ (`enrollSession`,
-  `reactivateSession`, `pendingEnrollmentKey`). A device is only bound to a location by a
+- _Enrolling or reactivating kiosks, and the pending-enrolment lookup_ (`bindKioskDevice`,
+  `enrollSession`, `reactivateSession`, `replaceSessionDevice`, `pendingEnrollmentKey`). A device is only bound to a location by a
   person scanning its QR code in the browser.
 - _Login, logout and auth codes._ They mint or end the credentials this endpoint is
   already authenticated with.
@@ -656,7 +655,10 @@ emails each member what they won: every badge awarded to them in the last 3 days
 wherever they earned it, and every trophy they took at a unit of theirs in that time and
 still hold, with who they took it from. A member is mailed when any of their units
 (primary or secondary) has gamification and `badge_emails_enabled` on, which is off by
-default, at the email directory sync stored for them; no email, no message. The 3-day
+default, at the email directory sync stored for them; no email, no message. A member who
+turned them off on their member settings page (`Person.badge_emails_off_at`) is skipped,
+and each email ends with a link to that page (an `slms_` token good for 2 weeks, minted
+only when the email is sent, so a dry run shows a placeholder). The 3-day
 look-back covers `badge-nightly` dating a badge back to the sign-in that earned it and a
 missed run, and an `ephemeral_state` record per member (`badge-congrats:<person id>`,
 kept 7 days) lists what has been mailed, so each win is mailed once. The record is written
@@ -671,11 +673,12 @@ Tally is for **members**, not users: every Tally field below admits only an
 member can use every unit they belong to (their primary unit and their secondary
 units, `AuthInfo::Member::member_location_ids`), plus every unit the user signed in alongside
 them holds either role at (every unit for a super user); `require_member_location`
-in `graphql/auth.rs` is the one check. Any such member may read **and** write a
-unit's shared tools — they are the unit's own, not admin data. Users on their
-own (even super users), kiosks, API tokens and edit links are refused.
+in `graphql/auth.rs` is the one check. Users on their own (even super users), kiosks,
+API tokens and edit links are refused.
 
-The apps start from two queries (`graphql/tally.rs`):
+Tally's own features (tasks, notes, equipment and the rest) run on Tally's own
+backend now. What is left here is what Tally needs to sign members in and out
+(see "Self sign-in (Tally)"), reached from two queries (`graphql/tally.rs`):
 
 - `tallyViewer` — the member (`member`, `name`, `homeLocationId`, and
   `memberLocationIds`: every unit they belong to, primary first, which tells "my units"
@@ -684,264 +687,11 @@ The apps start from two queries (`graphql/tally.rs`):
   user (`isSuper`) or a developer (`isDev`, which shows Tally's environment
   picker), and every unit they can use (`locations`, by name: the ones they belong to plus
   the user's).
-- `tallyLocation(id)` — one unit's tools: `tasks`, `taskLists`, `notes`,
-  `noteFolders`, `equipment`, `equipmentReservations`,
-  `equipmentReservationConflicts`, `mapPins`, `mapLayers`, `calendars`,
-  `calendarEvents`, `locationShares` and `onCallRoles`. The core `Location` type
-  carries none of them. Its `zone` is the unit's SES zone, another
-  `TallyLocation` whose `id` and `name` anyone who sees the unit may read; its
-  tools keep their own checks.
+- `tallyLocation(id)` — one unit the member can use: its `id`, `name` and `zone` (the
+  unit's SES zone, another `TallyLocation` whose `id` and `name` anyone who sees the unit
+  may read). The core `Location` type stays closed to members.
 
-Everything a member writes records their **person ID** — `created_by`,
-`updated_by`, `completed_by`, `reserved_for_person_ids`, the location share's key
-and the notification inbox's key — and `createdBy`/`updatedBy`/`reservedFor` and
-the like show the member's name. Audited writes record `actor_kind: member`.
-
-## Tasks
-
-A location's shared to-do list, used by the Tally app (`src/graphql/tasks.rs`, rules in
-`src/tasks.rs`, storage in SCHEMA.md's `task` and `task_list` sections).
-
-- **Who:** any member signed in to Tally who can use the unit — see "Tally (members)" above. Users on their own, kiosk sessions, API tokens and edit links are refused.
-- **Reading:** `TallyLocation.tasks(view: DUE | SCHEDULED, listId)` lists open tasks. `DUE` (the
-  default) is everything showing today or earlier, overdue first; `SCHEDULED` is everything
-  showing from a later day. Without `listId` every task at the location is listed, whatever
-  list it is on. `TallyLocation.taskLists` and `Query.task(id)` complete the reads.
-- **Dates** are Sydney-local days, `YYYY-MM-DD` in and out. A task shows from its `dueDate`,
-  or from the day it was created when it has none. It is `overdue` from the day after its due
-  date; a task that repeats in **weeks** gets a full week of showing first.
-- **Recurring tasks** (`recurrence: { every, unit: DAYS | WEEKS }`) always have a due date
-  (today if none was given). Completing one moves it to `every` days/weeks after the day it
-  was completed, and it stays open; completing any other task closes it.
-- **Assignees:** a task may be assigned to up to 20 members (`assigneeIds` on `createTask`
-  and `updateTask`, by person ID, from any unit, like an on-call role). With none it is the
-  whole unit's. Assigning changes nothing about who may see, edit or complete it: anyone at
-  the unit still can. `updateTask` without `assigneeIds` leaves them alone; given, it
-  replaces them (`[]` unassigns everyone), and a member already assigned may stay after
-  being deleted, but only live members can be added. `Task.assigneeIds` lists them all,
-  `Task.assignees` the live ones by name, and `Task.assignedToViewer` says whether the caller
-  is one. Members newly assigned get a notification (see "Notifications").
-- **Photos:** up to 10, through `photoAssetIds` on `createTask` and `updateTask`; see "Attached photos".
-- **Linked notes:** up to 10, through `noteIds` on `createTask` and `updateTask`; see "Linked notes".
-- **Concurrency:** `updateTask` and `completeTask` take `expectedVersion`; if the task was
-  changed or completed since (say, two people tapping Complete at once), the second gets a
-  `CONFLICT` error rather than skipping an occurrence.
-- Deleting a list leaves its tasks on the location (`Task.list` becomes null).
-
-```graphql
-mutation {
-  createTask(
-    locationId: "TestAUnit001"
-    title: "Wash the truck"
-    recurrence: { every: 1, unit: WEEKS }
-  ) {
-    id
-    version
-    dueDate
-  }
-}
-```
-
-## Offline sync API
-
-`GET /api/v1/sync?cursor=<opaque>&limit=<n>` is the Tally app's offline sync
-(`src/offline_sync.rs`): one cursor-based change feed for the data the app keeps on the
-device, so there is a single sync to maintain: the member directory (`contacts`), the
-unit directory (`units`) and the caller's shared contacts (`sharedContacts`). Contacts are every member, statewide, with only these
-fields:
-
-```json
-{
-  "contacts": [
-    {
-      "id": "…",
-      "firstName": "Ann",
-      "lastName": "Smith",
-      "preferredName": "Annie",
-      "memberNumber": "40064936",
-      "locationId": "…",
-      "unit": "Alpha Unit",
-      "email": "…",
-      "mobile": "+61400000000",
-      "phones": [
-        { "number": "+61400000000", "types": ["Primary Telephone", "SMS"] }
-      ],
-      "capabilityTags": [{ "id": 12, "name": "Chainsaw", "description": "…" }],
-      "units": [
-        {
-          "entityId": "…",
-          "name": "Alpha Unit",
-          "code": "ALP",
-          "locationId": "…",
-          "zone": "Metro Zone",
-          "membershipType": "Member",
-          "ranks": ["Unit Commander"],
-          "roles": ["Storm Team Leader"],
-          "positions": [],
-          "isPrimary": true
-        }
-      ],
-      "updatedAt": 1783655893
-    },
-    { "id": "…", "deleted": true }
-  ],
-  "units": [
-    {
-      "id": "…",
-      "name": "Hornsby Unit",
-      "code": "HOR",
-      "zoneId": "…",
-      "address": {
-        "line1": "…",
-        "line2": "…",
-        "suburb": "Hornsby",
-        "state": "NSW",
-        "postcode": "2077",
-        "formatted": "…"
-      },
-      "postalAddress": { "formatted": "…" },
-      "latitude": -33.7,
-      "longitude": 151.1,
-      "phone": "…",
-      "email": "…",
-      "accreditations": [
-        {
-          "type": "Flood Rescue",
-          "status": "Accredited",
-          "number": "…",
-          "note": "…"
-        }
-      ]
-    }
-  ],
-  "sharedContacts": [
-    {
-      "id": "…",
-      "locationId": "…",
-      "name": "Duty Officer phone",
-      "description": "…",
-      "phone": "0400 000 000",
-      "phoneCanSms": true,
-      "email": "…",
-      "updatedAt": 1783655893
-    },
-    { "id": "…", "name": "SOC", "phoneCanSms": false, "updatedAt": 1783655893 }
-  ],
-  "nextCursor": "…",
-  "hasMore": false,
-  "total": 12034
-}
-```
-
-`preferredName`, `email`, `mobile` and `phones` come from directory sync, `capabilityTags`
-from member sync, and `units` are the member's `person_unit` rows (their units plus any
-clusters, Community Action Teams and staff sections), primary first and then by name.
-An optional field, and an empty list, is left out, and an upsert is always the whole
-contact, so the client replaces what it holds rather than merging.
-
-**Units** are not a change feed: there are only ~280 and they rarely change, so a
-response carries the whole list, every enabled location by name, whenever it differs
-from the list the cursor last delivered, and leaves `units` out otherwise. The cursor
-records a hash of the list, so a full sync's first page always has it and its later
-pages don't. When `units` is present the client replaces its whole list (a unit missing
-from it has closed). Each unit is what location sync stored: the code, coordinates and
-zone from the SES API's headquarters record (`zoneId` is the zone's own `id` in the
-list, and only units have one), the addresses, phone and email from the
-location's SES intranet directory entity, and the accreditations (sorted by type,
-"Not Applicable" rows kept) from the SES API. Any of those may be missing: 29 units have
-no coordinates, and State Headquarters and a few pseudo-units have no directory entity.
-Zones and State Headquarters are locations too, so they are listed. Each response reads
-the location table (a Scan of ~280 rows) to compute the hash.
-
-**Shared contacts** (see "Shared contacts" below) work the same way as units: the whole
-list, by name, whenever it differs from the one the cursor last delivered, and nothing
-otherwise; the client replaces what it holds, so a contact missing from it was deleted.
-Unlike units, the list is the **caller's own**: every statewide contact (no
-`locationId`), plus the contacts of each location they may use in Tally (every unit they belong to
-and their user's units, either role, or every location for a super user) — exactly what
-GraphQL lets them read. So a member who gains or loses a unit gets the new list on their
-next sync. `description` and `email`, and `phone` when absent, are left out; whether the
-caller may _edit_ one isn't sent (a location's always, a statewide one only for a super
-user, which `tallyViewer.isSuper` says). Each response scans the `shared_contact` table
-(a few rows per location) to compute the hash. A cursor from before shared contacts were
-synced has no hash for them, so its next response carries the list.
-
-- **No cursor** is a full sync: every live member, page by page, with `total` on the
-  first page. Tombstones are left out; the client drops anything it didn't receive.
-- **With a cursor** it returns what changed since: upserts, plus `{id, deleted: true}`
-  for members soft-deleted since. A member marked missing by member sync stays listed
-  until they're actually deleted.
-- `nextCursor` is always present, including on the last page. `limit` defaults to 1000
-  and is clamped to 1–2000.
-- `410 {"error":"cursor_expired"}` means the cursor is unusable (malformed, tampered
-  with, an old format, or from another database); the client starts a full sync.
-  Tombstones are never purged, so a cursor never goes stale on its own.
-- `401` means no token, a bad one, or a credential that isn't a Tally member's. Callers
-  are members signed in to Tally (their `/graphql`-bound Tally sign-in grant). Users on their
-  own, kiosks, API tokens, edit links and MCP grants all get 401. It is never 403,
-  which CloudFront would rewrite to the web app's `index.html`.
-- Responses are gzip-compressed when the request sends `Accept-Encoding: gzip`.
-
-**How the order works.** Each person row carries a `contact_key`
-(`<unix µs, 20 digits>#<id>`), restamped by every write that changes a returned field,
-by a rename of their location, and by a change to their `person_unit` rows. A sparse
-GSI orders everyone by it (see SCHEMA.md), and the cursor is the last key sent,
-HMAC-signed with a key derived from `JWT_SECRET`.
-A read never serves keys from the last 30 seconds: a write takes its key from the clock
-moments before it lands, so without that margin a client could move past a key that
-had not been written yet. A change is therefore delivered on the first sync at least
-30 seconds after it.
-
-A full sync's first request (the one without a cursor) is logged at `info`
-(`sync: full sync page`, with the member's person id and row count); requests with a cursor
-aren't.
-
-**New environments** need the GSI (`terraform apply`) and a one-off backfill, so
-existing rows are in it:
-
-```bash
-make local-cli ARGS="--dry-run person stamp-contacts"   # or `cargo run --bin cli -- …` against a real table
-```
-
-**Locally**, after `make dev-local`:
-
-```bash
-curl -s --compressed -H 'Authorization: Bearer slu_TokenReadOnly.localdev-readonly' \
-  'http://localhost:8000/api/v1/sync?limit=2'
-```
-
-## Notes
-
-A location's shared notebook, used by the Tally app (`src/graphql/notes.rs`, rules in
-`src/notes.rs`, storage in SCHEMA.md's `note` and `note_folder` sections).
-
-- **Who:** any member signed in to Tally who can use the unit — see "Tally (members)" above. Users on their own, kiosk sessions, API tokens and edit links are refused.
-- **Reading:** `TallyLocation.notes(folderId, search)` lists the location's notes, most recently
-  changed first. Without `folderId` every note at the location is listed, whatever folder it
-  is in. `search` keeps notes whose title contains it, ignoring case. `TallyLocation.noteFolders`
-  (by name) and `Query.note(id)` complete the reads.
-- **Fields:** `title` is one trimmed line (max 200 characters). `content` is plain text, kept
-  exactly as written (max 20,000 characters; only-whitespace counts as empty). It is expected
-  to grow markdown-like formatting later.
-- **Writes:** `createNote`, `updateNote` (omitted arguments unchanged, `folderId: null` takes
-  the note out of its folder), `deleteNote`, `createNoteFolder`, `renameNoteFolder`,
-  `deleteNoteFolder`. Deleting a folder leaves its notes on the location (`Note.folder`
-  becomes null).
-- **Concurrency:** `updateNote` takes `expectedVersion`; if someone else saved the note since
-  it was read, the save fails with `CONFLICT` rather than overwriting their change.
-
-```graphql
-mutation {
-  createNote(
-    locationId: "TestAUnit001"
-    title: "Radio channels"
-    content: "Ops: 1\nAdmin: 2"
-  ) {
-    id
-    version
-  }
-}
-```
+Audited writes by a member record `actor_kind: member`.
 
 ## Self sign-in (Tally)
 
@@ -956,7 +706,7 @@ their member number at a kiosk at their primary unit, or at another unit they ca
 - **Which unit:** `selfSignInStatus` and `selfSignIn` take an optional `locationId`. Without
   it they act at the primary unit. Any unit given must be one the member can use in Tally — one
   they belong to (primary or secondary, no user grant needed), a unit the user signed in alongside them holds either
-  role at, or any unit for a super user (`require_member_location`, as for Tasks) — else
+  role at, or any unit for a super user (`require_member_location`) — else
   `FORBIDDEN`; one that doesn't exist is `NOT_FOUND`. This is the app's version of a member
   signing in at another unit's kiosk.
 - **One unit at a time:** only periods at the chosen unit count, as the kiosk scopes by
@@ -1022,849 +772,6 @@ mutation {
   selfSignIn(locationId: "TestBUnit001") {
     id
     version
-  }
-}
-```
-
-## Equipment
-
-A location's equipment register, used by the Tally app (`src/graphql/equipment.rs`, rules in
-`src/equipment.rs`, storage in SCHEMA.md's `equipment` and `equipment_log` sections).
-
-- **Who:** any member signed in to Tally who can use the unit — see "Tally (members)" above. Users on their own, kiosk sessions, API tokens and edit links are refused.
-- **Reading:** `TallyLocation.equipment(search)` lists the location's equipment by name, as one flat
-  list. `search` keeps items whose name or description contains it, ignoring case.
-  `Query.equipment(id)` reads one; `Equipment.log` is its log, newest first.
-- **Fields:** `type` is `VEHICLE`, `TRAILER`, `VESSEL`, `RADIO`, `DEVICE`, `BAG`, `BOX` or `TOOL`
-  (more will come, so clients should cope with one they don't know). `name` is one trimmed
-  line (max 200 characters); `description` is trimmed plain text (max 5,000). `status` is
-  `IN_SERVICE`, `HAS_ISSUE` (still usable, but something needs fixing), `OUT_OF_SERVICE`,
-  `MISSING` or `BORROWED`.
-- **Photos:** up to 10, through `photoAssetIds` on `createEquipment` and `updateEquipment`; see "Attached photos".
-- **Linked notes:** up to 10, through `noteIds` on `createEquipment` and `updateEquipment`; see "Linked notes".
-- **The log:** the status is never edited directly. `changeEquipmentStatus(id, status,
-comment)` changes it and logs the change with a comment saying why (required, max 1,000);
-  `checkEquipment(id, comment)` logs that the caller checked it, comment optional, and leaves
-  the status alone (it stamps `lastCheckedAt`). Each entry and its effect on the equipment are
-  written in one DynamoDB transaction, conditional on the status it starts from, so the log
-  always agrees with the status; a change that loses a race fails with `CONFLICT`.
-  `createEquipment` (status `IN_SERVICE` unless given, optional `comment`) writes the first
-  entry, with no `previousStatus`.
-- **Edits:** `updateEquipment` (type, name and description; omitted arguments unchanged) takes
-  `expectedVersion` and fails with `CONFLICT` if someone else edited it since it was read. Log
-  entries don't bump the version. `deleteEquipment` hides the item; its log is kept.
-
-```graphql
-mutation {
-  changeEquipmentStatus(id: "…", status: OUT_OF_SERVICE, comment: "Flat tyre") {
-    status
-    log {
-      kind
-      previousStatus
-      status
-      comment
-      createdBy
-      createdAt
-    }
-  }
-}
-```
-
-## Equipment reservations
-
-Bookings of one or more pieces of a location's equipment (usually a vehicle) for a time
-range, used by the Tally app (`src/graphql/reservations.rs`, rules in `src/reservations.rs`,
-storage in SCHEMA.md's `equipment_reservation` section).
-
-- **Who:** any member signed in to Tally who can use the unit — see "Tally (members)" above. Users on their own, kiosk sessions, API tokens and edit links are refused.
-- **Reading:** `TallyLocation.equipmentReservations(endingAfter, equipmentId)` lists the
-  reservations that end after `endingAfter` (Unix seconds, default now) — upcoming and under
-  way — by start time; `equipmentId` narrows to one piece of equipment. The index is keyed on
-  the end time, so past reservations cost nothing to skip. `Query.equipmentReservation(id)`
-  reads one.
-- **Fields:** `equipmentIds` (at least one, max 20, repeats dropped; equipment deleted since
-  stays) and `equipment` (the live ones, by name); `startTime` / `endTime` (Unix seconds; the
-  end is after the start, at most 366 days later, and must be in the future when the range
-  is set, though it may already have started); `description`, trimmed plain text (max 5,000).
-- **Who it is for:** one or more members, or free text — never both, which is refused.
-  `reservedForMemberIds` names the members by person ID (max 20, repeats dropped; any unit's,
-  as for an on-call role, the caller among them or not; each must exist and not be deleted,
-  though one already on the reservation may stay after they are). Otherwise `reservedFor`
-  names someone or something else — someone outside the organisation, an organisation,
-  "Detailing / clean" — as one trimmed line (max 200). With neither (blank text, no members)
-  it is the caller's. Read back as `reservedFor` (the text, or the members' names by name,
-  comma-separated), `reservedForMemberIds` / `reservedForMembers` (the `Person`s, live ones by
-  name) or `reservedForText` (members and text are never both set) and `reservedForViewer`
-  (whether the caller is among the members).
-- **Overlaps are allowed, and reported.** `EquipmentReservation.conflicts` lists the
-  location's other reservations that overlap it in time and share a piece of equipment with
-  it (times are half-open, so back-to-back reservations don't clash). It costs a query per
-  reservation, so a client listing many should compare them itself.
-  `TallyLocation.equipmentReservationConflicts(equipmentIds, startTime, endTime, excludeId)` asks
-  the same question about a reservation not yet saved, so a client can warn before saving;
-  `excludeId` leaves out the one being edited.
-- **Writes:** `createEquipmentReservation(locationId, equipmentIds, startTime, endTime,
-reservedFor, reservedForMemberIds, description)`. `updateEquipmentReservation` changes only
-  the arguments given — who it is for changes when `reservedFor` or `reservedForMemberIds` is
-  given, decided by the two as on create, so `reservedFor: null` makes it the caller's — and
-  takes `expectedVersion`, failing with
-  `CONFLICT` if someone else changed it since it was read; only a changed time range has to end
-  in the future, so a finished one's description can still be fixed.
-  `deleteEquipmentReservation` cancels it.
-
-```graphql
-mutation {
-  createEquipmentReservation(
-    locationId: "…"
-    equipmentIds: ["…"]
-    startTime: 1793000000
-    endTime: 1793010800
-    reservedFor: "Detailing / clean"
-  ) {
-    id
-    reservedFor
-    conflicts {
-      id
-      reservedFor
-      startTime
-      endTime
-    }
-  }
-}
-```
-
-## Calendar
-
-A location's shared calendar of events, used by the Tally app (`src/graphql/calendar.rs`,
-rules in `src/calendar.rs`, storage in SCHEMA.md's `calendar` and `calendar_event` sections).
-
-- **Who:** any member signed in to Tally who can use the unit — see "Tally (members)" above. Users on their own, kiosk sessions, API tokens and edit links are refused.
-- **Calendars:** `TallyLocation.calendars` (by name), `createCalendar(locationId, name, color)`,
-  `updateCalendar(id, name, color)` (omitted arguments unchanged) and `deleteCalendar`. A colour
-  is one of ten `CalendarColor`s (`RED`, `ORANGE`, `YELLOW`, `GREEN`, `TEAL`, `BLUE`, `INDIGO`,
-  `PURPLE`, `PINK`, `GREY`); clients decide how each looks. An event is in one calendar or none.
-  Deleting a calendar leaves its events, in no calendar (`calendar` and `calendarId` read null).
-- **Timing:** an event is either **timed** — `startTime` / `endTime`, Unix seconds, end after
-  start — or **all day** (`allDay: true`) — `startDate` / `endDate`, `YYYY-MM-DD`, the end
-  inclusive and defaulting to the start. Dates have no time zone: an all-day event on the 5th is
-  on the 5th wherever it is read. One occurrence lasts at most 366 days.
-- **Repeats:** `repeat: DAILY` or `WEEKLY` (on the weekday it starts), through `repeatUntil`
-  (`YYYY-MM-DD`, inclusive: the last date an occurrence may start on) or forever when that is
-  null. A timed event repeats at the same Sydney wall-clock time, so a weekly 7:30pm meeting stays
-  at 7:30pm across daylight saving (a time skipped when daylight saving starts moves an hour
-  later). An occurrence is at most one repeat long (a day for daily, a week for weekly), so an
-  event never overlaps its own next occurrence. Editing changes every occurrence: there are no
-  per-occurrence exceptions.
-- **Reading:** `TallyLocation.calendarEvents(from, to)` (Unix seconds, `to` after `from`, at most 400
-  days) lists every occurrence that overlaps the window, repeats expanded, by start, at most
-  5,000. Each `CalendarEventOccurrence` has its own `startTime` / `endTime` (timed) or
-  `startDate` / `endDate` (all day) and the `event`. All-day occurrences are included when one of
-  their dates overlaps the window in **any** time zone, so a client should check them against its
-  own days. Every event is listed whatever calendar it is in; a client showing only some
-  calendars filters on `event.calendarId`. Events are indexed on when their last occurrence
-  ends, so finished ones cost nothing to skip. `Query.calendarEvent(id)` reads one.
-- **Writes:** `createCalendarEvent`, `updateCalendarEvent` and `deleteCalendarEvent`. Update
-  changes only the arguments given: `calendarId: null` takes it out of its calendar, `repeat:
-null` stops it repeating, `repeatUntil: null` makes it repeat forever; a new start with no end
-  keeps the event's length, and switching `allDay` needs the new start (and end, for timed).
-- **Concurrency:** `updateCalendarEvent` takes `expectedVersion`; if someone else saved the
-  event since it was read, the save fails with `CONFLICT` rather than overwriting their change.
-- **Equipment reservations** are not calendar events: Tally shows them in its calendar as a
-  virtual "Reservations" calendar, read from `TallyLocation.equipmentReservations`.
-
-```graphql
-mutation {
-  createCalendarEvent(
-    locationId: "TestAUnit001"
-    title: "Training night"
-    allDay: false
-    startTime: 1793000000
-    endTime: 1793007200
-    repeat: WEEKLY
-    repeatUntil: "2027-06-30"
-  ) {
-    id
-    version
-  }
-}
-{
-  tallyLocation(id: "TestAUnit001") {
-    calendarEvents(from: 1793000000, to: 1795600000) {
-      startTime
-      endTime
-      startDate
-      endDate
-      event {
-        id
-        title
-        allDay
-        calendarId
-        calendar {
-          name
-          color
-        }
-      }
-    }
-  }
-}
-```
-
-## Agendas
-
-Meeting agendas and minutes for Tally's Agendas app (`src/graphql/meetings.rs` and
-`src/graphql/agenda_items.rs`; storage in SCHEMA.md's `meeting` and `agenda_item` sections). This
-section covers **meetings**, their **topics** (agenda items) and the topics' links to tasks,
-equipment, on-call roles, photos and notes, and the meeting's exported **minutes**.
-
-- **Who:** any member signed in to Tally who can use the unit (`require_meeting_access`, through
-  `require_member_location`: see "Tally (members)" above) may read and write every meeting of it,
-  finished ones included. Users on their own, kiosk sessions, API tokens and edit links are refused.
-  Authors are recorded by person ID (`createdBy` / `updatedBy` read as the member's name).
-- **Reading:** `TallyLocation.meetings(startsAfter, startsBefore, newestFirst, limit)` lists the
-  unit's live meetings scheduled in `[startsAfter, startsBefore)` (Unix seconds, either optional),
-  oldest first or newest first, at most `limit` (default 50, capped at 200). `Query.meeting(id)`
-  reads one (null when missing or deleted).
-- **Status:** `PLANNED` (never started), `IN_PROGRESS` (`startedAt` set, `finishedAt` not) or
-  `FINISHED` (`finishedAt` set), derived from the two timestamps.
-- **Writes:** `createMeeting(locationId, title, description, startsAt)`,
-  `updateMeeting(id, expectedVersion, title, description, startsAt)` (omitted
-  arguments unchanged), `deleteMeeting(id)`,
-  `startMeeting(id, expectedVersion)` and `finishMeeting(id, expectedVersion)`. The title is one
-  line of at most 200 characters; the description is at most 5,000.
-- **Start and finish:** `startMeeting` stamps `startedAt` now. On a `FINISHED` meeting it
-  **reopens** it (clears `finishedAt`, keeps the original `startedAt`); on one already
-  `IN_PROGRESS` it fails with `BAD_REQUEST`. `finishMeeting` works only from `IN_PROGRESS`
-  (otherwise `BAD_REQUEST`).
-- **Concurrency:** every update, start and finish takes `expectedVersion`; if someone else changed
-  the meeting since it was read the call fails with `CONFLICT` rather than overwriting.
-- **Audit:** each write is recorded against the meeting (see CLAUDE.md's audit log).
-
-### Topics (agenda items)
-
-Topics have the same access as meetings (`require_meeting_access` on the topic's location).
-
-- **Reading:** `Meeting.items` lists a meeting's live topics ordered by `position`, then when
-  added, then ID. `Query.agendaItem(id)` reads one (null when missing or deleted). `AgendaItem`
-  has `meetingId`/`meeting`, `locationId`, `text`, `presenter` (the `Person`, null once deleted)
-  and `presenterId`, `position` (1-based), `version`, and `createdBy` (the member's name) /
-  `createdById` (their person ID, for "added by") / `updatedBy`.
-- **One text box:** a topic has no title or separate minutes, just `text`: Markdown as in Notes,
-  kept as written, at most 20,000 characters (only-whitespace counts as empty). Whatever needs a
-  short name for a topic uses the first line of its text as plain text (cut to 100 characters
-  and "…"; `src/agenda_text.rs`), the same rule as Tally's preview. A topic must have text
-  or at least one link (`BAD_REQUEST` otherwise); `text` can be omitted on create when it links
-  something.
-- **Creating:** `createAgendaItem(meetingId, text, presenterId, …links)`. The presenter defaults
-  to the caller and may be a live member of any unit (`NOT_FOUND` otherwise). The topic goes at the
-  end (`position` = highest + 1), whatever the meeting's status: there is no difference between a
-  topic added before and during the meeting. A missing or deleted meeting is `NOT_FOUND`.
-- **Updating:** `updateAgendaItem(id, expectedVersion, text, presenterId, …links)`: omitted
-  arguments are unchanged, and the presenter cannot be cleared (the current presenter may stay even
-  after being deleted). Stale `expectedVersion` is `CONFLICT`. `deleteAgendaItem(id)` returns the
-  ID.
-- **Presenter notifications:** making another member the presenter, on `createAgendaItem` or by
-  changing it in `updateAgendaItem`, tells them in their Tally inbox (see "Notifications": source
-  `agendas`, kind `agenda.presenter_assigned`, target `agenda_item`; the body names the topic by
-  the first line of its text, else its first link's name, else "Topic n"). Best-effort: a failed
-  notification never fails the mutation, and presenting your own topic sends nothing.
-- **Reordering** (at any meeting status): `reorderAgendaItems(meetingId, itemIds)` takes exactly
-  the meeting's live topic
-  IDs, each once, in the wanted order (otherwise `BAD_REQUEST`), renumbers them 1..n, writes only
-  topics whose position changed (each conditional on the version just read; a topic changed in the
-  meantime is `CONFLICT`) and returns them in the new order.
-- **Audit:** create, field changes, moves and deletes are each recorded against the topic
-  (link changes included, as `task_ids`, `equipment_ids`, `on_call_role_ids`, `photo_asset_ids`
-  and `note_ids`).
-- **Links:** a topic links to up to 10 each of the unit's tasks, equipment, on-call roles, photos
-  and notes. `AgendaItem` has `tasks`/`taskIds`, `equipment`/`equipmentIds`,
-  `onCallRoles`/`onCallRoleIds`, `photos`/`photoAssetIds` and `notes`/`noteIds`: the object lists
-  are in order and leave out anything deleted or unreadable, the ID lists are as stored. Both
-  `createAgendaItem` and `updateAgendaItem` take `taskIds`, `equipmentIds`, `onCallRoleIds`,
-  `photoAssetIds` and `noteIds` (all optional `[ID!]`), so a topic and its first link can be made
-  in one call. On an update, omitted leaves a list alone and a list replaces it (`[]` clears it).
-  A task, piece of equipment or role (`src/graphql/linked_items.rs`) must exist, be live and belong
-  to the topic's unit when it is linked; more than 10, or the same one twice, is `BAD_REQUEST`; one
-  already linked may stay whatever has become of it. They have no reference rows. Photos follow
-  "Attached photos" and notes "Linked notes", with owner type `agenda_item`: refs are written
-  before the topic names the asset or note (the topic's ID is chosen first for this) and removed
-  after it stops naming it or is deleted. Linking never changes the thing linked.
-
-```graphql
-mutation {
-  createAgendaItem(meetingId: "…", text: "Budget\n\nAgreed to defer.") {
-    id
-    position
-    text
-    presenter {
-      id
-    }
-  }
-}
-```
-
-### Minutes
-
-`Meeting.minutes: String!` is the meeting's minutes as Markdown, for Tally to show, share, copy
-and save as a note (`src/graphql/meeting_minutes.rs` gathers the data, `src/agendas.rs` renders
-it: a pure function with its own unit tests). It needs the same access as the meeting and is
-built fresh on every read; a deleted task, equipment, role, note or person is left out, as on
-`AgendaItem`. It uses only what Tally's note renderer shows (`#` and `##` headings, paragraphs,
-`- ` lists, `**bold**`, backslash escapes) and also reads as plain text pasted into an email:
-
-```text
-# Monthly unit meeting
-
-Test A Unit · Wed 18 Nov 2026, 7:32–8:41 pm
-
-## 1.
-Presented by Bob Brown
-
-Vehicle servicing schedule
-
-Annual service of KMA56. KMA56 to go in on 21 Nov.
-
-- Task: Book KMA56 service — Bob Brown, due 21 Nov 2026
-- Equipment: KMA56 — Has an issue
-- On call: Duty officer — Dana Dualunit (+ Al Adams)
-- Note: Service checklist
-- Photos: 2 attached
-
-## 2.
-Presented by Bob Brown
-
-Christmas BBQ date
-
-Sat 13 Dec, at the shed.
-```
-
-- **Header:** `# <title>`, then `<unit> · <when>` in Sydney time: "Planned for Wed 18 Nov 2026, 7:30 pm"
-  (the scheduled start) until it is started, "In progress since …" (the actual start) while it
-  runs, and "Wed 18 Nov 2026, 7:32–8:41 pm" once finished (both dates if it ran past midnight).
-  The meeting's description follows as a paragraph.
-- **Topics:** every topic, in agenda order, under a bare `## n.` heading, whatever the meeting's
-  status when it was added (there is no "other business" group). A topic has no title and its text
-  is shown in full, so the heading carries no name. Each topic has "Presented by <name>" (left out
-  if the presenter was deleted), its text, then its links as a bullet list. A meeting with no
-  topics says so.
-- **Text** is inserted exactly as the members wrote it (only line endings and surrounding blank
-  space are normalised), so its own Markdown shows as written, first line included. Everything
-  else a member typed (names, the meeting's title and description) is escaped so it cannot make
-  headings, lists, quotes or formatting of its own (for example, `# Budget` as a title shows as
-  typed).
-- **Links:** "Task: <title> — <assignees>, due <date> (done)", "Equipment: <name> — <status>"
-  (Tally's wording, e.g. "Has an issue"), "On call: <role> — <primary> (+ <secondaries>)" (or
-  "nobody"), "Note: <title>" and "Photos: n attached".
-
-```graphql
-mutation {
-  createMeeting(
-    locationId: "TestAUnit001"
-    title: "Monthly unit meeting"
-    description: "Unit hall"
-    startsAt: 1793000000
-  ) {
-    id
-    version
-    status
-  }
-}
-{
-  tallyLocation(id: "TestAUnit001") {
-    meetings(startsAfter: 1793000000, newestFirst: false, limit: 20) {
-      id
-      title
-      status
-      startsAt
-    }
-  }
-}
-```
-
-## Map
-
-A location's shared map of pins, used by the Tally app (`src/graphql/map.rs`, rules in
-`src/map.rs`, storage in SCHEMA.md's `map_pin` and `map_layer` sections).
-
-- **Who:** any member signed in to Tally who can use the unit — see "Tally (members)" above. Users on their own, kiosk sessions, API tokens and edit links are refused.
-- **Reading:** `TallyLocation.mapPins(layerId)` lists the location's pins by title. Without
-  `layerId` every pin at the location is listed, whatever layer it is on.
-  `TallyLocation.mapLayers` (by name) and `Query.mapPin(id)` complete the reads.
-- **Fields:** `latitude` / `longitude` are WGS 84 degrees (within ±90 / ±180). `title` is one
-  trimmed line (max 200 characters). `address` is free text, trimmed, not geocoded (max 500).
-  `note` is plain text, kept exactly as written (max 20,000; only-whitespace counts as empty).
-  An absent address or note reads as `""`. `type` (`ACCESS`, `ENTRY`, `FLOOD` or `HAZARD`)
-  says what the pin marks, which the app shows as an icon; null for a plain pin, and for a
-  stored type this server doesn't know, so clients should cope with types being added.
-- **Photos:** up to 10, through `photoAssetIds` on `createMapPin` and `updateMapPin`; see "Attached photos".
-- **Linked notes:** up to 10, through `noteIds` on `createMapPin` and `updateMapPin`; see "Linked notes".
-- **Writes:** `createMapPin`, `updateMapPin` (omitted arguments unchanged, `layerId: null`
-  takes the pin off its layer, `type: null` makes it a plain pin), `deleteMapPin`, `createMapLayer`, `renameMapLayer`,
-  `deleteMapLayer`. Deleting a layer leaves its pins on the location's map (`MapPin.layer`
-  becomes null).
-- **Concurrency:** `updateMapPin` takes `expectedVersion`; if someone else saved the pin since
-  it was read, the save fails with `CONFLICT` rather than overwriting their change.
-
-```graphql
-mutation {
-  createMapPin(
-    locationId: "TestAUnit001"
-    title: "Staging area"
-    latitude: -33.8688
-    longitude: 151.2093
-    type: ACCESS
-    address: "1 Example St"
-    note: "Gate code at the shed"
-  ) {
-    id
-    version
-  }
-}
-```
-
-## On Call
-
-A location's on-call roles (Duty Officer, Duty Incident Controller, …) and who holds each one
-now, used by the Tally app (`src/graphql/on_call.rs`, rules in `src/on_call.rs`, storage in
-SCHEMA.md's `on_call_role` section). Scheduling (who holds a role in a given week) will come
-later; for now a role just has the people in it now.
-
-- **Who:** any member signed in to Tally who can use the unit — see "Tally (members)" above. Users on their own, kiosk sessions, API tokens and edit links are refused.
-- **Reading:** `TallyLocation.onCallRoles` lists the location's roles by name; `Query.onCallRole(id)`
-  reads one. Each has `primary` (who is on call, or null) and `secondaries` (anyone else in it,
-  by name), both `Person`s, and `membersChangedAt`, when the people last changed.
-- **Fields:** `name` is one trimmed line (max 100 characters). `description` is plain text kept
-  as written (max 2,000; only-whitespace counts as empty). `phone` is optional, for a number
-  that reaches whoever holds the role (e.g. a duty phone that diverts to them): digits,
-  spaces, `()-` and a leading `+`, 3–15 digits, kept as written.
-- **People:** anyone in a role is its one primary or a secondary; secondaries need a primary
-  (`BAD_REQUEST` otherwise). Duplicates, and the primary, are dropped from the secondaries
-  (at most 20). People may be members of any location, so a neighbouring unit's member can
-  cover a duty. Newly added people must exist and not be deleted (`NOT_FOUND`); someone
-  deleted after being put in a role drops out of `primary`/`secondaries` but doesn't stop the
-  role being edited.
-- **Writes:** `createOnCallRole`, `updateOnCallRole` (omitted arguments unchanged, `phone: null`
-  removes the number, `primaryPersonId: null, secondaryPersonIds: []` empties the role),
-  `deleteOnCallRole`.
-- **Linked notes:** up to 10, through `noteIds` on `createOnCallRole` and `updateOnCallRole`; see "Linked notes".
-- **Concurrency:** `updateOnCallRole` takes `expectedVersion`; if someone else saved the role
-  since it was read, the save fails with `CONFLICT`.
-
-```graphql
-mutation {
-  createOnCallRole(
-    locationId: "TestAUnit001"
-    name: "Duty Officer"
-    phone: "0400 000 000"
-    primaryPersonId: "TestAMember1"
-  ) {
-    id
-    version
-  }
-}
-```
-
-## Shared contacts
-
-Contacts added by hand to the Tally app's Contacts, beside the synced member directory: a
-location's own (its Duty Officer phone, a shed landline, …) or statewide ones (the SOC, the EAP,
-peer support, …) (`src/graphql/shared_contacts.rs`, rules in `src/shared_contact.rs`, storage in
-SCHEMA.md's `shared_contact` section).
-
-- **Who:** a location's contacts are like its other shared tools: any member signed in to Tally
-  who can use the unit may read, add, change and delete them — see "Tally (members)" above.
-  Statewide contacts can be read by every member signed in to Tally, but only added, changed or
-  deleted when the user signed in alongside them is a super user (`FORBIDDEN` otherwise).
-  `SharedContact.viewerCanEdit` says which. Users on their own, kiosk sessions, API tokens and
-  edit links are refused.
-- **Reading:** `TallyLocation.sharedContacts` lists a location's contacts by name;
-  `Query.stateContacts` lists the statewide ones by name; `Query.sharedContact(id)` reads one.
-  `statewide` and `locationId` (null for statewide) say which list a contact is on.
-- **Fields:** `name` is one trimmed line (max 100 characters). `description` is plain text kept
-  as written (max 2,000; only-whitespace counts as empty). `phone` is optional, with the same
-  rule as an on-call role's (digits, spaces, `()-` and a leading `+`, 3–15 digits, kept as
-  written). `phoneCanSms` says whether the phone takes text messages, and is always false
-  without a phone. `email` is optional, trimmed, and only checked for a basic `name@domain.tld`
-  shape (max 254).
-- **Writes:** `createSharedContact` (with `locationId` for a location's contact, without it for
-  a statewide one), `updateSharedContact` (omitted arguments unchanged, `phone: null` and
-  `email: null` remove them, and removing the phone turns `phoneCanSms` off), and
-  `deleteSharedContact`. A contact never moves between a location and statewide.
-- **Concurrency:** `updateSharedContact` takes `expectedVersion`; if someone else saved the
-  contact since it was read, the save fails with `CONFLICT`.
-- **Offline:** the offline sync API (above) also sends each member their shared contacts, so
-  Tally can show them without a connection. Writes still go through GraphQL.
-
-```graphql
-mutation {
-  createSharedContact(
-    locationId: "TestAUnit001"
-    name: "Duty Officer"
-    phone: "0400 000 000"
-    phoneCanSms: true
-  ) {
-    id
-    version
-  }
-}
-```
-
-## Locate
-
-Members sharing their phone's position with a location's members, for the Tally app's Locate
-tool and Unit Map (`src/graphql/location_share.rs`, rules in `src/location_share.rs`, storage
-in SCHEMA.md's `location_share` section).
-
-- **Who:** any member signed in to Tally who can use the unit — see "Tally (members)" above. Users on their own, kiosk sessions, API tokens and edit links are refused. A share is always the caller's own: one per member, keyed by their person ID, and only they can change or stop it.
-- **Sharing:** `startLocationShare(locationId, durationMinutes, intervalSeconds, position)`
-  shares for 5, 15, 30 or 60 minutes, with the phone promising a position every
-  `intervalSeconds` (60 to 300). It replaces any share the caller already has, at any
-  location. `updateLocationShare(position)` sends a newer position, and fails with
-  `NOT_FOUND` once the share has ended (`endsAt`) or been stopped, which is the phone's cue
-  to stop. `stopLocationShare` removes it at once (false if there was none).
-- **Positions:** WGS 84 `latitude`/`longitude`, plus optional `accuracy` (metres, at most
-  100 km), `altitude`, `altitudeAccuracy`, `heading` and `speed`. Negative heading and speed
-  mean unknown, as phones report them, and are dropped. `recordedAt` (the fix time, Unix
-  seconds) defaults to now and is never later than now. Only the latest position is kept.
-- **Showing:** `TallyLocation.locationShares` lists every share still showing, most recently
-  updated first; `Query.myLocationShare` is the caller's own. A share shows until
-  `visibleUntil`, 7 minutes after its latest position, even once it has ended (`active` is
-  then false), so a phone that loses signal fades out rather than vanishing at once. Each
-  carries `name` (the member's name), `person`, `isMine`,
-  `intervalSeconds`, `startedAt`, `endsAt`, `updatedAt` and `recordedAt`.
-- **Audit:** starting and stopping are audited against the location (start, end and
-  interval, never the position); position updates are not.
-
-```graphql
-mutation {
-  startLocationShare(
-    locationId: "TestAUnit001"
-    durationMinutes: 15
-    intervalSeconds: 120
-    position: { latitude: -33.70, longitude: 151.10, accuracy: 8 }
-  ) {
-    endsAt
-  }
-}
-```
-
-## Notifications
-
-Each member's in-app notification inbox, read by the Tally app (`src/graphql/notifications.rs`,
-producers' API in `src/notifications.rs`, storage in SCHEMA.md's `notification` section).
-
-- **Model:** denormalised and fanned out on write. An event that notifies several members stores
-  a full copy per recipient (they share a `notification_id`), so the inbox is one query with no
-  join. A notification has a `source` (the producing app, e.g. `reservations`), a `kind`
-  (`reservation.for_you`), a `title`, an optional `body`, an optional `locationId` and an
-  optional `targetType`/`targetId` for what tapping it opens. The table is keyed by recipient
-  member (person ID) and a time-ordered `sk`, with a sparse `unread-index` for counting and listing unread.
-  Rows are removed by the TTL 90 days after creation, read or not.
-- **Producing one:** call `notifications::notify(app, NewNotification, Audience)` _after_ the
-  business write has succeeded. `NewNotification::new(source, kind, title)` takes `.location()`,
-  `.body()` and `.target(type, id)`. An `Audience` is `Members(person_ids)`. Only live (not
-  deleted) members are notified, the acting member (the current audit-context actor, if it is
-  a member) is left out, and nobody is notified twice.
-- **Producers:** each fires after its write succeeds, in the GraphQL resolver (so the MCP
-  tools, which run the same documents, are covered; no other path makes these writes), always
-  with `locationId` set. Tally maps `source`/`kind`/`targetType` to icons and screens, so the
-  strings are fixed:
-
-  | source         | kind                  | targetType     | When                                                                                                                                                                                                                             | Audience                                    | Title / body                                                                                                                                |
-  | -------------- | --------------------- | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
-  | `reservations` | `reservation.for_you` | `reservation`  | `createEquipmentReservation`, or `updateEquipmentReservation`, adds members to `reserved_for_person_ids` (every member it is for, on create)                                                                                     | each added member other than the actor      | "Equipment reserved for you" / "<equipment names, sorted> · <Sun 25 Oct 09:00–11:00, Sydney time>" ("Equipment" if the names can't be read) |
-  | `tasks`        | `task.assigned`       | `task`         | `createTask`, or `updateTask`, adds members to `assignee_ids` (every assignee, on create)                                                                                                                                         | each added member other than the actor      | "Task assigned to you" / "<title>" or "<title> · Due <Mon 4 Mar>"                                                                          |
-  | `oncall`       | `oncall.assigned`     | `on_call_role` | `createOnCallRole`, or `updateOnCallRole`, makes a person the primary when they were not, or adds them to the secondaries when they were not already there (moving primary to secondary counts; removals and reorderings do not) | that member, once per newly assigned member | "You're now primary for <role>" / "You're now a secondary for <role>"                                                                       |
-  | `agendas`      | `agenda.presenter_assigned` | `agenda_item` | `createAgendaItem` with a `presenterId` other than the caller, or `updateAgendaItem` changing the presenter to someone other than the caller (no notification when the presenter is the caller, is unchanged, or the update leaves the presenter alone) | the new presenter | "You're presenting at <meeting title>" / "<topic> · <Wed 18 Nov 2026, 7:30 pm, Sydney time of the meeting's `startsAt`> · added by <caller name>" (`<topic>` is the first line of the topic's text as plain text, cut to 100 characters, else its first link's name, else "Topic n"; "assigned by" on an update; the " · … by …" part is left out if the caller's name can't be read) |
-
-  Equipment going into HAS_ISSUE, OUT_OF_SERVICE or MISSING used to tell the unit's users; it
-  notifies nobody for now, while who among a unit's members should hear is rethought
-  (`EquipmentStatus::attention_title` still holds the titles).
-
-  The acting member is never told (so a reservation you make for yourself, a task you assign to
-  yourself, or an on-call role you put yourself in, sends nothing).
-
-- **Best-effort:** like the audit log, `notify` returns `()`: a failure is logged at `error!`
-  and swallowed, because the thing it announces has already happened. The notification methods
-  of `db::Handler` pass through `AuditingHandler` unaudited: the business write is audited where
-  it is made, and read state is a personal marker.
-- **API:** `Query.myNotifications(first, after, unreadOnly)` is a Relay connection, newest
-  first, 50 by default and 200 at most, whose cursor and node `id` are the row's `sk`. Each
-  node has `source`, `kind`, `title`, `body`, `locationId`, `targetType`, `targetId`,
-  `createdAt`, `readAt` and `read`. `Query.myUnreadNotificationCount` is capped at 100 (show
-  "99+" above 99). `markNotificationsRead(ids)` (at most 200) and `markAllNotificationsRead`
-  return `{ unreadCount }`. Marking is idempotent: an ID that is already read, or that is not
-  the caller's or does not exist, is ignored.
-- **Who:** any member signed in to Tally; users on their own, kiosk sessions, API tokens and
-  edit links are refused. Everything is the caller's own, because the table is keyed by their
-  person ID.
-- **Access lost:** a notification with a `locationId` the member can no longer use in Tally
-  is left out of `myNotifications`, so stored text does not
-  reach someone who lost access. `myUnreadNotificationCount` reads an index without the rows
-  and so can still count such a notification, and the count can lag a write by a moment.
-
-```graphql
-{
-  myNotifications(first: 20, unreadOnly: true) {
-    edges {
-      cursor
-      node {
-        id
-        title
-        body
-        targetType
-        targetId
-        createdAt
-      }
-    }
-    pageInfo {
-      hasNextPage
-      endCursor
-    }
-  }
-  myUnreadNotificationCount
-}
-```
-
-## Storage
-
-Uploaded files live in an S3 bucket, reached through `storage::Handler` (`src/storage.rs`)
-with the same trait / AWS impl / mock split as the queue: `s3::Handler` in `poem` and the API
-Lambda, `mockstorage::Handler` in `poem-local` and tests. The bucket is `ASSET_BUCKET`; unset or
-blank turns uploads off (`is_enabled()` is false, every call returns `storage::Error::Unavailable`)
-without affecting anything else.
-
-- **Keys:** `pending/{id}` (where an upload lands, expired by a lifecycle rule),
-  `originals/{id}` and `derived/{id}/{variant}.webp` (`storage::pending_key`,
-  `original_key`, `derived_key`).
-- **Uploads go straight to storage**, never through the API: `presign_post` returns a
-  `PresignedPost { url, fields, expires_at }`, a form the client posts (fields in order, then
-  the file as a part named `file`, last). S3 itself enforces the exact key, content type and
-  size. `aws-sdk-s3` cannot presign a POST, so `s3::sign_post` signs the policy by hand with
-  SigV4; its unit tests pin the signing key against AWS's published example and a full signature.
-- **Locally**, `mockstorage` returns the relative URL `/dev/storage/upload` and the fields
-  `key`, `Content-Type` and `policy` (an HMAC-signed token binding key, type, exact size and
-  expiry). `poem-local` serves that route: 204 on success, 400 with a short message otherwise.
-  Files go to `MOCK_STORAGE_DIR` (default `local/storage/`).
-
-## Assets and uploads
-
-How a Tally member uploads an image (`src/assets.rs` for the rules, `src/graphql/assets.rs` for
-the API; storage is described under "Storage" and the served images under "Media"). Only
-members signed in to Tally may, at any unit they can use (`require_asset_access`, via
-`require_member_location`); users, kiosks and API tokens are refused.
-
-1. `createAssetUpload(input: { locationId, contentType, byteSize, filename, width, height,
-   takenAt, cameraMake, cameraModel })` validates the request, counts it against the member's
-   limit, creates a **pending** asset (`created_by` is the member's person ID) and returns
-   `{ asset, uploadUrl, fields, expiresAt }`.
-2. The client POSTs a `multipart/form-data` request to `uploadUrl` with each of `fields` **in
-   order** and the file as a part named `file` **last**. `uploadUrl` may be relative: resolve
-   it against the API origin (the origin of the GraphQL URL). The form works for 15 minutes
-   and storage itself enforces the key, content type and exact size. It answers 204.
-3. `completeAssetUpload(id)` checks the object arrived, is exactly `byteSize` bytes and starts
-   with the magic bytes of `contentType`, copies it to `originals/{id}`, deletes
-   `pending/{id}` and marks the asset **ready**. Completing a ready asset returns it again. A
-   missing file, wrong size or wrong magic bytes is `BAD_REQUEST` (the last two also delete the
-   pending file); the asset stays pending.
-
-`Asset.url(variant: THUMB | DISPLAY | FULL)` is a relative signed `/media/...` URL (see
-"Media"), null until the asset is ready. `Asset.createdBy` is the uploader's person ID.
-
-- **Accepted:** `image/jpeg` and `image/webp`, 1 byte to 30 MiB (31,457,280). Tally converts
-  HEIC to JPEG on the phone. `width`/`height` (1 to 20000), `takenAt` (not more than a day
-  ahead, not older than five years), `filename` (path stripped, 255 characters) and camera
-  make/model (100 characters) are hints: ones that don't fit are dropped, not refused. No GPS
-  is ever sent or stored.
-- **Limit:** 200 uploads per member per Sydney day, counted when `createAssetUpload` succeeds
-  validation (`assets::upload_counter_id`, a daily counter in `ephemeral_state`). The 201st
-  fails `RATE_LIMITED`: "You've uploaded the most files allowed today". `assets::daily_counter_id`
-  builds the id for any other daily counter.
-- **Errors:** `BAD_REQUEST` for an unaccepted type or size, an upload that hasn't arrived or
-  doesn't match, and storage not configured ("Uploads are not available on this environment",
-  when `ASSET_BUCKET` is unset); `FORBIDDEN` for the wrong kind of caller or unit; `NOT_FOUND`
-  for an unknown location or asset; `RATE_LIMITED` as above; `INTERNAL` if storage fails.
-- **Cleanup:** a pending asset's row expires after a day (DynamoDB TTL) and `pending/` objects
-  after a day (lifecycle rule). Nothing deletes a ready asset yet.
-- **Locally:** `make dev-local` (`poem-local`) uses `mockstorage`: `uploadUrl` is
-  `/dev/storage/upload`, served by `poem-local`, and files land in `MOCK_STORAGE_DIR`.
-
-## Photos
-
-Tally's Photos app: a unit's shared photo stream (`src/photos.rs` for the rules and the sweep,
-`src/graphql/photos.rs` for the API). A photo is a member's ready asset (see "Assets and
-uploads") shown to everyone who can use the unit in Tally (`require_photo_access`, via
-`require_member_location`); users, kiosks and API tokens are refused.
-
-- **Reading:** `TallyLocation.photos(first: Int = 60, after: String)` lists the unit's visible,
-  unexpired photos newest first by `sortTime` (`takenAt`, else `createdAt`), at most 200 a page
-  (`first` is clamped to 1..200). `endCursor` is opaque (the last photo's `sort_key`, base64);
-  a cursor we did not issue is `BAD_REQUEST`. `Photo.asset.url(variant:)` is the image.
-  `TallyLocation.photoUploadsRemainingToday` is 100 minus today's count, never below 0.
-- **Adding:** `createPhoto(locationId, assetId)`. The asset must exist (`NOT_FOUND`), be ready
-  and at that unit (`BAD_REQUEST`) and have been uploaded by the caller (`FORBIDDEN`). The unit's
-  daily counter (`counter#photo#<location>#<Sydney date>`, in `ephemeral_state`) is incremented
-  first; the 101st photo of a Sydney day is `RATE_LIMITED` ("This unit has added 100 photos
-  today. Try again tomorrow."). The photo and its `photo#<id>` asset reference are written in
-  one transaction; if the asset changed under us that is `BAD_REQUEST`.
-- **Hiding:** `hidePhoto(id)`, by any member who can use the photo's unit. The photo leaves the
-  stream for everyone immediately and its `expires_at` becomes at most 7 days after it was
-  hidden. There is no undo. A photo that is unknown, swept or already hidden is `NOT_FOUND`.
-- **Lifetime:** a photo is shown for 30 days after it was added (`db::PHOTO_LIFETIME_SECS`).
-- **The sweep:** `photos::sweep` soft-deletes every photo whose `expires_at` has passed and
-  removes its asset reference, so the future garbage collector can free the asset. It runs
-  daily in the checker Lambda (06:00 Sydney) after session retirement, audited as `system:
-  photo-sweep`; a failure is logged and neither stops session retirement nor the stale-sync
-  alert, and fails the invocation at the end. By hand: `cli photo sweep` (global `--dry-run`
-  to preview). The stored image objects are not deleted by the sweep.
-
-## Attached photos
-
-Tasks, equipment, map pins and agenda items can each carry up to 10 photos (`src/graphql/attached_photos.rs`;
-storage is each row's `photo_asset_ids` in SCHEMA.md). Access is the owner's own (`require_task_access`,
-`require_equipment_access`, `require_map_access`, `require_meeting_access`).
-
-- **Reading:** `Task.photos`, `Equipment.photos`, `MapPin.photos` and `AgendaItem.photos` are the attached assets in
-  order (`url(variant:)` is the image; one that can no longer be read is left out), and
-  `photoAssetIds` their IDs.
-- **Writing:** `photoAssetIds` on `createTask`/`updateTask`, `createEquipment`/`updateEquipment`
-  `createMapPin`/`updateMapPin` and `createAgendaItem`/`updateAgendaItem`. On an update, omitted leaves the photos alone and a list
-  replaces them, in that order (`[]` removes them all).
-- **What may be attached:** any ready image asset at the owner's unit: one the member just
-  uploaded (see "Assets and uploads"), or one from the unit's photo stream (`Photo.asset.id`),
-  whoever uploaded it. More than 10, the same asset twice, or an asset that is missing, not
-  ready or at another unit is `BAD_REQUEST`. A photo already attached may stay attached
-  whatever has become of its asset.
-- **References:** each attached asset has an `asset_ref` owned by `task#<id>`, `equipment#<id>`
-  `map_pin#<id>` or `agenda_item#<id>`, written (checking the asset is ready at the unit) before the owner first
-  names it and removed after the owner stops naming it or is deleted. So a photo taken from
-  the stream stays attached after the stream's sweep drops its own reference. A reference left
-  behind by a failed write only delays the future garbage collector.
-
-## Linked notes
-
-Tasks, map pins, equipment, calendar events, on-call roles and agenda items can each link to up to 10 of
-their unit's [notes](#notes) (`src/graphql/linked_notes.rs`; storage is each row's `note_ids`
-and the `note_ref` table in SCHEMA.md). Access is the owner's own (`require_task_access`,
-`require_map_access`, `require_equipment_access`, `require_calendar_access`,
-`require_on_call_access`, `require_meeting_access`). It follows "Attached photos" closely.
-
-- **Reading:** `notes` on `Task`, `MapPin`, `Equipment`, `CalendarEvent`, `OnCallRole` and `AgendaItem` is
-  the linked notes in order (loaded through the `Note` dataloader; one that was deleted is left
-  out), and `noteIds` their IDs, deleted ones included.
-- **Writing:** `noteIds` on `createTask`/`updateTask`, `createMapPin`/`updateMapPin`,
-  `createEquipment`/`updateEquipment`, `createCalendarEvent`/`updateCalendarEvent` and
-  `createOnCallRole`/`updateOnCallRole` and `createAgendaItem`/`updateAgendaItem`. On an update, omitted leaves the links alone and a list
-  replaces them, in that order (`[]` removes them all). `expectedVersion` and `CONFLICT` behave
-  as before.
-- **What may be linked:** a live (not deleted) note at the owner's unit. More than 10, the same
-  note twice, or a note that is missing, deleted or at another unit is `BAD_REQUEST`. A note
-  already linked may stay linked whatever has become of it (deleting a note does not unlink it;
-  it just stops showing in `notes`).
-- **The note is never touched:** linking, unlinking and deleting the owner leave the note, and
-  its version, as they were.
-- **References:** each link has a `note_ref` row, `(note_id, owner)` with `owner` one of
-  `task#<id>`, `equipment#<id>`, `map_pin#<id>`, `calendar_event#<id>`, `on_call_role#<id>` or `agenda_item#<id>`,
-  written before the owner first names the note and removed after the owner stops naming it or
-  is deleted (a failed removal is logged, not fatal). `db::Handler::list_note_refs(note_id)`
-  answers "which items link to this note"; because a failed write can leave a stray row, a reader
-  must check the owner still names the note. Nothing exposes that in GraphQL yet (a later
-  `Note.linkedFrom`). Not audited, like `asset_ref`; the owner's `note_ids` change is.
-
-## SOP notes
-
-A unit can link one of its [notes](#notes) per Tally screen as its standard operating
-procedure for that tool; Tally shows the note's title and first line at the top of the screen
-with an info icon (`src/graphql/sop_notes.rs`). The places (`SopPlace`) are `ON_CALL`,
-`EQUIPMENT` (the list), `EQUIPMENT_BORROWING` (shown when a member marks equipment as
-borrowed), `TASKS`, `CALENDAR`, `MAP`, `RESERVATIONS`, `NOTES` and `PHOTOS`.
-
-- **Storage:** one optional attribute per place on the unit's `location` row (`sop_note_on_call`,
-  `sop_note_equipment`, …, holding a note ID; see SCHEMA.md), `Location.sop_notes` in Rust. Absent
-  means nothing linked. It is written only by `LocationUpdateShape::SopNote`, which sets or
-  removes that one attribute and leaves `updated_at` (and so sync) alone.
-- **Reading:** `TallyLocation.sopNotes: [SopNote!]!`, one `{ place, noteId, note }` per place with a
-  linked note that still exists (the `Note` is loaded through its dataloader), in the order above.
-  A deleted note drops out; it is not unlinked.
-- **Writing:** `setSopNote(locationId: ID!, place: SopPlace!, noteId: ID): TallyLocation!` links
-  `noteId` at `place`, replacing any note linked there, or unlinks the place when `noteId` is null;
-  read `sopNotes` off the returned unit. Linking the note already linked, or unlinking an empty
-  place, is a successful no-op that writes nothing.
-- **Access:** `require_note_access` on the unit, for both: only an `AuthInfo::Member` at that unit
-  (users alone, kiosks, API tokens and edit links get `FORBIDDEN`). Any such member may link, not
-  just admins. There is no MCP tool.
-- **Errors:** a note that does not exist, is deleted or belongs to another unit is `BAD_REQUEST`
-  ("That note can't be linked. It may have been deleted."); a unit that does not exist is `NOT_FOUND`.
-- **References:** each link has a `note_ref` owned by `location_sop#<location_id>:<PLACE>`, written
-  before the location names the note and removed after it stops (a failed removal is logged, not
-  fatal), as in "Linked notes".
-- **Audit:** an update to the location with a `sopNote.<PLACE>` field diff, filed at that unit.
-
-## Media
-
-Members only ever receive **derived** images: `src/media.rs` turns an original in the asset
-bucket into a normalised WebP at one of three sizes, on the first request for it.
-
-- **Variants** (`media::ImageVariant`, GraphQL `ImageVariant { THUMB DISPLAY FULL }`): `thumb`
-  400, `display` 1440, `full` 2560 pixels on the long edge. Never upscaled.
-- **Pipeline** (`media::derive`): decode JPEG or WebP under a 100-megapixel / 768 MiB limit,
-  resize (a cheap pre-shrink first for big sources, then Catmull-Rom), apply the EXIF
-  orientation, convert an embedded ICC profile to sRGB (`qcms`), encode lossy WebP at quality
-  80. The output has no metadata at all, so no GPS. It runs in `spawn_blocking`.
-- **Storage:** the result is written to `derived/{id}/{variant}.webp` and served from there
-  next time. Originals are never served. A failed write is logged and the image still returned.
-- **URL** (`media::media_path(asset_id, variant, now, &secret)`): relative,
-  `/media/{asset_id}/{variant}?e={expires}&s={sig}`; clients resolve it against the API origin.
-  `expires = (floor(now / 86400) + 2) * 86400`, so the URL is identical for a whole UTC day
-  (CDN and app caches hit) and valid for 1 to 2 days from when it was minted. `sig` is the first
-  16 bytes of HMAC-SHA256 over `"{id}/{variant}/{expires}"` (base64url, no padding), keyed by
-  `ServerSecret::media_url_key()` (its own derivation of `JWT_SECRET`).
-- **Responses** (`media::serve`): 200 `image/webp` with `Cache-Control: public, max-age=31536000,
-  immutable`; 400 unknown variant or malformed path; 401 bad, missing or expired signature; 410
-  no original; 422 the original cannot be decoded; 500 storage or encoding failed; 503 no
-  `ASSET_BUCKET`. Every error is `no-store`. **Never 403 or 404**: every CloudFront distribution
-  rewrites those to `/index.html` with a 200.
-- **Where it runs:** `poem` and `poem-local` serve `/media/*` in-process from the app's storage
-  and secret (local dev has no CloudFront). Deployed, the API Lambda does not; CloudFront routes
-  `/media/*` to the media Lambda (`bin/media-lambda.rs`: `ASSET_BUCKET` + `JWT_SECRET`, no
-  DynamoDB, 2048 MB): `seslogin-media` for prod, preprod and qa (prod bucket, deployed from
-  `workers`) and `seslogin-test-media` for test (deployed from `test`). The behaviour's cache
-  policy puts all query strings in the key (`aws_cloudfront_cache_policy.media`).
-
-## WiFi networks
-
-The WiFi networks Tally's WiFi app shows signed-in members, with their passwords
-(`src/wifi.rs`, `src/graphql/wifi.rs`).
-
-- **Never committed or stored:** they come from the `WIFI_NETWORKS` environment variable, a
-  JSON array. Deployed, it is `var.wifi_networks`, set only in the git-ignored
-  `infra/terraform.tfvars` and shared by prod, preprod, qa and the test API; `jsonencode` saves
-  escaping there: `wifi_networks = jsonencode([{ title = "Shed", ssid = "SES-Shed", password =
-"..." }])`. Locally, put it in the git-ignored `.env.secret`. Unset or blank means no
-  networks.
-- **Format:** `[{"title": "Shed", "ssid": "SES-Shed", "password": "..."}]`. `title` defaults to
-  the SSID; `security` is `WPA` (WPA/WPA2/WPA3 personal; the default with a password), `WEP` or
-  `nopass` (open; the default without one); `hidden` defaults to false. An entry with no SSID,
-  no password when it needs one, or an unknown field makes the whole value invalid: the query
-  then fails rather than quietly showing fewer networks, and the error is logged without
-  quoting the value.
-- **API:** `Query.wifiNetworks(knownVersion)` returns `{ version, networks }`, each network
-  `{ title, ssid, password, security (WPA | WEP | NONE), hidden }`. `version` is a hash of
-  the list, so it changes whenever any network does without anyone bumping it. When
-  `knownVersion` is already current, `networks` is null and the passwords are not sent again.
-- **Who:** any member signed in to Tally; users on their own, kiosk sessions, API tokens and
-  edit links are refused.
-
-```graphql
-{
-  wifiNetworks(knownVersion: "3f2a9c0d1b7e4a65") {
-    version
-    networks {
-      title
-      ssid
-      password
-      security
-      hidden
-    }
   }
 }
 ```
@@ -1952,10 +859,58 @@ Two rules govern the parsing, both enforced by tests in `client_info.rs`:
 
 Sizes are bounded (2 KB per header, 128 characters per field, 256 for the user agent).
 
+## Member settings page
+
+A standalone page where a member manages their own email settings
+(`api/src/member_settings.rs`, `graphql/member_settings.rs`, `web/src/member/`):
+whether they get "still signed in" reminder emails
+(`Person.signed_in_reminders_off_at`) and badge congratulations emails
+(`Person.badge_emails_off_at`). It is neither the admin site nor Tally, and
+issues neither an admin session nor an OAuth grant.
+
+Access is an `slms_` token for one member, passed as a GraphQL **argument**
+(never an `Authorization` header, which refuses it), so it can't authorise any
+other field. It is stored hashed in `ephemeral_state` (see SCHEMA.md). A member
+gets one two ways:
+
+- **An email's link.** `sendPeriodEditLink` ends both of its emails, and
+  `badge_congrats` ends each congratulations email, with
+  `<WEB_BASE_URL>/member/settings#token=<slms_…>&email=<email>`, a token good for
+  2 weeks. The email rides along in the fragment (which no server sees) so that
+  an expired link can send the member to `/member/sign-in` with it filled in.
+- **Signing in** at `/member/sign-in`: `requestMemberSettingsCode(email,
+  turnstileToken)` emails a 6-digit code when exactly one live member has that
+  email (always answering `true`), and `signInToMemberSettings(email, code)`
+  redeems it for a token good for 1 day. Codes share the `login_code` table, its
+  10-minute expiry, 30-second resend limit and 5 attempts.
+
+`memberSettings(token)` reads, `updateMemberSettings(token, signedInReminders,
+badgeEmails)` writes whichever settings are given (audited as the member,
+`via: member_settings`) and
+`signOutOfMemberSettings(token)` deletes the token. An expired, unknown or
+signed-out token, or a deleted member's, fails with `UNAUTHENTICATED`.
+
+While a member has reminders off, `sendPeriodEditLink` refuses to remind them
+about an **open** entry (`BAD_REQUEST`, naming them); a finished entry's "please
+check" email still goes.
+
 ## Kiosk authentication
 
-Kiosks authenticate only with a signed key. An admin enrols a kiosk by scanning its QR
-code (`submitEnrollmentKey` / `enrollSession`). From then on, the kiosk sends
+Kiosks authenticate only with a signed key. A kiosk on its QR screen publishes its public
+key (`submitEnrollmentKey`), which records a request in the key's `kiosk_key` row. An admin
+scans the QR code and binds the device with `bindKioskDevice`: as a new kiosk, or as an
+existing one. That is moving a kiosk to a computer that lost its key, or, when the kiosk
+already holds this key, reactivating it. The mutation takes the key's `expectedKeyVersion`
+(from `pendingEnrollmentKey.version`) and, for an existing kiosk, its `expectedVersion`, and
+refuses either if it changed since the admin's page loaded. `enrollSession`,
+`replaceSessionDevice` and `reactivateSession` are its older forms, kept until the web app
+has moved over.
+
+All of them go through `db::Handler::bind_session_key`. One DynamoDB transaction uses up
+the request in the key's row and binds the row to the target. It releases the key from the
+kiosk the row named, still at the version read, and creates or rekeys the target. A lost
+race writes nothing. Deleting or retiring a kiosk deletes its key row in the same
+transaction (plans/kiosk-key-binding.md). From then on, the kiosk sends
 `Authorization: SLKey <fingerprint>.<timestamp>.<signature>` with every request, signing
 the request body with its non-extractable P-256 key (`api/src/session_key.rs`,
 `auth::verify_signed_key`).

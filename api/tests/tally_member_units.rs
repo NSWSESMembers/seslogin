@@ -1,7 +1,7 @@
 //! A member signed in to Tally uses every unit they belong to — their primary unit and
 //! their secondary ones (`Person::member_location_ids`) — with no user signed in
-//! alongside them: the shared tools, `tallyLocation`, `tallyViewer`, self sign-in and
-//! the offline sync's shared contacts. A unit they don't belong to stays closed.
+//! alongside them: the shared tools, `tallyLocation`, `tallyViewer` and self sign-in. A unit
+//! they don't belong to stays closed.
 //!
 //! The caller is resolved the way production does: a Tally grant verified through
 //! `auth::verify_token`, so `AuthInfo::Member::member_location_ids` comes from the
@@ -17,21 +17,14 @@ use serde_json::json;
 use common::{FakeDb, fake_app, seed_location, seed_person};
 use seslogin::app::MyApp;
 use seslogin::auth::{self, AuthInfo};
-use seslogin::db::Handler as _;
+use seslogin::db::OAuthGrantStore as _;
 use seslogin::graphql;
 use seslogin::mockmail;
 use seslogin::mockqueue;
 use seslogin::mockrealtime;
-use seslogin::mockstorage;
 use seslogin::oauth::{self, GrantSubject};
 
-type App = MyApp<
-    FakeDb,
-    mockqueue::Handler,
-    mockmail::Handler,
-    mockrealtime::Handler,
-    mockstorage::Handler,
->;
+type App = MyApp<FakeDb, mockqueue::Handler, mockmail::Handler, mockrealtime::Handler>;
 
 const HOST: &str = "api.seslogin.com";
 const GRAPHQL: &str = "https://api.seslogin.com/graphql";
@@ -126,45 +119,20 @@ async fn the_grant_carries_primary_then_secondary_units() {
 }
 
 #[tokio::test]
-async fn tasks_and_notes_work_at_a_secondary_unit_but_not_an_unrelated_one() {
+async fn a_secondary_unit_opens_but_an_unrelated_one_does_not() {
     let app = app();
     let auth = dana(&app).await;
     for unit in ["loc-a", "loc-b"] {
-        let task = run(
-            &app,
-            &auth,
-            &format!(r#"mutation {{ createTask(locationId: "{unit}", title: "Sweep") {{ id }} }}"#),
-        )
-        .await;
-        data(&task);
-        let note = run(
-            &app,
-            &auth,
-            &format!(r#"mutation {{ createNote(locationId: "{unit}", title: "Keys") {{ id }} }}"#),
-        )
-        .await;
-        data(&note);
+        let opened = data(
+            &run(
+                &app,
+                &auth,
+                &format!(r#"{{ tallyLocation(id: "{unit}") {{ id }} }}"#),
+            )
+            .await,
+        );
+        assert_eq!(opened["tallyLocation"]["id"], unit);
     }
-    let tasks = data(
-        &run(
-            &app,
-            &auth,
-            r#"{ tallyLocation(id: "loc-a") { tasks { title } } }"#,
-        )
-        .await,
-    );
-    assert_eq!(
-        tasks["tallyLocation"]["tasks"],
-        json!([{ "title": "Sweep" }])
-    );
-
-    let refused = run(
-        &app,
-        &auth,
-        r#"mutation { createTask(locationId: "loc-c", title: "Nope") { id } }"#,
-    )
-    .await;
-    assert_eq!(code_of(&refused).as_deref(), Some("FORBIDDEN"));
     let refused = run(&app, &auth, r#"{ tallyLocation(id: "loc-c") { name } }"#).await;
     assert_eq!(code_of(&refused).as_deref(), Some("FORBIDDEN"));
 }

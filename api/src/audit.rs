@@ -32,6 +32,16 @@ use std::future::Future;
 use serde_json::{Value, json};
 use tracing::{error, warn};
 
+mod ephemeral_state;
+mod kiosk_keys;
+
+mod login_codes;
+mod oauth_grants;
+mod passkeys;
+
+mod trophies;
+mod user_tokens;
+
 use crate::auth::AuthInfo;
 use crate::db::{
     self, ApiToken, AuditAction, AuditEntityType, AuditEntry, AuditFieldChange, Category,
@@ -55,8 +65,9 @@ pub enum Actor {
         via: Option<String>,
     },
     /// A member signed in to Tally. `via` is `oauth_grant:<id>`, or
-    /// `oauth_client:<client_id>` for the token endpoint acting for them. A user signed
-    /// in alongside is not recorded here: the grant names them.
+    /// `oauth_client:<client_id>` for the token endpoint acting for them, or
+    /// `member_settings` for their own member settings page. A user signed in
+    /// alongside is not recorded here: the grant names them.
     Member {
         person_id: String,
         via: Option<String>,
@@ -316,12 +327,6 @@ fn string_set(v: &[String]) -> Option<Value> {
     Some(json!(sorted))
 }
 
-/// An ordered list of strings as a JSON array, or absent when empty (an empty list is
-/// not stored). Unlike [`string_set`] the order is kept: reordering photos or linked notes is a change.
-fn string_list(v: &[String]) -> Option<Value> {
-    (!v.is_empty()).then(|| json!(v))
-}
-
 fn map(v: &serde_json::Map<String, Value>) -> Option<Value> {
     Some(Value::Object(v.clone()))
 }
@@ -347,7 +352,6 @@ fn user_fields(u: &User) -> Fields {
             "location_read_only_grants",
             string_set(&u.location_read_only_grants),
         )
-        .with("person_id", u.person_id.as_deref().and_then(text))
         .with("email_config", {
             // An empty config is the default, not something worth listing.
             (!u.email_config.is_empty())
@@ -406,9 +410,6 @@ pub fn user_update_changes(
         db::UserUpdateShape::DisaggregateVirtualPeriods { value } => {
             after.set("disaggregate_virtual_periods", flag(*value));
         }
-        db::UserUpdateShape::Person { person_id } => {
-            after.set("person_id", person_id.and_then(text));
-        }
     }
     diff(&before, &after)
 }
@@ -442,6 +443,11 @@ fn person_fields(p: &Person) -> Fields {
         .with("capability_tags", json_text(p.capability_tags.as_deref()))
         .with("deleted", opt_num(p.deleted))
         .with("missing_since", opt_num(p.missing_since))
+        .with(
+            "signed_in_reminders_off_at",
+            opt_num(p.signed_in_reminders_off_at),
+        )
+        .with("badge_emails_off_at", opt_num(p.badge_emails_off_at))
         .with(
             "secondary_location_ids",
             string_set(&p.secondary_location_ids),
@@ -504,6 +510,12 @@ pub fn person_update_changes(
         }
         db::PersonUpdateShape::MissingSince { missing_since } => {
             after.set("missing_since", opt_num(*missing_since));
+        }
+        db::PersonUpdateShape::SignedInReminders { off_at } => {
+            after.set("signed_in_reminders_off_at", opt_num(*off_at));
+        }
+        db::PersonUpdateShape::BadgeEmails { off_at } => {
+            after.set("badge_emails_off_at", opt_num(*off_at));
         }
         db::PersonUpdateShape::BadgeState { .. } => {}
         db::PersonUpdateShape::Undelete => {
@@ -772,7 +784,7 @@ pub fn session_update_changes(
             after.set("healthcheck_url", opt_text(*healthcheck_url));
         }
         db::SessionUpdateShape::Info { .. } => {}
-        db::SessionUpdateShape::ExtendKey { expires_at } => {
+        db::SessionUpdateShape::ExtendKey { expires_at, .. } => {
             after.set("key_expires_at", num(*expires_at));
         }
         db::SessionUpdateShape::ReleaseKey { .. } => {
@@ -795,6 +807,19 @@ pub fn session_update_changes(
         }
     }
     (action, diff(&before, &after))
+}
+
+/// An existing session moved onto another device's key by
+/// [`db::Handler::bind_session_key`].
+pub fn session_rekey_changes(before: &Session, expires_at: u64, now: u64) -> Vec<AuditFieldChange> {
+    let before = session_fields(before);
+    let mut after = before.clone();
+    // The keys are redacted alike, so mark the move: else it reads like a reactivation.
+    after.set("key_replaced_at", num(now));
+    after.set("public_key", redacted());
+    after.set("key_expires_at", num(expires_at));
+    after.set("key_released_at", None);
+    diff(&before, &after)
 }
 
 fn session_label_after(
@@ -883,36 +908,9 @@ fn location_fields(l: &Location) -> Fields {
         .with_ses_details(&l.ses_details)
         .with_directory_details(&l.directory_details)
         .with("accreditations", json_text(l.accreditations.as_deref()))
-        .with_sop_notes(&l.sop_notes)
-}
-
-fn sop_field(place: db::SopPlace) -> &'static str {
-    match place {
-        db::SopPlace::OnCall => "sopNote.ON_CALL",
-        db::SopPlace::Equipment => "sopNote.EQUIPMENT",
-        db::SopPlace::EquipmentBorrowing => "sopNote.EQUIPMENT_BORROWING",
-        db::SopPlace::Tasks => "sopNote.TASKS",
-        db::SopPlace::Calendar => "sopNote.CALENDAR",
-        db::SopPlace::Map => "sopNote.MAP",
-        db::SopPlace::Reservations => "sopNote.RESERVATIONS",
-        db::SopPlace::Notes => "sopNote.NOTES",
-        db::SopPlace::Photos => "sopNote.PHOTOS",
-    }
 }
 
 impl Fields {
-    /// One `sopNote.<PLACE>` field per place, so a link, a change of note and an unlink
-    /// each diff on exactly the place they touch.
-    fn with_sop_notes(mut self, notes: &std::collections::BTreeMap<db::SopPlace, String>) -> Self {
-        for place in db::SopPlace::ALL {
-            self.set(
-                sop_field(place),
-                opt_text(notes.get(&place).map(String::as_str)),
-            );
-        }
-        self
-    }
-
     fn with_ses_details(mut self, d: &db::LocationSesDetails) -> Self {
         self.set("code", opt_text(d.code.as_deref()));
         self.set("latitude", d.latitude.map(|v| json!(v)));
@@ -1002,9 +1000,6 @@ pub fn location_update_changes(
         db::LocationUpdateShape::Accreditations { accreditations } => {
             after.set("accreditations", json_text(*accreditations));
         }
-        db::LocationUpdateShape::SopNote { place, note_id } => {
-            after.set(sop_field(*place), opt_text(*note_id));
-        }
     }
     diff(&before, &after)
 }
@@ -1089,546 +1084,6 @@ fn nitc_tag_fields(t: &db::NitcTag) -> Fields {
     Fields::default()
         .with("name", text(&t.name))
         .with("primary_activity_name", text(&t.primary_activity_name))
-}
-
-// ── Tasks ────────────────────────────────────────────────────────────────────
-
-fn date(v: Option<chrono::NaiveDate>) -> Option<Value> {
-    v.map(|d| Value::String(d.format("%Y-%m-%d").to_string()))
-}
-
-/// Everything about a task a person decides. `version`, `open` and the timestamps are
-/// bookkeeping, and the completion fields say only what the entry's actor already does.
-fn task_fields(t: &db::Task) -> Fields {
-    Fields::default()
-        .with("title", text(&t.title))
-        .with("description", opt_text(t.description.as_deref()))
-        .with("list_id", opt_text(t.list_id.as_deref()))
-        .with("due_date", date(t.due_date))
-        .with("show_date", date(Some(t.show_date)))
-        .with(
-            "recurrence",
-            t.recurrence
-                .map(|r| json!({ "every": r.every, "unit": r.unit.as_str() })),
-        )
-        .with("assignee_ids", string_set(&t.assignee_ids))
-        .with("photo_asset_ids", string_list(&t.photo_asset_ids))
-        .with("note_ids", string_list(&t.note_ids))
-        .with("completed_at", opt_num(t.completed_at))
-        .with("last_completed_at", opt_num(t.last_completed_at))
-}
-
-pub fn task_create_changes(t: &db::Task) -> Vec<AuditFieldChange> {
-    creation(&task_fields(t))
-}
-
-/// The diff of one task write, from the task as it was (if it could be read) to how
-/// the write left it.
-pub fn task_update_changes(before: Option<&db::Task>, after: &db::Task) -> Vec<AuditFieldChange> {
-    let before = before.map(task_fields).unwrap_or_default();
-    let after = if after.deleted.is_some() {
-        Fields::default()
-    } else {
-        task_fields(after)
-    };
-    diff(&before, &after)
-}
-
-fn task_list_fields(l: &db::TaskList) -> Fields {
-    Fields::default().with("name", text(&l.name))
-}
-
-pub fn task_list_update_changes(
-    before: Option<&db::TaskList>,
-    after: &db::TaskList,
-) -> Vec<AuditFieldChange> {
-    let before = before.map(task_list_fields).unwrap_or_default();
-    let after = if after.deleted.is_some() {
-        Fields::default()
-    } else {
-        task_list_fields(after)
-    };
-    diff(&before, &after)
-}
-
-// ── Notes ────────────────────────────────────────────────────────────────────
-
-/// Everything about a note a person decides. `version` and the timestamps are
-/// bookkeeping.
-fn note_fields(n: &db::Note) -> Fields {
-    Fields::default()
-        .with("title", text(&n.title))
-        .with(
-            "content",
-            opt_text(Some(n.content.as_str()).filter(|c| !c.is_empty())),
-        )
-        .with("folder_id", opt_text(n.folder_id.as_deref()))
-}
-
-pub fn note_create_changes(n: &db::Note) -> Vec<AuditFieldChange> {
-    creation(&note_fields(n))
-}
-
-/// The diff of one note write, from the note as it was (if it could be read) to how
-/// the write left it.
-pub fn note_update_changes(before: Option<&db::Note>, after: &db::Note) -> Vec<AuditFieldChange> {
-    let before = before.map(note_fields).unwrap_or_default();
-    let after = if after.deleted.is_some() {
-        Fields::default()
-    } else {
-        note_fields(after)
-    };
-    diff(&before, &after)
-}
-
-fn note_folder_fields(f: &db::NoteFolder) -> Fields {
-    Fields::default().with("name", text(&f.name))
-}
-
-pub fn note_folder_update_changes(
-    before: Option<&db::NoteFolder>,
-    after: &db::NoteFolder,
-) -> Vec<AuditFieldChange> {
-    let before = before.map(note_folder_fields).unwrap_or_default();
-    let after = if after.deleted.is_some() {
-        Fields::default()
-    } else {
-        note_folder_fields(after)
-    };
-    diff(&before, &after)
-}
-
-// ── Map ──────────────────────────────────────────────────────────────────────
-
-/// Everything about a map pin a person decides. `version` and the timestamps are
-/// bookkeeping.
-fn map_pin_fields(p: &db::MapPin) -> Fields {
-    Fields::default()
-        .with("title", text(&p.title))
-        .with("latitude", Some(json!(p.latitude)))
-        .with("longitude", Some(json!(p.longitude)))
-        .with(
-            "address",
-            opt_text(Some(p.address.as_str()).filter(|a| !a.is_empty())),
-        )
-        .with(
-            "note",
-            opt_text(Some(p.note.as_str()).filter(|n| !n.is_empty())),
-        )
-        .with("layer_id", opt_text(p.layer_id.as_deref()))
-        .with("pin_type", opt_text(p.pin_type.as_deref()))
-        .with("photo_asset_ids", string_list(&p.photo_asset_ids))
-        .with("note_ids", string_list(&p.note_ids))
-}
-
-pub fn map_pin_create_changes(p: &db::MapPin) -> Vec<AuditFieldChange> {
-    creation(&map_pin_fields(p))
-}
-
-/// The diff of one map pin write, from the pin as it was (if it could be read) to how
-/// the write left it.
-pub fn map_pin_update_changes(
-    before: Option<&db::MapPin>,
-    after: &db::MapPin,
-) -> Vec<AuditFieldChange> {
-    let before = before.map(map_pin_fields).unwrap_or_default();
-    let after = if after.deleted.is_some() {
-        Fields::default()
-    } else {
-        map_pin_fields(after)
-    };
-    diff(&before, &after)
-}
-
-fn map_layer_fields(l: &db::MapLayer) -> Fields {
-    Fields::default().with("name", text(&l.name))
-}
-
-pub fn map_layer_update_changes(
-    before: Option<&db::MapLayer>,
-    after: &db::MapLayer,
-) -> Vec<AuditFieldChange> {
-    let before = before.map(map_layer_fields).unwrap_or_default();
-    let after = if after.deleted.is_some() {
-        Fields::default()
-    } else {
-        map_layer_fields(after)
-    };
-    diff(&before, &after)
-}
-
-// ── Calendar ─────────────────────────────────────────────────────────────────
-
-fn calendar_fields(c: &db::Calendar) -> Fields {
-    Fields::default()
-        .with("name", text(&c.name))
-        .with("color", text(&c.color))
-}
-
-pub fn calendar_update_changes(
-    before: Option<&db::Calendar>,
-    after: &db::Calendar,
-) -> Vec<AuditFieldChange> {
-    let before = before.map(calendar_fields).unwrap_or_default();
-    let after = if after.deleted.is_some() {
-        Fields::default()
-    } else {
-        calendar_fields(after)
-    };
-    diff(&before, &after)
-}
-
-/// Everything about an event a person decides. `last_end`, `version` and the
-/// timestamps are bookkeeping.
-fn calendar_event_fields(e: &db::CalendarEvent) -> Fields {
-    use crate::calendar::{Timing, format_date};
-    let (start_time, end_time, start_date, end_date) = match e.timing {
-        Timing::Timed { start, end } => (Some(json!(start)), Some(json!(end)), None, None),
-        Timing::AllDay { start, end } => (
-            None,
-            None,
-            Some(json!(format_date(start))),
-            Some(json!(format_date(end))),
-        ),
-    };
-    Fields::default()
-        .with("title", text(&e.title))
-        .with(
-            "description",
-            opt_text(Some(e.description.as_str()).filter(|d| !d.is_empty())),
-        )
-        .with("calendar_id", opt_text(e.calendar_id.as_deref()))
-        .with("start_time", start_time)
-        .with("end_time", end_time)
-        .with("start_date", start_date)
-        .with("end_date", end_date)
-        .with("repeat", e.recurrence.map(|r| json!(r.repeat.as_str())))
-        .with(
-            "repeat_until",
-            e.recurrence
-                .and_then(|r| r.until)
-                .map(|d| json!(format_date(d))),
-        )
-        .with("note_ids", string_list(&e.note_ids))
-}
-
-pub fn calendar_event_create_changes(e: &db::CalendarEvent) -> Vec<AuditFieldChange> {
-    creation(&calendar_event_fields(e))
-}
-
-pub fn calendar_event_update_changes(
-    before: Option<&db::CalendarEvent>,
-    after: &db::CalendarEvent,
-) -> Vec<AuditFieldChange> {
-    let before = before.map(calendar_event_fields).unwrap_or_default();
-    let after = if after.deleted.is_some() {
-        Fields::default()
-    } else {
-        calendar_event_fields(after)
-    };
-    diff(&before, &after)
-}
-
-// ── Agendas ──────────────────────────────────────────────────────────────────
-
-/// Everything about a meeting a person decides, and when it was started and finished.
-/// The version and timestamps are bookkeeping.
-fn meeting_fields(m: &db::Meeting) -> Fields {
-    Fields::default()
-        .with("title", text(&m.title))
-        .with(
-            "description",
-            opt_text(Some(m.description.as_str()).filter(|d| !d.is_empty())),
-        )
-        .with("starts_at", num(m.starts_at))
-        .with("started_at", opt_num(m.started_at))
-        .with("finished_at", opt_num(m.finished_at))
-}
-
-pub fn meeting_create_changes(m: &db::Meeting) -> Vec<AuditFieldChange> {
-    creation(&meeting_fields(m))
-}
-
-pub fn meeting_update_changes(
-    before: Option<&db::Meeting>,
-    after: &db::Meeting,
-) -> Vec<AuditFieldChange> {
-    let before = before.map(meeting_fields).unwrap_or_default();
-    let after = if after.deleted.is_some() {
-        Fields::default()
-    } else {
-        meeting_fields(after)
-    };
-    diff(&before, &after)
-}
-
-/// Everything about an agenda item a person decides, including its text and links.
-fn agenda_item_fields(i: &db::AgendaItem) -> Fields {
-    Fields::default()
-        .with("meeting_id", text(&i.meeting_id))
-        .with(
-            "text",
-            opt_text(Some(i.text.as_str()).filter(|t| !t.is_empty())),
-        )
-        .with("presenter_id", text(&i.presenter_id))
-        .with("position", num(i.position))
-        .with("task_ids", string_list(&i.task_ids))
-        .with("equipment_ids", string_list(&i.equipment_ids))
-        .with("on_call_role_ids", string_list(&i.on_call_role_ids))
-        .with("photo_asset_ids", string_list(&i.photo_asset_ids))
-        .with("note_ids", string_list(&i.note_ids))
-}
-
-/// An agenda item's audit label: the first line of its text, else "Topic n" (the audit
-/// log doesn't look up its links' names).
-fn agenda_item_label(i: &db::AgendaItem) -> String {
-    crate::agenda_text::label(&i.text, None, i.position)
-}
-
-pub fn agenda_item_create_changes(i: &db::AgendaItem) -> Vec<AuditFieldChange> {
-    creation(&agenda_item_fields(i))
-}
-
-pub fn agenda_item_update_changes(
-    before: Option<&db::AgendaItem>,
-    after: &db::AgendaItem,
-) -> Vec<AuditFieldChange> {
-    let before = before.map(agenda_item_fields).unwrap_or_default();
-    let after = if after.deleted.is_some() {
-        Fields::default()
-    } else {
-        agenda_item_fields(after)
-    };
-    diff(&before, &after)
-}
-
-// ── On Call ──────────────────────────────────────────────────────────────────
-
-/// Everything about an on-call role a person decides, including who is in it.
-fn on_call_role_fields(r: &db::OnCallRole) -> Fields {
-    Fields::default()
-        .with("name", text(&r.name))
-        .with(
-            "description",
-            opt_text(Some(r.description.as_str()).filter(|d| !d.is_empty())),
-        )
-        .with("phone", opt_text(r.phone.as_deref()))
-        .with(
-            "primary_person_id",
-            opt_text(r.primary_person_id.as_deref()),
-        )
-        .with("secondary_person_ids", string_set(&r.secondary_person_ids))
-        .with("note_ids", string_list(&r.note_ids))
-}
-
-pub fn on_call_role_create_changes(r: &db::OnCallRole) -> Vec<AuditFieldChange> {
-    creation(&on_call_role_fields(r))
-}
-
-/// The diff of one on-call role write, from the role as it was (if it could be read)
-/// to how the write left it.
-pub fn on_call_role_update_changes(
-    before: Option<&db::OnCallRole>,
-    after: &db::OnCallRole,
-) -> Vec<AuditFieldChange> {
-    let before = before.map(on_call_role_fields).unwrap_or_default();
-    let after = if after.deleted.is_some() {
-        Fields::default()
-    } else {
-        on_call_role_fields(after)
-    };
-    diff(&before, &after)
-}
-
-// ── Shared contacts ──────────────────────────────────────────────────────────
-
-/// Everything about a shared contact a person decides. Its scope never changes, so it is
-/// in the entry's locations (none for a statewide one), not its fields.
-fn shared_contact_fields(c: &db::SharedContact) -> Fields {
-    Fields::default()
-        .with("name", text(&c.name))
-        .with(
-            "description",
-            opt_text(Some(c.description.as_str()).filter(|d| !d.is_empty())),
-        )
-        .with("phone", opt_text(c.phone.as_deref()))
-        .with("phone_can_sms", flag(c.phone_can_sms))
-        .with("email", opt_text(c.email.as_deref()))
-}
-
-pub fn shared_contact_create_changes(c: &db::SharedContact) -> Vec<AuditFieldChange> {
-    creation(&shared_contact_fields(c))
-}
-
-/// The diff of one shared contact write, from the contact as it was (if it could be
-/// read) to how the write left it.
-pub fn shared_contact_update_changes(
-    before: Option<&db::SharedContact>,
-    after: &db::SharedContact,
-) -> Vec<AuditFieldChange> {
-    let before = before.map(shared_contact_fields).unwrap_or_default();
-    let after = if after.deleted.is_some() {
-        Fields::default()
-    } else {
-        shared_contact_fields(after)
-    };
-    diff(&before, &after)
-}
-
-// ── Equipment ────────────────────────────────────────────────────────────────
-
-/// Everything about a piece of equipment a person decides through an edit. Its status
-/// is set by log entries, which are audited as [`AuditEntityType::EquipmentLogEntry`].
-fn equipment_fields(e: &db::Equipment) -> Fields {
-    Fields::default()
-        .with("equipment_type", text(&e.equipment_type))
-        .with("name", text(&e.name))
-        .with(
-            "description",
-            opt_text(Some(e.description.as_str()).filter(|d| !d.is_empty())),
-        )
-        .with("photo_asset_ids", string_list(&e.photo_asset_ids))
-        .with("note_ids", string_list(&e.note_ids))
-}
-
-/// A new piece of equipment, with the status it was added in.
-pub fn equipment_create_changes(e: &db::Equipment) -> Vec<AuditFieldChange> {
-    creation(&equipment_fields(e).with("status", text(&e.status)))
-}
-
-pub fn equipment_update_changes(
-    before: Option<&db::Equipment>,
-    after: &db::Equipment,
-) -> Vec<AuditFieldChange> {
-    let before = before.map(equipment_fields).unwrap_or_default();
-    let after = if after.deleted.is_some() {
-        Fields::default()
-    } else {
-        equipment_fields(after)
-    };
-    diff(&before, &after)
-}
-
-/// Everything about a reservation a person decides. `version` and the timestamps are
-/// bookkeeping.
-fn equipment_reservation_fields(r: &db::EquipmentReservation) -> Fields {
-    Fields::default()
-        .with("equipment_ids", string_set(&r.equipment_ids))
-        .with("start_time", Some(json!(r.start_time)))
-        .with("end_time", Some(json!(r.end_time)))
-        .with(
-            "reserved_for_person_ids",
-            string_set(&r.reserved_for_person_ids),
-        )
-        .with(
-            "reserved_for_text",
-            opt_text(r.reserved_for_text.as_deref()),
-        )
-        .with(
-            "description",
-            opt_text(Some(r.description.as_str()).filter(|d| !d.is_empty())),
-        )
-}
-
-pub fn equipment_reservation_create_changes(r: &db::EquipmentReservation) -> Vec<AuditFieldChange> {
-    creation(&equipment_reservation_fields(r))
-}
-
-pub fn equipment_reservation_update_changes(
-    before: Option<&db::EquipmentReservation>,
-    after: &db::EquipmentReservation,
-) -> Vec<AuditFieldChange> {
-    let before = before.map(equipment_reservation_fields).unwrap_or_default();
-    let after = if after.deleted.is_some() {
-        Fields::default()
-    } else {
-        equipment_reservation_fields(after)
-    };
-    diff(&before, &after)
-}
-
-pub fn equipment_log_entry_changes(e: &db::EquipmentLogEntry) -> Vec<AuditFieldChange> {
-    creation(
-        &Fields::default()
-            .with("equipment_id", text(&e.equipment_id))
-            .with("kind", text(e.kind.as_str()))
-            .with("from_status", opt_text(e.from_status.as_deref()))
-            .with("status", text(&e.status))
-            .with(
-                "comment",
-                opt_text(Some(e.comment.as_str()).filter(|c| !c.is_empty())),
-            ),
-    )
-}
-
-// ── Locate ───────────────────────────────────────────────────────────────────
-
-/// What a person decided about a location share: how long, and how often. Positions
-/// are left out: they change every minute or so, and the audit log is kept forever.
-fn location_share_fields(s: &db::LocationShare) -> Fields {
-    Fields::default()
-        .with("started_at", num(s.started_at))
-        .with("ends_at", num(s.ends_at))
-        .with("interval_secs", num(s.interval_secs))
-}
-
-pub fn location_share_create_changes(s: &db::LocationShare) -> Vec<AuditFieldChange> {
-    creation(&location_share_fields(s))
-}
-
-pub fn location_share_delete_changes(s: &db::LocationShare) -> Vec<AuditFieldChange> {
-    removal(&location_share_fields(s))
-}
-
-// ── Assets and photos ────────────────────────────────────────────────────────
-
-/// Everything about an uploaded asset worth recording. Status and the TTL are
-/// bookkeeping, and no GPS is ever held.
-fn asset_fields(a: &db::Asset) -> Fields {
-    Fields::default()
-        .with("kind", text(a.kind.as_str()))
-        .with("content_type", text(&a.content_type))
-        .with("byte_size", num(a.byte_size))
-        .with(
-            "original_filename",
-            opt_text(a.original_filename.as_deref()),
-        )
-        .with("width", opt_num(a.width.map(u64::from)))
-        .with("height", opt_num(a.height.map(u64::from)))
-        .with("taken_at", opt_num(a.taken_at))
-        .with("camera_make", opt_text(a.camera_make.as_deref()))
-        .with("camera_model", opt_text(a.camera_model.as_deref()))
-        .with("created_by", text(&a.created_by))
-}
-
-pub fn asset_create_changes(a: &db::Asset) -> Vec<AuditFieldChange> {
-    creation(&asset_fields(a))
-}
-
-/// Everything about a photo worth recording: what it is and who added it. Hiding adds
-/// `hidden_at` and `hidden_by`; the version and expiry are bookkeeping.
-fn photo_fields(p: &db::Photo) -> Fields {
-    Fields::default()
-        .with("asset_id", text(&p.asset_id))
-        .with("created_by", text(&p.created_by))
-        .with("taken_at", opt_num(p.taken_at))
-        .with("hidden_at", opt_num(p.hidden_at))
-        .with("hidden_by", opt_text(p.hidden_by.as_deref()))
-}
-
-pub fn photo_create_changes(p: &db::Photo) -> Vec<AuditFieldChange> {
-    creation(&photo_fields(p))
-}
-
-/// The diff of hiding a photo, from the photo as it was (if it could be read) to how
-/// the write left it.
-pub fn photo_hide_changes(before: Option<&db::Photo>, after: &db::Photo) -> Vec<AuditFieldChange> {
-    let before = before.map(photo_fields).unwrap_or_default();
-    diff(&before, &photo_fields(after))
-}
-
-pub fn photo_sweep_changes(before: &db::Photo) -> Vec<AuditFieldChange> {
-    removal(&photo_fields(before))
 }
 
 // ── Credentials and grants ───────────────────────────────────────────────────
@@ -2111,6 +1566,71 @@ impl<D: db::Handler> db::Handler for AuditingHandler<D> {
         Ok(version)
     }
 
+    async fn bind_session_key(
+        &self,
+        bind: db::SessionKeyBind<'_>,
+    ) -> db::Result<Result<db::SessionKeyBound, db::SessionKeyBindConflict>> {
+        // The befores are the rows the write was conditional on, so no read is needed.
+        let bound = match self.inner.bind_session_key(bind).await? {
+            Ok(bound) => bound,
+            Err(conflict) => return Ok(Err(conflict)),
+        };
+        let release = db::SessionUpdateShape::ReleaseKey {
+            fingerprint: bind.key.fingerprint,
+        };
+        if let Some(holder) = bind.release {
+            let (action, changes) = session_update_changes(Some(holder), &release, bind.now);
+            self.record(Recorded {
+                entity_type: AuditEntityType::Session,
+                entity_id: &holder.id,
+                action,
+                label: Some(holder.name.clone()),
+                location_ids: vec![holder.location_id.clone()],
+                changes,
+            })
+            .await;
+        }
+        match bind.target {
+            db::SessionKeyTarget::New { .. } => {
+                self.record_create(
+                    AuditEntityType::Session,
+                    &bound.session.id,
+                    Some(bound.session.name.clone()),
+                    vec![bound.session.location_id.clone()],
+                    session_create_changes(&bound.session),
+                )
+                .await;
+            }
+            db::SessionKeyTarget::Existing(existing) => {
+                // Bound to the key it already held: a reactivation, recorded as the key
+                // extension it is rather than as a move to another computer.
+                let changes = if existing.key_fingerprint.as_deref() == Some(bind.key.fingerprint) {
+                    session_update_changes(
+                        Some(existing),
+                        &db::SessionUpdateShape::ExtendKey {
+                            expires_at: bind.key.expires_at,
+                            fingerprint: bind.key.fingerprint,
+                        },
+                        bind.now,
+                    )
+                    .1
+                } else {
+                    session_rekey_changes(existing, bind.key.expires_at, bind.now)
+                };
+                self.record(Recorded {
+                    entity_type: AuditEntityType::Session,
+                    entity_id: &existing.id,
+                    action: AuditAction::Update,
+                    label: Some(existing.name.clone()),
+                    location_ids: vec![existing.location_id.clone()],
+                    changes,
+                })
+                .await;
+            }
+        }
+        Ok(Ok(bound))
+    }
+
     async fn create_api_token(
         &self,
         id: &str,
@@ -2390,860 +1910,6 @@ impl<D: db::Handler> db::Handler for AuditingHandler<D> {
         Ok(())
     }
 
-    async fn create_user_token(
-        &self,
-        id: &str,
-        token_hash: &str,
-        user_id: &str,
-        expires_at: u64,
-    ) -> db::Result<db::UserToken> {
-        let token = self
-            .inner
-            .create_user_token(id, token_hash, user_id, expires_at)
-            .await?;
-        let label = self.before_user(user_id).await.map(|u| u.email);
-        self.record_create(
-            AuditEntityType::UserToken,
-            &token.id,
-            label,
-            vec![],
-            user_token_create_changes(&token),
-        )
-        .await;
-        Ok(token)
-    }
-
-    async fn delete_user_token(&self, id: &str) -> db::Result<()> {
-        self.inner.delete_user_token(id).await?;
-        self.record(Recorded {
-            entity_type: AuditEntityType::UserToken,
-            entity_id: id,
-            action: AuditAction::Delete,
-            label: None,
-            location_ids: vec![],
-            changes: vec![],
-        })
-        .await;
-        Ok(())
-    }
-
-    async fn create_oauth_grant(&self, grant: &OAuthGrant) -> db::Result<()> {
-        self.inner.create_oauth_grant(grant).await?;
-        self.record_create(
-            AuditEntityType::OAuthGrant,
-            &grant.id,
-            Some(grant.client_name.clone()),
-            vec![],
-            oauth_grant_create_changes(grant),
-        )
-        .await;
-        Ok(())
-    }
-
-    async fn delete_oauth_grant(&self, id: &str) -> db::Result<()> {
-        let existing = self.inner.get_oauth_grant(id).await;
-        self.inner.delete_oauth_grant(id).await?;
-        let (label, changes) = match existing {
-            Ok(None) => return Ok(()),
-            Ok(Some(grant)) => (
-                Some(grant.client_name.clone()),
-                oauth_grant_delete_changes(&grant),
-            ),
-            Err(e) => {
-                warn!("audit: could not read OAuth grant {id} before deleting it: {e}");
-                (None, vec![])
-            }
-        };
-        self.record(Recorded {
-            entity_type: AuditEntityType::OAuthGrant,
-            entity_id: id,
-            action: AuditAction::Delete,
-            label,
-            location_ids: vec![],
-            changes,
-        })
-        .await;
-        Ok(())
-    }
-
-    async fn create_webauthn_credential(
-        &self,
-        id: &str,
-        owner: &db::PasskeyOwner,
-        name: &str,
-        passkey_json: &str,
-    ) -> db::Result<db::WebauthnCredential> {
-        let credential = self
-            .inner
-            .create_webauthn_credential(id, owner, name, passkey_json)
-            .await?;
-        // A member's passkey is in their primary unit's log; a user's is global.
-        let location_ids = match owner {
-            db::PasskeyOwner::User(_) => vec![],
-            db::PasskeyOwner::Member(person_id) => {
-                match self.inner.get_persons(&[person_id]).await {
-                    Ok(people) => people
-                        .into_iter()
-                        .flatten()
-                        .map(|p| p.location_id)
-                        .collect(),
-                    Err(e) => {
-                        warn!("audit: could not read person {person_id} for their passkey: {e}");
-                        vec![]
-                    }
-                }
-            }
-        };
-        self.record_create(
-            AuditEntityType::WebauthnCredential,
-            &credential.id,
-            Some(credential.name.clone()),
-            location_ids,
-            webauthn_create_changes(&credential),
-        )
-        .await;
-        Ok(credential)
-    }
-
-    async fn update_webauthn_credential(
-        &self,
-        id: &str,
-        change: db::WebauthnCredentialUpdate,
-    ) -> db::Result<()> {
-        // `TouchLastUsed` rewrites the signature counter on every login: bookkeeping.
-        let db::WebauthnCredentialUpdate::Rename(new_name) = &change else {
-            return self.inner.update_webauthn_credential(id, change).await;
-        };
-        let new_name = new_name.clone();
-        let before = self.before("passkey", id, self.inner.get_webauthn_credential(id).await);
-        self.inner.update_webauthn_credential(id, change).await?;
-        self.record(Recorded {
-            entity_type: AuditEntityType::WebauthnCredential,
-            entity_id: id,
-            action: AuditAction::Update,
-            label: Some(new_name.clone()),
-            location_ids: vec![],
-            changes: webauthn_rename_changes(before.as_ref().map(|c| c.name.as_str()), &new_name),
-        })
-        .await;
-        Ok(())
-    }
-
-    async fn delete_webauthn_credential(&self, id: &str) -> db::Result<()> {
-        let existing = self.inner.get_webauthn_credential(id).await;
-        self.inner.delete_webauthn_credential(id).await?;
-        let (label, changes) = match existing {
-            Ok(None) => return Ok(()),
-            Ok(Some(credential)) => (
-                Some(credential.name.clone()),
-                webauthn_delete_changes(&credential),
-            ),
-            Err(e) => {
-                warn!("audit: could not read passkey {id} before deleting it: {e}");
-                (None, vec![])
-            }
-        };
-        self.record(Recorded {
-            entity_type: AuditEntityType::WebauthnCredential,
-            entity_id: id,
-            action: AuditAction::Delete,
-            label,
-            location_ids: vec![],
-            changes,
-        })
-        .await;
-        Ok(())
-    }
-
-    async fn create_task(&self, task: db::NewTask<'_>) -> db::Result<db::Task> {
-        let task = self.inner.create_task(task).await?;
-        self.record_create(
-            AuditEntityType::Task,
-            &task.id,
-            Some(task.title.clone()),
-            vec![task.location_id.clone()],
-            task_create_changes(&task),
-        )
-        .await;
-        Ok(task)
-    }
-
-    async fn update_task(&self, id: &str, change: db::TaskUpdateShape<'_>) -> db::Result<db::Task> {
-        let action = match change {
-            db::TaskUpdateShape::Delete { .. } => AuditAction::Delete,
-            _ => AuditAction::Update,
-        };
-        let before = self.before("task", id, first(self.inner.get_tasks(&[id]).await));
-        let after = self.inner.update_task(id, change).await?;
-        self.record(Recorded {
-            entity_type: AuditEntityType::Task,
-            entity_id: id,
-            action,
-            label: Some(after.title.clone()),
-            location_ids: vec![after.location_id.clone()],
-            changes: task_update_changes(before.as_ref(), &after),
-        })
-        .await;
-        Ok(after)
-    }
-
-    async fn create_task_list(
-        &self,
-        location_id: &str,
-        name: &str,
-        created_by: Option<&str>,
-    ) -> db::Result<db::TaskList> {
-        let list = self
-            .inner
-            .create_task_list(location_id, name, created_by)
-            .await?;
-        self.record_create(
-            AuditEntityType::TaskList,
-            &list.id,
-            Some(list.name.clone()),
-            vec![list.location_id.clone()],
-            creation(&task_list_fields(&list)),
-        )
-        .await;
-        Ok(list)
-    }
-
-    async fn update_task_list(
-        &self,
-        id: &str,
-        change: db::TaskListUpdateShape<'_>,
-    ) -> db::Result<db::TaskList> {
-        let action = match change {
-            db::TaskListUpdateShape::Delete => AuditAction::Delete,
-            db::TaskListUpdateShape::Name { .. } => AuditAction::Update,
-        };
-        let before = self.before(
-            "task list",
-            id,
-            first(self.inner.get_task_lists(&[id]).await),
-        );
-        let after = self.inner.update_task_list(id, change).await?;
-        self.record(Recorded {
-            entity_type: AuditEntityType::TaskList,
-            entity_id: id,
-            action,
-            label: Some(after.name.clone()),
-            location_ids: vec![after.location_id.clone()],
-            changes: task_list_update_changes(before.as_ref(), &after),
-        })
-        .await;
-        Ok(after)
-    }
-
-    async fn create_note(&self, note: db::NewNote<'_>) -> db::Result<db::Note> {
-        let note = self.inner.create_note(note).await?;
-        self.record_create(
-            AuditEntityType::Note,
-            &note.id,
-            Some(note.title.clone()),
-            vec![note.location_id.clone()],
-            note_create_changes(&note),
-        )
-        .await;
-        Ok(note)
-    }
-
-    async fn update_note(&self, id: &str, change: db::NoteUpdateShape<'_>) -> db::Result<db::Note> {
-        let action = match change {
-            db::NoteUpdateShape::Delete { .. } => AuditAction::Delete,
-            db::NoteUpdateShape::Fields { .. } => AuditAction::Update,
-        };
-        let before = self.before("note", id, first(self.inner.get_notes(&[id]).await));
-        let after = self.inner.update_note(id, change).await?;
-        self.record(Recorded {
-            entity_type: AuditEntityType::Note,
-            entity_id: id,
-            action,
-            label: Some(after.title.clone()),
-            location_ids: vec![after.location_id.clone()],
-            changes: note_update_changes(before.as_ref(), &after),
-        })
-        .await;
-        Ok(after)
-    }
-
-    async fn create_note_folder(
-        &self,
-        location_id: &str,
-        name: &str,
-        created_by: Option<&str>,
-    ) -> db::Result<db::NoteFolder> {
-        let folder = self
-            .inner
-            .create_note_folder(location_id, name, created_by)
-            .await?;
-        self.record_create(
-            AuditEntityType::NoteFolder,
-            &folder.id,
-            Some(folder.name.clone()),
-            vec![folder.location_id.clone()],
-            creation(&note_folder_fields(&folder)),
-        )
-        .await;
-        Ok(folder)
-    }
-
-    async fn update_note_folder(
-        &self,
-        id: &str,
-        change: db::NoteFolderUpdateShape<'_>,
-    ) -> db::Result<db::NoteFolder> {
-        let action = match change {
-            db::NoteFolderUpdateShape::Delete => AuditAction::Delete,
-            db::NoteFolderUpdateShape::Name { .. } => AuditAction::Update,
-        };
-        let before = self.before(
-            "note folder",
-            id,
-            first(self.inner.get_note_folders(&[id]).await),
-        );
-        let after = self.inner.update_note_folder(id, change).await?;
-        self.record(Recorded {
-            entity_type: AuditEntityType::NoteFolder,
-            entity_id: id,
-            action,
-            label: Some(after.name.clone()),
-            location_ids: vec![after.location_id.clone()],
-            changes: note_folder_update_changes(before.as_ref(), &after),
-        })
-        .await;
-        Ok(after)
-    }
-
-    async fn create_map_pin(&self, pin: db::NewMapPin<'_>) -> db::Result<db::MapPin> {
-        let pin = self.inner.create_map_pin(pin).await?;
-        self.record_create(
-            AuditEntityType::MapPin,
-            &pin.id,
-            Some(pin.title.clone()),
-            vec![pin.location_id.clone()],
-            map_pin_create_changes(&pin),
-        )
-        .await;
-        Ok(pin)
-    }
-
-    async fn update_map_pin(
-        &self,
-        id: &str,
-        change: db::MapPinUpdateShape<'_>,
-    ) -> db::Result<db::MapPin> {
-        let action = match change {
-            db::MapPinUpdateShape::Delete { .. } => AuditAction::Delete,
-            db::MapPinUpdateShape::Fields { .. } => AuditAction::Update,
-        };
-        let before = self.before("map pin", id, first(self.inner.get_map_pins(&[id]).await));
-        let after = self.inner.update_map_pin(id, change).await?;
-        self.record(Recorded {
-            entity_type: AuditEntityType::MapPin,
-            entity_id: id,
-            action,
-            label: Some(after.title.clone()),
-            location_ids: vec![after.location_id.clone()],
-            changes: map_pin_update_changes(before.as_ref(), &after),
-        })
-        .await;
-        Ok(after)
-    }
-
-    async fn create_map_layer(
-        &self,
-        location_id: &str,
-        name: &str,
-        created_by: Option<&str>,
-    ) -> db::Result<db::MapLayer> {
-        let layer = self
-            .inner
-            .create_map_layer(location_id, name, created_by)
-            .await?;
-        self.record_create(
-            AuditEntityType::MapLayer,
-            &layer.id,
-            Some(layer.name.clone()),
-            vec![layer.location_id.clone()],
-            creation(&map_layer_fields(&layer)),
-        )
-        .await;
-        Ok(layer)
-    }
-
-    async fn update_map_layer(
-        &self,
-        id: &str,
-        change: db::MapLayerUpdateShape<'_>,
-    ) -> db::Result<db::MapLayer> {
-        let action = match change {
-            db::MapLayerUpdateShape::Delete => AuditAction::Delete,
-            db::MapLayerUpdateShape::Name { .. } => AuditAction::Update,
-        };
-        let before = self.before(
-            "map layer",
-            id,
-            first(self.inner.get_map_layers(&[id]).await),
-        );
-        let after = self.inner.update_map_layer(id, change).await?;
-        self.record(Recorded {
-            entity_type: AuditEntityType::MapLayer,
-            entity_id: id,
-            action,
-            label: Some(after.name.clone()),
-            location_ids: vec![after.location_id.clone()],
-            changes: map_layer_update_changes(before.as_ref(), &after),
-        })
-        .await;
-        Ok(after)
-    }
-
-    async fn create_on_call_role(&self, role: db::NewOnCallRole<'_>) -> db::Result<db::OnCallRole> {
-        let role = self.inner.create_on_call_role(role).await?;
-        self.record_create(
-            AuditEntityType::OnCallRole,
-            &role.id,
-            Some(role.name.clone()),
-            vec![role.location_id.clone()],
-            on_call_role_create_changes(&role),
-        )
-        .await;
-        Ok(role)
-    }
-
-    async fn update_on_call_role(
-        &self,
-        id: &str,
-        change: db::OnCallRoleUpdateShape<'_>,
-    ) -> db::Result<db::OnCallRole> {
-        let action = match change {
-            db::OnCallRoleUpdateShape::Delete { .. } => AuditAction::Delete,
-            db::OnCallRoleUpdateShape::Fields { .. } => AuditAction::Update,
-        };
-        let before = self.before(
-            "on-call role",
-            id,
-            first(self.inner.get_on_call_roles(&[id]).await),
-        );
-        let after = self.inner.update_on_call_role(id, change).await?;
-        self.record(Recorded {
-            entity_type: AuditEntityType::OnCallRole,
-            entity_id: id,
-            action,
-            label: Some(after.name.clone()),
-            location_ids: vec![after.location_id.clone()],
-            changes: on_call_role_update_changes(before.as_ref(), &after),
-        })
-        .await;
-        Ok(after)
-    }
-
-    async fn create_shared_contact(
-        &self,
-        contact: db::NewSharedContact<'_>,
-    ) -> db::Result<db::SharedContact> {
-        let contact = self.inner.create_shared_contact(contact).await?;
-        self.record_create(
-            AuditEntityType::SharedContact,
-            &contact.id,
-            Some(contact.name.clone()),
-            contact.location_id.iter().cloned().collect(),
-            shared_contact_create_changes(&contact),
-        )
-        .await;
-        Ok(contact)
-    }
-
-    async fn update_shared_contact(
-        &self,
-        id: &str,
-        change: db::SharedContactUpdateShape<'_>,
-    ) -> db::Result<db::SharedContact> {
-        let action = match change {
-            db::SharedContactUpdateShape::Delete { .. } => AuditAction::Delete,
-            db::SharedContactUpdateShape::Fields { .. } => AuditAction::Update,
-        };
-        let before = self.before(
-            "shared contact",
-            id,
-            first(self.inner.get_shared_contacts(&[id]).await),
-        );
-        let after = self.inner.update_shared_contact(id, change).await?;
-        self.record(Recorded {
-            entity_type: AuditEntityType::SharedContact,
-            entity_id: id,
-            action,
-            label: Some(after.name.clone()),
-            location_ids: after.location_id.iter().cloned().collect(),
-            changes: shared_contact_update_changes(before.as_ref(), &after),
-        })
-        .await;
-        Ok(after)
-    }
-
-    async fn create_equipment(
-        &self,
-        equipment: db::NewEquipment<'_>,
-    ) -> db::Result<(db::Equipment, db::EquipmentLogEntry)> {
-        let (equipment, entry) = self.inner.create_equipment(equipment).await?;
-        // The first log entry is part of this one event, so it is not recorded apart.
-        self.record_create(
-            AuditEntityType::Equipment,
-            &equipment.id,
-            Some(equipment.name.clone()),
-            vec![equipment.location_id.clone()],
-            equipment_create_changes(&equipment),
-        )
-        .await;
-        Ok((equipment, entry))
-    }
-
-    async fn update_equipment(
-        &self,
-        id: &str,
-        change: db::EquipmentUpdateShape<'_>,
-    ) -> db::Result<db::Equipment> {
-        let action = match change {
-            db::EquipmentUpdateShape::Delete { .. } => AuditAction::Delete,
-            db::EquipmentUpdateShape::Fields { .. } => AuditAction::Update,
-        };
-        let before = self.before(
-            "equipment",
-            id,
-            first(self.inner.get_equipment(&[id]).await),
-        );
-        let after = self.inner.update_equipment(id, change).await?;
-        self.record(Recorded {
-            entity_type: AuditEntityType::Equipment,
-            entity_id: id,
-            action,
-            label: Some(after.name.clone()),
-            location_ids: vec![after.location_id.clone()],
-            changes: equipment_update_changes(before.as_ref(), &after),
-        })
-        .await;
-        Ok(after)
-    }
-
-    async fn add_equipment_log_entry(
-        &self,
-        entry: db::NewEquipmentLogEntry<'_>,
-    ) -> db::Result<(db::Equipment, db::EquipmentLogEntry)> {
-        let (equipment, entry) = self.inner.add_equipment_log_entry(entry).await?;
-        self.record_create(
-            AuditEntityType::EquipmentLogEntry,
-            &entry.id,
-            Some(equipment.name.clone()),
-            vec![entry.location_id.clone()],
-            equipment_log_entry_changes(&entry),
-        )
-        .await;
-        Ok((equipment, entry))
-    }
-
-    async fn create_equipment_reservation(
-        &self,
-        reservation: db::NewEquipmentReservation<'_>,
-    ) -> db::Result<db::EquipmentReservation> {
-        let reservation = self.inner.create_equipment_reservation(reservation).await?;
-        self.record_create(
-            AuditEntityType::EquipmentReservation,
-            &reservation.id,
-            reservation.reserved_for_text.clone(),
-            vec![reservation.location_id.clone()],
-            equipment_reservation_create_changes(&reservation),
-        )
-        .await;
-        Ok(reservation)
-    }
-
-    async fn update_equipment_reservation(
-        &self,
-        id: &str,
-        change: db::EquipmentReservationUpdateShape<'_>,
-    ) -> db::Result<db::EquipmentReservation> {
-        let action = match change {
-            db::EquipmentReservationUpdateShape::Delete { .. } => AuditAction::Delete,
-            db::EquipmentReservationUpdateShape::Fields { .. } => AuditAction::Update,
-        };
-        let before = self.before(
-            "equipment reservation",
-            id,
-            first(self.inner.get_equipment_reservations(&[id]).await),
-        );
-        let after = self.inner.update_equipment_reservation(id, change).await?;
-        self.record(Recorded {
-            entity_type: AuditEntityType::EquipmentReservation,
-            entity_id: id,
-            action,
-            label: after.reserved_for_text.clone(),
-            location_ids: vec![after.location_id.clone()],
-            changes: equipment_reservation_update_changes(before.as_ref(), &after),
-        })
-        .await;
-        Ok(after)
-    }
-
-    async fn create_calendar(
-        &self,
-        location_id: &str,
-        name: &str,
-        color: &str,
-        created_by: Option<&str>,
-    ) -> db::Result<db::Calendar> {
-        let calendar = self
-            .inner
-            .create_calendar(location_id, name, color, created_by)
-            .await?;
-        self.record_create(
-            AuditEntityType::Calendar,
-            &calendar.id,
-            Some(calendar.name.clone()),
-            vec![calendar.location_id.clone()],
-            creation(&calendar_fields(&calendar)),
-        )
-        .await;
-        Ok(calendar)
-    }
-
-    async fn update_calendar(
-        &self,
-        id: &str,
-        change: db::CalendarUpdateShape<'_>,
-    ) -> db::Result<db::Calendar> {
-        let action = match change {
-            db::CalendarUpdateShape::Delete => AuditAction::Delete,
-            db::CalendarUpdateShape::Fields { .. } => AuditAction::Update,
-        };
-        let before = self.before("calendar", id, first(self.inner.get_calendars(&[id]).await));
-        let after = self.inner.update_calendar(id, change).await?;
-        self.record(Recorded {
-            entity_type: AuditEntityType::Calendar,
-            entity_id: id,
-            action,
-            label: Some(after.name.clone()),
-            location_ids: vec![after.location_id.clone()],
-            changes: calendar_update_changes(before.as_ref(), &after),
-        })
-        .await;
-        Ok(after)
-    }
-
-    async fn create_calendar_event(
-        &self,
-        event: db::NewCalendarEvent<'_>,
-    ) -> db::Result<db::CalendarEvent> {
-        let event = self.inner.create_calendar_event(event).await?;
-        self.record_create(
-            AuditEntityType::CalendarEvent,
-            &event.id,
-            Some(event.title.clone()),
-            vec![event.location_id.clone()],
-            calendar_event_create_changes(&event),
-        )
-        .await;
-        Ok(event)
-    }
-
-    async fn update_calendar_event(
-        &self,
-        id: &str,
-        change: db::CalendarEventUpdateShape<'_>,
-    ) -> db::Result<db::CalendarEvent> {
-        let action = match change {
-            db::CalendarEventUpdateShape::Delete { .. } => AuditAction::Delete,
-            db::CalendarEventUpdateShape::Fields { .. } => AuditAction::Update,
-        };
-        let before = self.before(
-            "calendar event",
-            id,
-            first(self.inner.get_calendar_events(&[id]).await),
-        );
-        let after = self.inner.update_calendar_event(id, change).await?;
-        self.record(Recorded {
-            entity_type: AuditEntityType::CalendarEvent,
-            entity_id: id,
-            action,
-            label: Some(after.title.clone()),
-            location_ids: vec![after.location_id.clone()],
-            changes: calendar_event_update_changes(before.as_ref(), &after),
-        })
-        .await;
-        Ok(after)
-    }
-
-    async fn create_meeting(&self, meeting: db::NewMeeting<'_>) -> db::Result<db::Meeting> {
-        let meeting = self.inner.create_meeting(meeting).await?;
-        self.record_create(
-            AuditEntityType::Meeting,
-            &meeting.id,
-            Some(meeting.title.clone()),
-            vec![meeting.location_id.clone()],
-            meeting_create_changes(&meeting),
-        )
-        .await;
-        Ok(meeting)
-    }
-
-    async fn update_meeting(
-        &self,
-        id: &str,
-        change: db::MeetingUpdateShape<'_>,
-    ) -> db::Result<db::Meeting> {
-        let action = match change {
-            db::MeetingUpdateShape::Delete { .. } => AuditAction::Delete,
-            db::MeetingUpdateShape::Fields { .. }
-            | db::MeetingUpdateShape::Start { .. }
-            | db::MeetingUpdateShape::Finish { .. } => AuditAction::Update,
-        };
-        let before = self.before("meeting", id, first(self.inner.get_meetings(&[id]).await));
-        let after = self.inner.update_meeting(id, change).await?;
-        self.record(Recorded {
-            entity_type: AuditEntityType::Meeting,
-            entity_id: id,
-            action,
-            label: Some(after.title.clone()),
-            location_ids: vec![after.location_id.clone()],
-            changes: meeting_update_changes(before.as_ref(), &after),
-        })
-        .await;
-        Ok(after)
-    }
-
-    async fn create_agenda_item(&self, item: db::NewAgendaItem<'_>) -> db::Result<db::AgendaItem> {
-        let item = self.inner.create_agenda_item(item).await?;
-        self.record_create(
-            AuditEntityType::AgendaItem,
-            &item.id,
-            Some(agenda_item_label(&item)),
-            vec![item.location_id.clone()],
-            agenda_item_create_changes(&item),
-        )
-        .await;
-        Ok(item)
-    }
-
-    async fn update_agenda_item(
-        &self,
-        id: &str,
-        change: db::AgendaItemUpdateShape<'_>,
-    ) -> db::Result<db::AgendaItem> {
-        let action = match change {
-            db::AgendaItemUpdateShape::Delete { .. } => AuditAction::Delete,
-            db::AgendaItemUpdateShape::Fields { .. }
-            | db::AgendaItemUpdateShape::Position { .. } => AuditAction::Update,
-        };
-        let before = self.before(
-            "agenda item",
-            id,
-            first(self.inner.get_agenda_items(&[id]).await),
-        );
-        let after = self.inner.update_agenda_item(id, change).await?;
-        self.record(Recorded {
-            entity_type: AuditEntityType::AgendaItem,
-            entity_id: id,
-            action,
-            label: Some(agenda_item_label(&after)),
-            location_ids: vec![after.location_id.clone()],
-            changes: agenda_item_update_changes(before.as_ref(), &after),
-        })
-        .await;
-        Ok(after)
-    }
-
-    async fn put_location_share(&self, share: &db::LocationShare) -> db::Result<()> {
-        self.inner.put_location_share(share).await?;
-        self.record_create(
-            AuditEntityType::LocationShare,
-            &share.person_id,
-            None,
-            vec![share.location_id.clone()],
-            location_share_create_changes(share),
-        )
-        .await;
-        Ok(())
-    }
-
-    async fn delete_location_share(
-        &self,
-        person_id: &str,
-    ) -> db::Result<Option<db::LocationShare>> {
-        let removed = self.inner.delete_location_share(person_id).await?;
-        if let Some(share) = &removed {
-            self.record(Recorded {
-                entity_type: AuditEntityType::LocationShare,
-                entity_id: person_id,
-                action: AuditAction::Delete,
-                label: None,
-                location_ids: vec![share.location_id.clone()],
-                changes: location_share_delete_changes(share),
-            })
-            .await;
-        }
-        Ok(removed)
-    }
-
-    async fn create_asset(&self, asset: db::NewAsset<'_>) -> db::Result<db::Asset> {
-        let asset = self.inner.create_asset(asset).await?;
-        self.record_create(
-            AuditEntityType::Asset,
-            &asset.id,
-            asset.original_filename.clone(),
-            vec![asset.location_id.clone()],
-            asset_create_changes(&asset),
-        )
-        .await;
-        Ok(asset)
-    }
-
-    async fn create_photo(&self, photo: db::NewPhoto<'_>) -> db::Result<db::Photo> {
-        let photo = self.inner.create_photo(photo).await?;
-        self.record_create(
-            AuditEntityType::Photo,
-            &photo.id,
-            None,
-            vec![photo.location_id.clone()],
-            photo_create_changes(&photo),
-        )
-        .await;
-        Ok(photo)
-    }
-
-    async fn hide_photo(&self, id: &str, hidden_by: &str, now: u64) -> db::Result<db::Photo> {
-        let before = self.before("photo", id, first(self.inner.get_photos(&[id]).await));
-        let after = self.inner.hide_photo(id, hidden_by, now).await?;
-        self.record(Recorded {
-            entity_type: AuditEntityType::Photo,
-            entity_id: id,
-            action: AuditAction::Update,
-            label: None,
-            location_ids: vec![after.location_id.clone()],
-            changes: photo_hide_changes(before.as_ref(), &after),
-        })
-        .await;
-        Ok(after)
-    }
-
-    async fn sweep_photo(&self, id: &str, now: u64) -> db::Result<()> {
-        let before = self.before("photo", id, first(self.inner.get_photos(&[id]).await));
-        self.inner.sweep_photo(id, now).await?;
-        // Without the before-read there is nothing to say which unit it belonged to.
-        let Some(before) = before else {
-            return Ok(());
-        };
-        self.record(Recorded {
-            entity_type: AuditEntityType::Photo,
-            entity_id: id,
-            action: AuditAction::Delete,
-            label: None,
-            location_ids: vec![before.location_id.clone()],
-            changes: photo_sweep_changes(&before),
-        })
-        .await;
-        Ok(())
-    }
-
     // ── Deliberately not audited ─────────────────────────────────────────────
     //
     // Bookkeeping that is not a business change, or that is high-volume plumbing:
@@ -3255,222 +1921,20 @@ impl<D: db::Handler> db::Handler for AuditingHandler<D> {
     //     `bump_*_version`, `set_*`, `*_synced`, `update_period_nitc_exported`,
     //     `clear_period_nitc_participant`): written by the export worker, not by a
     //     person, and replayed on every export.
-    //   * `stamp_person_contact`: re-orders a person in the contacts feed without
-    //     changing any field; the change that prompted it is audited where it is made.
-    //   * `update_location_share_position`: a phone reporting where it is every minute
-    //     or so while sharing. Starting and stopping a share are audited.
-    //   * the notification methods (`put_notifications`, `mark_notifications_read`):
-    //     a user's inbox is plumbing. The business write that caused a notification is
-    //     audited where it is made, and read state is a personal marker like
-    //     `TouchLastUsed`. Reads pass through.
     //   * the trophy methods (`write_trophy`, `delete_trophy_notices`): perpetual
     //     trophies are worked out from periods, like person `BadgeState`, and the
     //     period writes they follow from are audited. Reads pass through.
-    //   * the asset methods other than `create_asset` and the photo methods other than
-    //     `create_photo`, `hide_photo` and `sweep_photo`: `complete_asset` is upload
-    //     bookkeeping (the asset was audited when its upload began), `put_asset_ref` and
-    //     `delete_asset_ref` are the plumbing of an owner's write, which is what is
-    //     audited (as are `put_note_ref` and `delete_note_ref`, a note link's), and the daily counters (`increment_daily_counter`,
-    //     `get_daily_counter`) are rate-limit state with a TTL. Reads pass through.
     // The excluded *shapes* of audited methods (`AccessTime`, session `Info`,
     // `TouchLastUsed`, `LastSyncTime`) are handled inside those methods above.
     // `put_audit_entry` itself must of course not recurse into auditing.
-
-    async fn stamp_person_contact(&self, id: &str) -> db::Result<()> {
-        self.inner.stamp_person_contact(id).await
-    }
 
     // Not audited: the key is derived from the email, which is audited when it is set.
     async fn stamp_person_email_key(&self, id: &str, email: &str) -> db::Result<()> {
         self.inner.stamp_person_email_key(id, email).await
     }
 
-    async fn update_location_share_position(
-        &self,
-        person_id: &str,
-        position: &db::SharedPosition,
-        updated_at: u64,
-        expires_at: u64,
-    ) -> db::Result<db::LocationShare> {
-        self.inner
-            .update_location_share_position(person_id, position, updated_at, expires_at)
-            .await
-    }
-
-    async fn get_location_shares<T: AsRef<str> + Sync>(
-        &self,
-        person_ids: &[T],
-    ) -> db::Result<Vec<Option<db::LocationShare>>> {
-        self.inner.get_location_shares(person_ids).await
-    }
-
-    async fn list_location_shares(&self, location_id: &str) -> db::Result<Vec<db::LocationShare>> {
-        self.inner.list_location_shares(location_id).await
-    }
-
-    async fn put_notifications(&self, records: Vec<db::NotificationRecord>) -> db::Result<()> {
-        self.inner.put_notifications(records).await
-    }
-
-    async fn list_notifications(
-        &self,
-        person_id: &str,
-        after_sk: Option<&str>,
-        limit: usize,
-        unread_only: bool,
-    ) -> db::Result<Vec<db::NotificationRecord>> {
-        self.inner
-            .list_notifications(person_id, after_sk, limit, unread_only)
-            .await
-    }
-
-    async fn count_unread_notifications(&self, person_id: &str, cap: usize) -> db::Result<usize> {
-        self.inner.count_unread_notifications(person_id, cap).await
-    }
-
-    async fn mark_notifications_read(
-        &self,
-        person_id: &str,
-        sks: &[String],
-        read_at: u64,
-    ) -> db::Result<()> {
-        self.inner
-            .mark_notifications_read(person_id, sks, read_at)
-            .await
-    }
-
-    async fn list_trophy_holders(&self, location_id: &str) -> db::Result<Vec<db::TrophyHolder>> {
-        self.inner.list_trophy_holders(location_id).await
-    }
-
-    async fn list_trophy_reigns(
-        &self,
-        location_id: &str,
-        trophy_id: &str,
-        limit: usize,
-    ) -> db::Result<Vec<db::TrophyReign>> {
-        self.inner
-            .list_trophy_reigns(location_id, trophy_id, limit)
-            .await
-    }
-
-    async fn write_trophy(&self, write: db::TrophyWrite) -> db::Result<()> {
-        self.inner.write_trophy(write).await
-    }
-
-    async fn list_trophy_notices(
-        &self,
-        location_id: &str,
-        person_id: &str,
-    ) -> db::Result<Vec<db::TrophyNotice>> {
-        self.inner.list_trophy_notices(location_id, person_id).await
-    }
-
-    async fn delete_trophy_notices(&self, notices: &[db::TrophyNotice]) -> db::Result<()> {
-        self.inner.delete_trophy_notices(notices).await
-    }
-
-    async fn get_assets<T: AsRef<str> + Sync>(
-        &self,
-        ids: &[T],
-    ) -> db::Result<Vec<Option<db::Asset>>> {
-        self.inner.get_assets(ids).await
-    }
-
-    async fn complete_asset(&self, id: &str, content_type: &str) -> db::Result<db::Asset> {
-        self.inner.complete_asset(id, content_type).await
-    }
-
-    async fn list_note_refs(&self, note_id: &str) -> db::Result<Vec<db::NoteRef>> {
-        self.inner.list_note_refs(note_id).await
-    }
-
-    async fn put_note_ref(&self, note_id: &str, owner: &str, location_id: &str) -> db::Result<()> {
-        self.inner.put_note_ref(note_id, owner, location_id).await
-    }
-
-    async fn delete_note_ref(&self, note_id: &str, owner: &str) -> db::Result<()> {
-        self.inner.delete_note_ref(note_id, owner).await
-    }
-
-    async fn list_asset_refs(&self, asset_id: &str) -> db::Result<Vec<db::AssetRef>> {
-        self.inner.list_asset_refs(asset_id).await
-    }
-
-    async fn put_asset_ref(
-        &self,
-        asset_id: &str,
-        owner: &str,
-        location_id: &str,
-    ) -> db::Result<()> {
-        self.inner.put_asset_ref(asset_id, owner, location_id).await
-    }
-
-    async fn delete_asset_ref(&self, asset_id: &str, owner: &str) -> db::Result<()> {
-        self.inner.delete_asset_ref(asset_id, owner).await
-    }
-
-    async fn get_photos<T: AsRef<str> + Sync>(
-        &self,
-        ids: &[T],
-    ) -> db::Result<Vec<Option<db::Photo>>> {
-        self.inner.get_photos(ids).await
-    }
-
-    async fn list_visible_photos(
-        &self,
-        location_id: &str,
-        after_sort_key: Option<&str>,
-        limit: usize,
-        now: u64,
-    ) -> db::Result<(Vec<db::Photo>, bool)> {
-        self.inner
-            .list_visible_photos(location_id, after_sort_key, limit, now)
-            .await
-    }
-
-    async fn list_photos_due_for_sweep(
-        &self,
-        now: u64,
-        limit: usize,
-    ) -> db::Result<Vec<db::Photo>> {
-        self.inner.list_photos_due_for_sweep(now, limit).await
-    }
-
-    async fn increment_daily_counter(
-        &self,
-        id: &str,
-        limit: u64,
-        expires_at: u64,
-    ) -> db::Result<Option<u64>> {
-        self.inner
-            .increment_daily_counter(id, limit, expires_at)
-            .await
-    }
-
-    async fn get_daily_counter(&self, id: &str) -> db::Result<u64> {
-        self.inner.get_daily_counter(id).await
-    }
-
     async fn put_audit_entry(&self, entry: &AuditEntry) -> db::Result<()> {
         self.inner.put_audit_entry(entry).await
-    }
-
-    // Reads: nothing to audit.
-    async fn list_contact_changes(
-        &self,
-        after: Option<&str>,
-        before: &str,
-        include_deleted: bool,
-        limit: usize,
-    ) -> db::Result<db::ContactPage> {
-        self.inner
-            .list_contact_changes(after, before, include_deleted, limit)
-            .await
-    }
-
-    async fn count_contacts(&self, before: &str) -> db::Result<u64> {
-        self.inner.count_contacts(before).await
     }
 
     // A read: nothing to audit.
@@ -3529,6 +1993,10 @@ impl<D: db::Handler> db::Handler for AuditingHandler<D> {
         ids: &[T],
     ) -> db::Result<Vec<Option<Session>>> {
         self.inner.get_sessions(ids).await
+    }
+
+    async fn get_session_consistent(&self, id: &str) -> db::Result<Option<Session>> {
+        self.inner.get_session_consistent(id).await
     }
 
     async fn get_session_id_by_key_fingerprint(
@@ -3771,201 +2239,6 @@ impl<D: db::Handler> db::Handler for AuditingHandler<D> {
         self.inner.list_nitc_groups().await
     }
 
-    async fn get_tasks<T: AsRef<str> + Sync>(
-        &self,
-        ids: &[T],
-    ) -> db::Result<Vec<Option<db::Task>>> {
-        self.inner.get_tasks(ids).await
-    }
-
-    async fn list_tasks(&self, query: db::ListTasksQuery) -> db::Result<Vec<db::Task>> {
-        self.inner.list_tasks(query).await
-    }
-
-    async fn get_task_lists<T: AsRef<str> + Sync>(
-        &self,
-        ids: &[T],
-    ) -> db::Result<Vec<Option<db::TaskList>>> {
-        self.inner.get_task_lists(ids).await
-    }
-
-    async fn list_task_lists(&self, location_id: &str) -> db::Result<Vec<db::TaskList>> {
-        self.inner.list_task_lists(location_id).await
-    }
-
-    async fn get_notes<T: AsRef<str> + Sync>(
-        &self,
-        ids: &[T],
-    ) -> db::Result<Vec<Option<db::Note>>> {
-        self.inner.get_notes(ids).await
-    }
-
-    async fn list_notes(&self, location_id: &str) -> db::Result<Vec<db::Note>> {
-        self.inner.list_notes(location_id).await
-    }
-
-    async fn get_note_folders<T: AsRef<str> + Sync>(
-        &self,
-        ids: &[T],
-    ) -> db::Result<Vec<Option<db::NoteFolder>>> {
-        self.inner.get_note_folders(ids).await
-    }
-
-    async fn list_note_folders(&self, location_id: &str) -> db::Result<Vec<db::NoteFolder>> {
-        self.inner.list_note_folders(location_id).await
-    }
-
-    async fn get_equipment<T: AsRef<str> + Sync>(
-        &self,
-        ids: &[T],
-    ) -> db::Result<Vec<Option<db::Equipment>>> {
-        self.inner.get_equipment(ids).await
-    }
-
-    async fn list_equipment(&self, location_id: &str) -> db::Result<Vec<db::Equipment>> {
-        self.inner.list_equipment(location_id).await
-    }
-
-    async fn list_equipment_log(
-        &self,
-        equipment_id: &str,
-    ) -> db::Result<Vec<db::EquipmentLogEntry>> {
-        self.inner.list_equipment_log(equipment_id).await
-    }
-
-    async fn get_equipment_reservations<T: AsRef<str> + Sync>(
-        &self,
-        ids: &[T],
-    ) -> db::Result<Vec<Option<db::EquipmentReservation>>> {
-        self.inner.get_equipment_reservations(ids).await
-    }
-
-    async fn list_equipment_reservations(
-        &self,
-        location_id: &str,
-        ending_after: u64,
-    ) -> db::Result<Vec<db::EquipmentReservation>> {
-        self.inner
-            .list_equipment_reservations(location_id, ending_after)
-            .await
-    }
-
-    async fn get_map_pins<T: AsRef<str> + Sync>(
-        &self,
-        ids: &[T],
-    ) -> db::Result<Vec<Option<db::MapPin>>> {
-        self.inner.get_map_pins(ids).await
-    }
-
-    async fn list_map_pins(&self, location_id: &str) -> db::Result<Vec<db::MapPin>> {
-        self.inner.list_map_pins(location_id).await
-    }
-
-    async fn get_map_layers<T: AsRef<str> + Sync>(
-        &self,
-        ids: &[T],
-    ) -> db::Result<Vec<Option<db::MapLayer>>> {
-        self.inner.get_map_layers(ids).await
-    }
-
-    async fn list_map_layers(&self, location_id: &str) -> db::Result<Vec<db::MapLayer>> {
-        self.inner.list_map_layers(location_id).await
-    }
-
-    async fn get_calendars<T: AsRef<str> + Sync>(
-        &self,
-        ids: &[T],
-    ) -> db::Result<Vec<Option<db::Calendar>>> {
-        self.inner.get_calendars(ids).await
-    }
-
-    async fn list_calendars(&self, location_id: &str) -> db::Result<Vec<db::Calendar>> {
-        self.inner.list_calendars(location_id).await
-    }
-
-    async fn get_calendar_events<T: AsRef<str> + Sync>(
-        &self,
-        ids: &[T],
-    ) -> db::Result<Vec<Option<db::CalendarEvent>>> {
-        self.inner.get_calendar_events(ids).await
-    }
-
-    async fn list_calendar_events(
-        &self,
-        location_id: &str,
-        ending_after: u64,
-    ) -> db::Result<Vec<db::CalendarEvent>> {
-        self.inner
-            .list_calendar_events(location_id, ending_after)
-            .await
-    }
-
-    async fn get_meetings<T: AsRef<str> + Sync>(
-        &self,
-        ids: &[T],
-    ) -> db::Result<Vec<Option<db::Meeting>>> {
-        self.inner.get_meetings(ids).await
-    }
-
-    async fn list_meetings(
-        &self,
-        location_id: &str,
-        starts_after: Option<u64>,
-        starts_before: Option<u64>,
-        newest_first: bool,
-        limit: usize,
-    ) -> db::Result<Vec<db::Meeting>> {
-        self.inner
-            .list_meetings(
-                location_id,
-                starts_after,
-                starts_before,
-                newest_first,
-                limit,
-            )
-            .await
-    }
-
-    async fn get_agenda_items<T: AsRef<str> + Sync>(
-        &self,
-        ids: &[T],
-    ) -> db::Result<Vec<Option<db::AgendaItem>>> {
-        self.inner.get_agenda_items(ids).await
-    }
-
-    async fn list_agenda_items(&self, meeting_id: &str) -> db::Result<Vec<db::AgendaItem>> {
-        self.inner.list_agenda_items(meeting_id).await
-    }
-
-    async fn get_on_call_roles<T: AsRef<str> + Sync>(
-        &self,
-        ids: &[T],
-    ) -> db::Result<Vec<Option<db::OnCallRole>>> {
-        self.inner.get_on_call_roles(ids).await
-    }
-
-    async fn list_on_call_roles(&self, location_id: &str) -> db::Result<Vec<db::OnCallRole>> {
-        self.inner.list_on_call_roles(location_id).await
-    }
-
-    async fn get_shared_contacts<T: AsRef<str> + Sync>(
-        &self,
-        ids: &[T],
-    ) -> db::Result<Vec<Option<db::SharedContact>>> {
-        self.inner.get_shared_contacts(ids).await
-    }
-
-    async fn list_shared_contacts(
-        &self,
-        scope: db::SharedContactScope<'_>,
-    ) -> db::Result<Vec<db::SharedContact>> {
-        self.inner.list_shared_contacts(scope).await
-    }
-
-    async fn list_all_shared_contacts(&self) -> db::Result<Vec<db::SharedContact>> {
-        self.inner.list_all_shared_contacts().await
-    }
-
     async fn bump_period_version(&self, period_id: &str) -> db::Result<u64> {
         self.inner.bump_period_version(period_id).await
     }
@@ -4038,136 +2311,6 @@ impl<D: db::Handler> db::Handler for AuditingHandler<D> {
         self.inner.list_test_pagination(page).await
     }
 
-    async fn put_login_code(
-        &self,
-        email: &str,
-        code_hash: &str,
-        expires_at: u64,
-        last_sent_at: u64,
-    ) -> db::Result<()> {
-        self.inner
-            .put_login_code(email, code_hash, expires_at, last_sent_at)
-            .await
-    }
-
-    async fn get_login_code(&self, email: &str) -> db::Result<Option<db::LoginCode>> {
-        self.inner.get_login_code(email).await
-    }
-
-    async fn delete_login_code(&self, email: &str) -> db::Result<()> {
-        self.inner.delete_login_code(email).await
-    }
-
-    async fn increment_login_code_attempts(&self, email: &str) -> db::Result<()> {
-        self.inner.increment_login_code_attempts(email).await
-    }
-
-    async fn get_user_token(&self, id: &str) -> db::Result<Option<db::UserToken>> {
-        self.inner.get_user_token(id).await
-    }
-
-    async fn update_user_token(
-        &self,
-        id: &str,
-        change: db::UserTokenUpdateShape,
-    ) -> db::Result<()> {
-        self.inner.update_user_token(id, change).await
-    }
-
-    async fn get_oauth_grant(&self, id: &str) -> db::Result<Option<OAuthGrant>> {
-        self.inner.get_oauth_grant(id).await
-    }
-
-    async fn update_oauth_grant(
-        &self,
-        id: &str,
-        change: db::OAuthGrantUpdateShape,
-    ) -> db::Result<()> {
-        self.inner.update_oauth_grant(id, change).await
-    }
-
-    async fn list_oauth_grants_by_user(&self, user_id: &str) -> db::Result<Vec<OAuthGrant>> {
-        self.inner.list_oauth_grants_by_user(user_id).await
-    }
-
-    async fn list_oauth_grants_by_person(&self, person_id: &str) -> db::Result<Vec<OAuthGrant>> {
-        self.inner.list_oauth_grants_by_person(person_id).await
-    }
-
-    async fn get_webauthn_credential(
-        &self,
-        id: &str,
-    ) -> db::Result<Option<db::WebauthnCredential>> {
-        self.inner.get_webauthn_credential(id).await
-    }
-
-    async fn list_webauthn_credentials_by_owner(
-        &self,
-        owner: &db::PasskeyOwner,
-    ) -> db::Result<Vec<db::WebauthnCredential>> {
-        self.inner.list_webauthn_credentials_by_owner(owner).await
-    }
-
-    async fn count_webauthn_credentials_by_owner(
-        &self,
-        owner: &db::PasskeyOwner,
-    ) -> db::Result<usize> {
-        self.inner.count_webauthn_credentials_by_owner(owner).await
-    }
-
-    async fn put_webauthn_state(
-        &self,
-        id: &str,
-        kind: &str,
-        user_id: Option<&str>,
-        state_json: &str,
-        expires_at: u64,
-    ) -> db::Result<()> {
-        self.inner
-            .put_webauthn_state(id, kind, user_id, state_json, expires_at)
-            .await
-    }
-
-    async fn get_webauthn_state(&self, id: &str) -> db::Result<Option<db::WebauthnState>> {
-        self.inner.get_webauthn_state(id).await
-    }
-
-    async fn delete_webauthn_state(&self, id: &str) -> db::Result<()> {
-        self.inner.delete_webauthn_state(id).await
-    }
-
-    async fn put_ephemeral_state(
-        &self,
-        id: &str,
-        kind: &str,
-        payload: &str,
-        expires_at: u64,
-    ) -> db::Result<()> {
-        self.inner
-            .put_ephemeral_state(id, kind, payload, expires_at)
-            .await
-    }
-
-    async fn create_ephemeral_state_if_absent(
-        &self,
-        id: &str,
-        kind: &str,
-        payload: &str,
-        expires_at: u64,
-    ) -> db::Result<bool> {
-        self.inner
-            .create_ephemeral_state_if_absent(id, kind, payload, expires_at)
-            .await
-    }
-
-    async fn get_ephemeral_state(&self, id: &str) -> db::Result<Option<db::EphemeralState>> {
-        self.inner.get_ephemeral_state(id).await
-    }
-
-    async fn delete_ephemeral_state(&self, id: &str) -> db::Result<()> {
-        self.inner.delete_ephemeral_state(id).await
-    }
-
     async fn list_nitc_tags(&self) -> db::Result<Vec<db::NitcTag>> {
         self.inner.list_nitc_tags().await
     }
@@ -4193,6 +2336,8 @@ mod tests {
             capability_tags: None,
             deleted: None,
             missing_since: None,
+            signed_in_reminders_off_at: None,
+            badge_emails_off_at: None,
             secondary_location_ids: vec![],
             created_at: Some(1),
             updated_at: Some(1),
@@ -4253,7 +2398,6 @@ mod tests {
             enabled: true,
             location_grants: vec!["loc-b".to_string(), "loc-a".to_string()],
             location_read_only_grants: vec![],
-            person_id: None,
             access_time: Some(9),
             email_config: serde_json::Map::new(),
             disaggregate_virtual_periods: false,
@@ -4809,29 +2953,6 @@ mod tests {
     }
 
     #[test]
-    fn user_member_link_is_diffed_as_person_id() {
-        let set = db::UserUpdateShape::Person {
-            person_id: Some("p1"),
-        };
-        assert!(user_shape_is_audited(&set));
-        let changes = user_update_changes(Some(&user()), &set);
-        assert_eq!(fields(&changes), vec!["person_id"]);
-        assert_eq!(change(&changes, "person_id").before, None);
-        assert_eq!(change(&changes, "person_id").after, Some(json!("p1")));
-
-        let linked = User {
-            person_id: Some("p1".to_string()),
-            ..user()
-        };
-        let changes = user_update_changes(
-            Some(&linked),
-            &db::UserUpdateShape::Person { person_id: None },
-        );
-        assert_eq!(change(&changes, "person_id").before, Some(json!("p1")));
-        assert_eq!(change(&changes, "person_id").after, None);
-    }
-
-    #[test]
     fn user_access_time_is_not_audited_but_the_other_shapes_are() {
         assert!(!user_shape_is_audited(&db::UserUpdateShape::AccessTime));
         assert!(user_shape_is_audited(&db::UserUpdateShape::EmailConfig {
@@ -4924,7 +3045,10 @@ mod tests {
 
         let (action, changes) = session_update_changes(
             Some(&keyed),
-            &db::SessionUpdateShape::ExtendKey { expires_at: 9000 },
+            &db::SessionUpdateShape::ExtendKey {
+                expires_at: 9000,
+                fingerprint: "fp",
+            },
             1,
         );
         assert_eq!(action, AuditAction::Update);
@@ -4942,6 +3066,26 @@ mod tests {
         );
         assert_eq!(change(&changes, "public_key").before, Some(json!(REDACTED)));
         assert_eq!(change(&changes, "key_released_at").after, Some(json!(77)));
+
+        // A released leftover given a new device's key: key back, released stamp gone.
+        let mut released = session();
+        released.key_released_at = Some(77);
+        let changes = session_rekey_changes(&released, 9000, 1);
+        assert_eq!(
+            fields(&changes),
+            vec![
+                "public_key",
+                "key_expires_at",
+                "key_released_at",
+                "key_replaced_at"
+            ]
+        );
+        assert_eq!(change(&changes, "public_key").after, Some(json!(REDACTED)));
+
+        // A working kiosk moved to another computer: marked, not just a new expiry like a reactivation.
+        let changes = session_rekey_changes(&keyed, 9000, 77);
+        assert_eq!(fields(&changes), vec!["key_expires_at", "key_replaced_at"]);
+        assert_eq!(change(&changes, "key_replaced_at").after, Some(json!(77)));
 
         let (action, changes) =
             session_update_changes(Some(&keyed), &db::SessionUpdateShape::Delete, 1);
@@ -4990,7 +3134,10 @@ mod tests {
         }));
         assert!(session_shape_is_audited(&db::SessionUpdateShape::Delete));
         assert!(session_shape_is_audited(
-            &db::SessionUpdateShape::ExtendKey { expires_at: 1 }
+            &db::SessionUpdateShape::ExtendKey {
+                expires_at: 1,
+                fingerprint: "fp",
+            }
         ));
     }
 
@@ -5056,7 +3203,6 @@ mod tests {
             ses_details: Default::default(),
             directory_details: Default::default(),
             accreditations: None,
-            sop_notes: Default::default(),
             created_at: 1,
             updated_at: 1,
         }

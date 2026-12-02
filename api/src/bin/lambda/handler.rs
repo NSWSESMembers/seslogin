@@ -20,11 +20,10 @@ use crate::graphql;
 use crate::mail;
 use crate::queue;
 use crate::realtime;
-use crate::storage;
 
-type GraphQlSchema<H, Q, M, R, S> = async_graphql::Schema<
-    graphql::QueryRoot<app::MyApp<H, Q, M, R, S>>,
-    graphql::MutationRoot<app::MyApp<H, Q, M, R, S>>,
+type GraphQlSchema<H, Q, M, R> = async_graphql::Schema<
+    graphql::QueryRoot<app::MyApp<H, Q, M, R>>,
+    graphql::MutationRoot<app::MyApp<H, Q, M, R>>,
     async_graphql::EmptySubscription,
 >;
 
@@ -33,10 +32,9 @@ pub struct Handler<
     Q: queue::Handler + Send + Sync,
     M: mail::Handler + Send + Sync,
     R: realtime::Handler + Send + Sync,
-    S: storage::Handler + Send + Sync,
 > {
-    app: Arc<app::MyApp<H, Q, M, R, S>>,
-    schema: GraphQlSchema<H, Q, M, R, S>,
+    app: Arc<app::MyApp<H, Q, M, R>>,
+    schema: GraphQlSchema<H, Q, M, R>,
 }
 
 impl<
@@ -44,10 +42,9 @@ impl<
     Q: queue::Handler + Send + Sync + 'static,
     M: mail::Handler + Send + Sync + 'static,
     R: realtime::Handler + Send + Sync + 'static,
-    S: storage::Handler + Send + Sync + 'static,
-> Handler<H, Q, M, R, S>
+> Handler<H, Q, M, R>
 {
-    pub fn new(app: Arc<app::MyApp<H, Q, M, R, S>>, schema: GraphQlSchema<H, Q, M, R, S>) -> Self {
+    pub fn new(app: Arc<app::MyApp<H, Q, M, R>>, schema: GraphQlSchema<H, Q, M, R>) -> Self {
         Self { app, schema }
     }
 
@@ -111,32 +108,6 @@ impl<
                 }
                 .emit();
                 return oauth_reply_response(reply);
-            }
-            (Method::GET, seslogin::offline_sync::SYNC_PATH) => {
-                let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
-                let reply = seslogin::offline_sync::sync(
-                    &*self.app,
-                    host,
-                    header("Authorization"),
-                    header("Accept-Encoding"),
-                    request.uri().query().unwrap_or(""),
-                )
-                .await;
-                RequestTelemetry {
-                    status: reply.status,
-                    operation_name: "offline:sync",
-                    latency_ms: request_start.elapsed().as_secs_f64() * 1000.0,
-                    ..Default::default()
-                }
-                .emit();
-                let mut builder = Response::builder().status(reply.status);
-                for (name, value) in &reply.headers {
-                    builder = builder.header(name.as_str(), value.as_str());
-                }
-                return builder
-                    .body(Body::Binary(reply.body))
-                    .map_err(ServerError::from)
-                    .map_err(Error::from);
             }
             (Method::GET, "/mcp") | (Method::DELETE, "/mcp") => {
                 return oauth_reply_response(seslogin::mcp::method_not_allowed());

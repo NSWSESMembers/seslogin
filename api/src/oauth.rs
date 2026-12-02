@@ -29,7 +29,7 @@ use crate::app::{App, HasDb};
 use crate::auth::{AuthError, AuthInfo, classify_db_err, fetch_update_user_auth_info, hash_token};
 use crate::clock::now_sec;
 use crate::db;
-use crate::db::Handler;
+use crate::db::{Handler, OAuthGrantStore};
 
 pub const ACCESS_TOKEN_PREFIX: &str = "slat_";
 pub const REFRESH_TOKEN_PREFIX: &str = "slrt_";
@@ -294,13 +294,9 @@ pub(crate) async fn grant_auth_info<A: App + HasDb>(
             .filter(|u| u.enabled),
         None => None,
     };
-    let person_id = user
-        .as_ref()
-        .and_then(|u| u.person_id.clone())
-        .unwrap_or_else(|| grant_person_id.clone());
     let person = app
         .db()
-        .get_persons(&[&person_id])
+        .get_persons(&[&grant_person_id])
         .await
         .map_err(|e| classify_db_err("fetch person from db", e))?
         .into_iter()

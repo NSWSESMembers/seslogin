@@ -11,9 +11,10 @@ use clap::{Parser, Subcommand};
 use seslogin::audit::{self, AuditContext, AuditingHandler};
 use seslogin::badges;
 use seslogin::db::{
-    self, ApiToken, Category, CategoryDisplay, Handler, ListApiTokensFilter, ListLocationsFilter,
-    ListPeriodsPage, ListSessionsQuery, Location, NitcEvent, NitcGroup, Period, PeriodCursor,
-    Person, PersonUpdateShape, ScanCursor, Session, SessionUpdateShape, User,
+    self, ApiToken, Category, CategoryDisplay, EphemeralStateStore, Handler, KioskKeyStore,
+    ListApiTokensFilter, ListLocationsFilter, ListPeriodsPage, ListSessionsQuery, Location,
+    NitcEvent, NitcGroup, Period, PeriodCursor, Person, PersonUpdateShape, ScanCursor, Session,
+    SessionUpdateShape, User,
 };
 use seslogin::dynamodb;
 use seslogin::request_metrics::{self, RequestMetrics};
@@ -58,15 +59,15 @@ enum Object {
         #[command(subcommand)]
         cmd: SessionCmd,
     },
+    /// The `kiosk_key` table: which session each kiosk device key is bound to.
+    KioskKey {
+        #[command(subcommand)]
+        cmd: KioskKeyCmd,
+    },
     /// Attendance periods.
     Period {
         #[command(subcommand)]
         cmd: PeriodCmd,
-    },
-    /// Tally's photo stream.
-    Photo {
-        #[command(subcommand)]
-        cmd: PhotoCmd,
     },
     /// Activity categories.
     Category {
@@ -235,11 +236,6 @@ enum PersonCmd {
         #[arg(long)]
         location: Option<String>,
     },
-    /// Give every person (deleted ones too) a fresh `contact_key`, so the contacts
-    /// feed index holds every row. A one-off backfill for rows written before the
-    /// feed existed; safe to re-run, though each run puts every row back at the head
-    /// of the feed. Writes unless the global `--dry-run` is given.
-    StampContacts,
     /// Write `email_key` on every person with an email who lacks it, so Tally sign-in
     /// can find them by email. A one-off backfill for emails set before the key
     /// existed; safe to re-run. Writes unless the global `--dry-run` is given.
@@ -335,15 +331,6 @@ enum SessionCmd {
         #[arg(long, default_value_t = seslogin::session_retire::GRACE_S / 86_400)]
         grace_days: u64,
     },
-}
-
-#[derive(Subcommand, Debug)]
-enum PhotoCmd {
-    /// Soft-delete every photo whose time is up (30 days after it was added, or 7 days
-    /// after it was hidden) and remove its asset reference. This is the same pass the
-    /// checker Lambda runs daily. The stored image objects are left alone. WRITES to the
-    /// `photo` and `asset_ref` tables — pass the global `--dry-run` to preview instead.
-    Sweep,
 }
 
 #[derive(Subcommand, Debug)]
@@ -528,6 +515,17 @@ enum NitcTagCmd {
     /// List NITC tags mirrored into our DB (the local copy `load-nitc-tags`
     /// populates from the SES API).
     List,
+}
+
+#[derive(Subcommand, Debug)]
+enum KioskKeyCmd {
+    /// Make `kiosk_key` agree with the session rows, which still decide which session
+    /// holds which key (plans/kiosk-key-binding.md): bind missing, unbound and wrong
+    /// rows to the session holding their key, and unbind rows naming a session that
+    /// doesn't. A key more than one live session holds is reported and left alone, and
+    /// exits non-zero. WRITES to the `kiosk_key` table — pass the global `--dry-run` to
+    /// preview instead.
+    Reconcile,
 }
 
 #[derive(Subcommand, Debug)]
@@ -855,6 +853,8 @@ async fn show_persons(db: &impl Handler, persons: &[Person]) {
             capability_tags,
             deleted,
             missing_since,
+            signed_in_reminders_off_at,
+            badge_emails_off_at,
             secondary_location_ids,
             created_at,
             updated_at,
@@ -882,6 +882,11 @@ async fn show_persons(db: &impl Handler, persons: &[Person]) {
             ),
             ("deleted", opt_ts(*deleted)),
             ("missing_since", opt_ts(*missing_since)),
+            (
+                "signed_in_reminders_off_at",
+                opt_ts(*signed_in_reminders_off_at),
+            ),
+            ("badge_emails_off_at", opt_ts(*badge_emails_off_at)),
             (
                 "secondary_location_ids",
                 if secondary_location_ids.is_empty() {
@@ -958,7 +963,6 @@ async fn show_locations(_db: &impl Handler, locs: &[Location]) {
             ses_details,
             directory_details,
             accreditations,
-            sop_notes,
             created_at,
             updated_at,
         } = l;
@@ -1001,18 +1005,6 @@ async fn show_locations(_db: &impl Handler, locs: &[Location]) {
             ("email", opt_str(&directory_details.email)),
             ("phone", opt_str(&directory_details.phone)),
             ("accreditations", opt_str(accreditations)),
-            (
-                "sop_notes",
-                if sop_notes.is_empty() {
-                    "-".to_string()
-                } else {
-                    sop_notes
-                        .iter()
-                        .map(|(place, id)| format!("{}={id}", place.as_str()))
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                },
-            ),
             ("created_at", fmt_ts(*created_at)),
             ("updated_at", fmt_ts(*updated_at)),
         ]);
@@ -1261,7 +1253,6 @@ async fn show_users(db: &impl Handler, users: &[User]) {
             enabled,
             location_grants,
             location_read_only_grants,
-            person_id,
             access_time,
             email_config,
             disaggregate_virtual_periods,
@@ -1294,10 +1285,6 @@ async fn show_users(db: &impl Handler, users: &[User]) {
             ("enabled", bool_str(*enabled)),
             ("location_grants", grants),
             ("location_read_only_grants", read_only_grants),
-            (
-                "person_id",
-                person_id.clone().unwrap_or_else(|| "-".to_string()),
-            ),
             ("access_time", opt_ts(*access_time)),
             (
                 "email_config",
@@ -1517,19 +1504,19 @@ async fn run_cli() -> Result<()> {
         .await;
     }
 
-    // And for backfilling the contacts feed.
-    if let Object::Person {
-        cmd: PersonCmd::StampContacts,
-    } = &cli.object
-    {
-        return run_person_stamp_contacts(&db_prefix, cli.dry_run).await;
-    }
-
     if let Object::Person {
         cmd: PersonCmd::StampEmailKeys,
     } = &cli.object
     {
         return run_person_stamp_email_keys(&db_prefix, cli.dry_run).await;
+    }
+
+    // And for reconciling the kiosk_key shadow.
+    if let Object::KioskKey {
+        cmd: KioskKeyCmd::Reconcile,
+    } = &cli.object
+    {
+        return run_kiosk_key_reconcile(&db_prefix, cli.dry_run).await;
     }
 
     // And for retiring dead sessions.
@@ -1538,14 +1525,6 @@ async fn run_cli() -> Result<()> {
     } = &cli.object
     {
         return run_session_retire_stale(&db_prefix, *grace_days, cli.dry_run).await;
-    }
-
-    // And for sweeping expired photos.
-    if let Object::Photo {
-        cmd: PhotoCmd::Sweep,
-    } = &cli.object
-    {
-        return run_photo_sweep(&db_prefix, cli.dry_run).await;
     }
 
     // And for wiping badge state.
@@ -1780,39 +1759,6 @@ fn scan_outcomes<T>(rows: Vec<seslogin::db::Result<T>>) -> Vec<Result<(), String
         .collect()
 }
 
-/// Stamp a fresh `contact_key` on every person row. Opens its own handler with
-/// `read_only = dry_run`, so a dry run only counts the rows it would stamp.
-async fn run_person_stamp_contacts(db_prefix: &str, dry_run: bool) -> Result<()> {
-    let db = AuditingHandler::new(dynamodb::Handler::new(db_prefix, dry_run).await);
-    let mut cursor: Option<ScanCursor> = None;
-    let mut stamped = 0usize;
-    let mut unreadable = 0usize;
-    loop {
-        let page = db.scan_persons(cursor.clone(), 500).await?;
-        for row in page.rows {
-            match row {
-                Ok(person) => {
-                    if !dry_run {
-                        db.stamp_person_contact(&person.id).await?;
-                    }
-                    stamped += 1;
-                }
-                Err(e) => {
-                    eprintln!("skipping unreadable person row: {e}");
-                    unreadable += 1;
-                }
-            }
-        }
-        match page.next {
-            Some(next) => cursor = Some(next),
-            None => break,
-        }
-    }
-    let verb = if dry_run { "would stamp" } else { "stamped" };
-    println!("{verb} {stamped} people, skipped {unreadable} unreadable rows");
-    Ok(())
-}
-
 /// Write `email_key` on every person whose email is set. Opens its own handler with
 /// `read_only = dry_run`, so a dry run only counts the rows it would stamp. Rows are
 /// stamped whether or not they already carry a key: the scan does not return it, and
@@ -1866,6 +1812,86 @@ async fn run_person_stamp_email_keys(db_prefix: &str, dry_run: bool) -> Result<(
 ///
 /// `value_json` and `clear` are mutually exclusive and clap enforces that exactly
 /// one is given, so `value_json.is_some() == !clear` always holds here.
+async fn run_kiosk_key_reconcile(db_prefix: &str, dry_run: bool) -> Result<()> {
+    let db = AuditingHandler::new(dynamodb::Handler::new(db_prefix, dry_run).await);
+    let summary = seslogin::kiosk_key_reconcile::run(&db, now_secs(), dry_run).await?;
+    let plan = &summary.plan;
+
+    let mut rows: Vec<Vec<String>> = plan
+        .bind
+        .iter()
+        .map(|b| {
+            vec![
+                b.fingerprint.clone(),
+                "bind".to_string(),
+                b.session_id.clone(),
+                b.reason.describe(),
+            ]
+        })
+        .collect();
+    rows.extend(plan.unbind.iter().map(|k| {
+        vec![
+            k.fingerprint.clone(),
+            "unbind".to_string(),
+            k.session_id.clone().unwrap_or_default(),
+            "session doesn't hold it".to_string(),
+        ]
+    }));
+    rows.extend(plan.duplicates.iter().map(|(fingerprint, ids)| {
+        vec![
+            fingerprint.clone(),
+            "LEFT ALONE".to_string(),
+            ids.join(", "),
+            "held by more than one live session".to_string(),
+        ]
+    }));
+    rows.extend(plan.keyless.iter().map(|id| {
+        vec![
+            String::new(),
+            "LEFT ALONE".to_string(),
+            id.clone(),
+            "fingerprint but no public key".to_string(),
+        ]
+    }));
+    print_table(&["fingerprint", "action", "session", "why"], &rows);
+
+    let changes = plan.bind.len() + plan.unbind.len();
+    println!(
+        "\n{} session(s) and {} kiosk_key row(s) scanned; {}{}{}{}",
+        summary.sessions_scanned,
+        summary.keys_scanned,
+        if dry_run {
+            format!("{changes} would be repaired")
+        } else {
+            format!("{} repaired", summary.repaired)
+        },
+        if summary.skipped_changed > 0 {
+            format!(
+                "; {} left alone (changed since the scan)",
+                summary.skipped_changed
+            )
+        } else {
+            String::new()
+        },
+        if summary.failed > 0 {
+            format!("; {} failed", summary.failed)
+        } else {
+            String::new()
+        },
+        if summary.unreadable > 0 {
+            format!("; {} unreadable row(s)", summary.unreadable)
+        } else {
+            String::new()
+        },
+    );
+    if summary.needs_attention() {
+        return Err(anyhow!(
+            "kiosk_key reconcile needs attention: see the rows marked LEFT ALONE and the log"
+        ));
+    }
+    Ok(())
+}
+
 async fn run_session_retire_stale(db_prefix: &str, grace_days: u64, dry_run: bool) -> Result<()> {
     let db = AuditingHandler::new(dynamodb::Handler::new(db_prefix, dry_run).await);
     let now = now_secs();
@@ -1938,26 +1964,6 @@ async fn run_session_retire_stale(db_prefix: &str, grace_days: u64, dry_run: boo
     );
     if summary.has_errors() {
         return Err(anyhow!("session retirement finished with errors"));
-    }
-    Ok(())
-}
-
-async fn run_photo_sweep(db_prefix: &str, dry_run: bool) -> Result<()> {
-    let db = AuditingHandler::new(dynamodb::Handler::new(db_prefix, dry_run).await);
-    let report = seslogin::photos::sweep(&db, now_secs(), dry_run).await?;
-    println!(
-        "{} photo(s) due; {} {}{}",
-        report.due,
-        if dry_run { 0 } else { report.swept },
-        if dry_run { "swept (dry run)" } else { "swept" },
-        if report.has_errors() {
-            format!("; {} failed — see the log", report.failed)
-        } else {
-            String::new()
-        },
-    );
-    if report.has_errors() {
-        return Err(anyhow!("photo sweep finished with errors"));
     }
     Ok(())
 }
@@ -2368,7 +2374,7 @@ async fn run_session_edit(
     let enroll_id = seslogin::session_key::enroll_state_id(&fingerprint);
     let enroll_expires_at = now + seslogin::session_key::PENDING_ENROLLMENT_TTL_S;
     let payload = serde_json::to_string(&seslogin::session_key::EnrollPayload {
-        public_key,
+        public_key: public_key.clone(),
         submitted_at: now,
     })?;
 
@@ -2400,6 +2406,7 @@ async fn run_session_edit(
         id,
         SessionUpdateShape::ExtendKey {
             expires_at: key_expires_at,
+            fingerprint: &fingerprint,
         },
     )
     .await?;
@@ -2410,6 +2417,13 @@ async fn run_session_edit(
         enroll_expires_at,
     )
     .await?;
+    // The `kiosk_key` shadow (plans/kiosk-key-binding.md), as `submitEnrollmentKey` writes it.
+    if let Err(e) = db
+        .record_kiosk_key_request(&fingerprint, &public_key, now, enroll_expires_at)
+        .await
+    {
+        println!("warning: couldn't record the kiosk_key request: {e}");
+    }
 
     println!("\ndone — session {id} should now show as reactivatable in the admin kiosk list.");
     Ok(())
@@ -2872,9 +2886,6 @@ async fn run(db: &impl Handler, object: Object) -> Result<()> {
                 unreachable!("clear-badges is handled before the read-only DB is opened")
             }
             // Handled in `main` before the shared read-only DB is opened.
-            PersonCmd::StampContacts => {
-                unreachable!("stamp-contacts is handled before the read-only DB is opened")
-            }
             PersonCmd::StampEmailKeys => {
                 unreachable!("stamp-email-keys is handled before the read-only DB is opened")
             }
@@ -3410,13 +3421,12 @@ async fn run(db: &impl Handler, object: Object) -> Result<()> {
         }
 
         // Handled in `main` before the shared read-only DB is opened.
+        Object::KioskKey { .. } => {
+            unreachable!("kiosk-key reconcile is handled before the read-only DB is opened")
+        }
         Object::Id { .. } => unreachable!("id is handled before DB setup"),
         Object::Ses { .. } => unreachable!("ses is handled before DB setup"),
         // Handled in `main` before the shared read-only DB is opened.
-        Object::Photo { .. } => {
-            unreachable!("photo sweep is handled before the read-only DB is opened")
-        }
-
         Object::PeriodLink { .. } => {
             unreachable!("period-link is handled before the read-only DB is opened")
         }

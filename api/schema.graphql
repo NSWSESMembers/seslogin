@@ -19,94 +19,6 @@ type AblyTokenRequest {
 	mac: String!
 }
 
-type AgendaItem {
-	id: ID!
-	meetingId: ID!
-	meeting: Meeting!
-	locationId: ID!
-	"""
-	What the topic is about and what was minuted against it, Markdown as in Notes;
-	empty when there is none.
-	"""
-	text: String!
-	"""
-	The member presenting it; null if they have since been deleted.
-	"""
-	presenter: Person
-	"""
-	The presenter's person ID, even if they have since been deleted.
-	"""
-	presenterId: ID!
-	"""
-	1-based place on the agenda.
-	"""
-	position: Int!
-	"""
-	The linked tasks (at most 10), in the order shown. Deleted ones are left out.
-	"""
-	tasks: [Task!]!
-	"""
-	The linked tasks' IDs, in order, as stored: pass these back, changed, as `taskIds`.
-	"""
-	taskIds: [ID!]!
-	"""
-	The linked equipment (at most 10), in the order shown. Deleted ones are left out.
-	"""
-	equipment: [Equipment!]!
-	"""
-	The linked equipment's IDs, in order, as stored: pass these back, changed, as
-	`equipmentIds`.
-	"""
-	equipmentIds: [ID!]!
-	"""
-	The linked on-call roles (at most 10), in the order shown. Deleted ones are left
-	out.
-	"""
-	onCallRoles: [OnCallRole!]!
-	"""
-	The linked on-call roles' IDs, in order, as stored: pass these back, changed, as
-	`onCallRoleIds`.
-	"""
-	onCallRoleIds: [ID!]!
-	"""
-	The attached photos (at most 10), in the order shown. Their `url(variant:)` is
-	what to show; one that can no longer be read is left out.
-	"""
-	photos: [Asset!]!
-	"""
-	The attached photos' asset IDs, in order: pass these back, changed, as
-	`photoAssetIds`.
-	"""
-	photoAssetIds: [ID!]!
-	"""
-	The linked notes (at most 10), in the order shown. One that was deleted or can
-	no longer be read is left out.
-	"""
-	notes: [Note!]!
-	"""
-	The linked notes' IDs, in order: pass these back, changed, as `noteIds`.
-	"""
-	noteIds: [ID!]!
-	"""
-	Bumped by every change; pass it back to `updateAgendaItem`.
-	"""
-	version: Int!
-	createdAt: Int!
-	"""
-	Name of the member who added the topic.
-	"""
-	createdBy: String
-	"""
-	Person ID of the member who added the topic.
-	"""
-	createdById: ID
-	updatedAt: Int!
-	"""
-	Name of the member who last changed the topic.
-	"""
-	updatedBy: String
-}
-
 type ApiToken {
 	id: ID!
 	name: String!
@@ -117,52 +29,6 @@ type ApiToken {
 	expiresAt: Int
 	revokedAt: Int
 	lastUsedAt: Int
-}
-
-type Asset {
-	id: ID!
-	"""
-	`"image"`.
-	"""
-	kind: String!
-	contentType: String!
-	byteSize: Int!
-	width: Int
-	height: Int
-	"""
-	Unix seconds, from the original's metadata as the phone read it.
-	"""
-	takenAt: Int
-	createdAt: Int!
-	"""
-	Person ID of the member who uploaded it.
-	"""
-	createdBy: ID
-	"""
-	Whether the upload has been completed and the image can be shown.
-	"""
-	ready: Boolean!
-	"""
-	A relative `/media/...` URL for the image at `variant` (a normalised WebP), valid
-	for at least a day; null until the asset is ready.
-	"""
-	url(variant: ImageVariant!): String
-}
-
-type AssetUpload {
-	"""
-	The pending asset; pass its ID to `completeAssetUpload` once the file is posted.
-	"""
-	asset: Asset!
-	"""
-	May be relative: resolve it against the API origin.
-	"""
-	uploadUrl: String!
-	fields: [UploadField!]!
-	"""
-	Unix seconds after which the form stops working.
-	"""
-	expiresAt: Int!
 }
 
 """
@@ -187,7 +53,9 @@ type AuditActor {
 	How a user acted when not through an ordinary web login: `oauth_grant:<id>` (a
 	connected app: an AI client over MCP, or one of SESLogin's own apps over
 	GraphQL), `user_token:<id>` or `oauth_client:<id>`. Super users only;
-	null for everyone else.
+	null for everyone else, except `member_settings` (a member on their own
+	settings page), which names no credential and tells the log's readers where
+	the change was made.
 	"""
 	via: String
 	"""
@@ -375,142 +243,6 @@ type BadgeTierCount {
 	count: Int!
 }
 
-type Calendar {
-	id: ID!
-	name: String!
-	color: CalendarColor!
-	locationId: ID!
-	location: Location!
-	createdAt: Int!
-}
-
-"""
-The palette a calendar's colour is picked from. Clients decide how each looks.
-"""
-enum CalendarColor {
-	RED
-	ORANGE
-	YELLOW
-	GREEN
-	TEAL
-	BLUE
-	INDIGO
-	PURPLE
-	PINK
-	GREY
-}
-
-type CalendarEvent {
-	id: ID!
-	"""
-	One line of plain text.
-	"""
-	title: String!
-	"""
-	Plain text; empty when there is none.
-	"""
-	description: String!
-	"""
-	Whether it lasts whole days (`startDate`–`endDate`) rather than from `startTime`
-	to `endTime`.
-	"""
-	allDay: Boolean!
-	"""
-	When the first occurrence starts, Unix seconds; null for an all-day event.
-	"""
-	startTime: Int
-	"""
-	When the first occurrence ends, Unix seconds, after `startTime`; null for an
-	all-day event.
-	"""
-	endTime: Int
-	"""
-	An all-day event's first date, `YYYY-MM-DD`; null for a timed event. Dates have
-	no time zone: an event on the 5th is on the 5th wherever it is read.
-	"""
-	startDate: String
-	"""
-	An all-day event's last date, inclusive (the same as `startDate` for one day);
-	null for a timed event.
-	"""
-	endDate: String
-	"""
-	How often it repeats; null for a one-off event.
-	"""
-	repeat: EventRepeat
-	"""
-	The last date an occurrence may start on, `YYYY-MM-DD` (Sydney time for a timed
-	event), inclusive; null when it repeats forever or does not repeat.
-	"""
-	repeatUntil: String
-	"""
-	The calendar it is in. Null when it is in none, or that calendar has been
-	deleted: either way it shows only when no calendar is picked.
-	"""
-	calendar: Calendar
-	"""
-	The ID of `calendar`; null exactly when it is.
-	"""
-	calendarId: ID
-	locationId: ID!
-	location: Location!
-	"""
-	The linked notes (at most 10), in the order shown. One that was deleted or can
-	no longer be read is left out.
-	"""
-	notes: [Note!]!
-	"""
-	The linked notes' IDs, in order: pass these back, changed, as `noteIds`.
-	"""
-	noteIds: [ID!]!
-	"""
-	Bumped by every change; pass it back to `updateCalendarEvent`.
-	"""
-	version: Int!
-	createdAt: Int!
-	"""
-	Name of the member who added the event.
-	"""
-	createdBy: String
-	updatedAt: Int!
-	"""
-	Name of the member who last changed the event.
-	"""
-	updatedBy: String
-}
-
-type CalendarEventOccurrence {
-	event: CalendarEvent!
-	"""
-	Unix seconds; null when all day.
-	"""
-	startTime: Int
-	"""
-	Unix seconds; null when all day.
-	"""
-	endTime: Int
-	"""
-	`YYYY-MM-DD`; null unless all day.
-	"""
-	startDate: String
-	"""
-	`YYYY-MM-DD`, inclusive; null unless all day.
-	"""
-	endDate: String
-}
-
-"""
-A qualification SES records against a member.
-"""
-type CapabilityTag {
-	"""
-	The SES capability tag id, as text.
-	"""
-	id: String!
-	name: String
-	description: String
-}
-
 type Category {
 	id: ID!
 	name: String!
@@ -559,27 +291,6 @@ type CreateApiTokenResult {
 	secret: String!
 }
 
-input CreateAssetUploadInput {
-	locationId: ID!
-	"""
-	`image/jpeg` or `image/webp`.
-	"""
-	contentType: String!
-	"""
-	Exactly the size of the file to be posted, in bytes (at most 30 MiB).
-	"""
-	byteSize: Int!
-	filename: String
-	width: Int
-	height: Int
-	"""
-	Unix seconds, read from the original before any conversion.
-	"""
-	takenAt: Int
-	cameraMake: String
-	cameraModel: String
-}
-
 type DashboardCategoryPeriodSummary {
 	categoryId: String
 	categoryName: String!
@@ -621,228 +332,30 @@ type Environment {
 	isProdDb: Boolean!
 }
 
-type Equipment {
-	id: ID!
-	type: EquipmentType!
-	"""
-	One line of plain text.
-	"""
-	name: String!
-	"""
-	Plain text; empty when there is none.
-	"""
-	description: String!
-	"""
-	The attached photos (at most 10), in the order shown. Their `url(variant:)` is
-	what to show; one that can no longer be read is left out.
-	"""
-	photos: [Asset!]!
-	"""
-	The attached photos' asset IDs, in order: pass these back, changed, as
-	`photoAssetIds`.
-	"""
-	photoAssetIds: [ID!]!
-	"""
-	The linked notes (at most 10), in the order shown. One that was deleted or can
-	no longer be read is left out.
-	"""
-	notes: [Note!]!
-	"""
-	The linked notes' IDs, in order: pass these back, changed, as `noteIds`.
-	"""
-	noteIds: [ID!]!
-	status: EquipmentStatus!
-	"""
-	When the status last changed, or the equipment was added.
-	"""
-	statusChangedAt: Int!
-	"""
-	When someone last logged a check of it; null if nobody has.
-	"""
-	lastCheckedAt: Int
-	"""
-	Its status changes and checks, newest first. Every status change has a comment
-	saying why.
-	"""
-	log: [EquipmentLogEntry!]!
-	locationId: ID!
-	location: Location!
-	"""
-	Bumped by every edit (not by log entries); pass it back to `updateEquipment`.
-	"""
-	version: Int!
-	createdAt: Int!
-	"""
-	Name of the member who added it.
-	"""
-	createdBy: String
-	updatedAt: Int!
-	"""
-	Name of the member who last edited it.
-	"""
-	updatedBy: String
-}
-
-type EquipmentLogEntry {
-	id: ID!
-	kind: EquipmentLogKind!
-	"""
-	The status before a change. Null for checks, and for the entry written when the
-	equipment was added.
-	"""
-	previousStatus: EquipmentStatus
-	"""
-	The status after a change, or the status it was in when checked.
-	"""
-	status: EquipmentStatus!
-	"""
-	Why, in the words of whoever made the entry. May be empty for a check, or for
-	the entry written when the equipment was added.
-	"""
-	comment: String!
-	createdAt: Int!
-	"""
-	Name of the member who made the entry.
-	"""
-	createdBy: String
-}
-
-enum EquipmentLogKind {
-	"""
-	The status changed (or, with no `previousStatus`, the equipment was added).
-	"""
-	STATUS_CHANGE
-	"""
-	Someone checked the equipment; the status did not change.
-	"""
-	CHECK
-}
-
-type EquipmentReservation {
+"""
+An existing kiosk for the device to become.
+"""
+input ExistingKioskInput {
 	id: ID!
 	"""
-	Unix seconds.
+	The kiosk's `version` when the admin chose it. Refused if it has changed since,
+	so the admin decides with what is true now (eg that it isn't back online).
 	"""
-	startTime: Int!
-	"""
-	Unix seconds; always after `startTime`.
-	"""
-	endTime: Int!
-	"""
-	Every piece of equipment reserved, deleted ones included.
-	"""
-	equipmentIds: [ID!]!
-	"""
-	The equipment reserved, by name. Equipment deleted since is left out, so this
-	can be empty.
-	"""
-	equipment: [Equipment!]!
-	"""
-	Who it is for, to show: `reservedForText` when set, otherwise the members' names,
-	by name and comma-separated.
-	"""
-	reservedFor: String!
-	"""
-	The members it is for, by person ID, deleted ones included; empty when it is for
-	someone named in `reservedForText`.
-	"""
-	reservedForMemberIds: [ID!]!
-	"""
-	The members it is for, by name. Members deleted since are left out, so this can
-	be empty even when `reservedForText` is null.
-	"""
-	reservedForMembers: [Person!]!
-	"""
-	Free text naming who it is for: someone outside the organisation, an
-	organisation, or something like "Detailing / clean". Null when it is for members.
-	"""
-	reservedForText: String
-	"""
-	Whether the member asking is one of those it is for.
-	"""
-	reservedForViewer: Boolean!
-	"""
-	Plain text; empty when there is none.
-	"""
-	description: String!
-	"""
-	The location's other reservations that overlap this one in time and share a
-	piece of equipment with it, by start time. Allowed, but worth a warning. Costs a
-	query per reservation, so a client listing many should compare them itself.
-	"""
-	conflicts: [EquipmentReservation!]!
-	locationId: ID!
-	location: Location!
-	"""
-	Bumped by every change; pass it back to `updateEquipmentReservation`.
-	"""
-	version: Int!
-	createdAt: Int!
-	"""
-	Name of the member who made the reservation.
-	"""
-	createdBy: String
-	updatedAt: Int!
-	"""
-	Name of the member who last changed it.
-	"""
-	updatedBy: String
-}
-
-enum EquipmentStatus {
-	IN_SERVICE
-	"""
-	Can still be used, but has an issue that needs fixing.
-	"""
-	HAS_ISSUE
-	OUT_OF_SERVICE
-	MISSING
-	BORROWED
-}
-
-"""
-What kind of thing a piece of equipment is. More types are expected, so clients
-should cope with a value they don't know.
-"""
-enum EquipmentType {
-	VEHICLE
-	TRAILER
-	VESSEL
-	RADIO
-	DEVICE
-	BAG
-	BOX
-	TOOL
-}
-
-"""
-How often an event repeats.
-"""
-enum EventRepeat {
-	"""
-	Every day.
-	"""
-	DAILY
-	"""
-	Every week, on the weekday it starts.
-	"""
-	WEEKLY
-}
-
-"""
-A size of derived image: THUMB 400 px, DISPLAY 1440 px, FULL 2560 px on the long edge,
-never upscaled.
-"""
-enum ImageVariant {
-	THUMB
-	DISPLAY
-	FULL
+	expectedVersion: Int!
 }
 
 """
 A scalar that can represent any JSON value.
 """
 scalar JSON
+
+"""
+What `bindKioskDevice` makes the device: exactly one of a new kiosk or an existing one.
+"""
+input KioskBindTarget @oneOf {
+	new: NewKioskInput
+	existing: ExistingKioskInput
+}
 
 """
 A signed realtime token together with the exact channel it authorizes.
@@ -911,14 +424,6 @@ type Location {
 	"""
 	code: String
 	"""
-	Latitude from the SES API. Same access as `code`.
-	"""
-	latitude: Float
-	"""
-	Longitude from the SES API. Same access as `code`.
-	"""
-	longitude: Float
-	"""
 	The SES zone this unit is in, itself a location. Units only. Same access as
 	`code`; the zone's own fields keep their own checks.
 	"""
@@ -927,26 +432,6 @@ type Location {
 	The SES intranet directory entity this unit resolved to. Same access as `code`.
 	"""
 	sesDirectoryEntityId: String
-	"""
-	The unit's street address from the directory. Same access as `code`.
-	"""
-	address: LocationAddress
-	"""
-	The unit's postal address from the directory. Same access as `code`.
-	"""
-	postalAddress: LocationAddress
-	"""
-	The unit's contact email from the directory. Same access as `code`.
-	"""
-	email: String
-	"""
-	The unit's contact phone from the directory. Same access as `code`.
-	"""
-	phone: String
-	"""
-	The unit's rescue accreditations, sorted by type. Same access as `code`.
-	"""
-	accreditations: [LocationAccreditation!]!
 	createdAt: Int!
 	updatedAt: Int!
 	people: [Person!]!
@@ -975,31 +460,6 @@ type Location {
 	"""
 	trophies: [Trophy!]!
 	badgeLeaderboard(limit: Int): [LocationBadgeLeaderboardEntry!]!
-}
-
-"""
-One of a unit's rescue accreditations from the SES API.
-"""
-type LocationAccreditation {
-	type: String!
-	status: String
-	number: String
-	note: String
-}
-
-"""
-A unit's address from the SES directory.
-"""
-type LocationAddress {
-	line1: String
-	line2: String
-	suburb: String
-	state: String
-	postcode: String
-	"""
-	The whole address on one line, when the directory supplies it.
-	"""
-	formatted: String
 }
 
 type LocationBadgeLeaderboardEntry {
@@ -1054,288 +514,6 @@ type LocationRecentCategory {
 	recentPeople: [Person!]!
 }
 
-type LocationShare {
-	"""
-	The sharing member's person ID: a member has at most one share.
-	"""
-	id: ID!
-	"""
-	Who is sharing: the member's name.
-	"""
-	name: String!
-	"""
-	The sharing member; null if they have since been deleted.
-	"""
-	person: Person
-	"""
-	Whether the caller is the one sharing.
-	"""
-	isMine: Boolean!
-	locationId: ID!
-	"""
-	The location it is shared with.
-	"""
-	location: Location!
-	"""
-	WGS 84 degrees.
-	"""
-	latitude: Float!
-	longitude: Float!
-	"""
-	Radius of uncertainty of the position, in metres; null if the phone didn't say.
-	"""
-	accuracy: Float
-	"""
-	Metres above the WGS 84 ellipsoid.
-	"""
-	altitude: Float
-	altitudeAccuracy: Float
-	"""
-	Direction of travel, degrees clockwise from north; null when unknown.
-	"""
-	heading: Float
-	"""
-	Metres per second; null when unknown.
-	"""
-	speed: Float
-	"""
-	When the phone took the fix (Unix seconds).
-	"""
-	recordedAt: Int!
-	"""
-	When the latest position arrived (Unix seconds).
-	"""
-	updatedAt: Int!
-	"""
-	How often the phone reports in, in seconds (60 to 300).
-	"""
-	intervalSeconds: Int!
-	startedAt: Int!
-	"""
-	When sharing stops (Unix seconds); later positions are refused.
-	"""
-	endsAt: Int!
-	"""
-	When the share stops showing: 7 minutes after the latest position.
-	"""
-	visibleUntil: Int!
-	"""
-	Whether it is still being shared, i.e. `endsAt` has not passed. An ended share
-	still shows until `visibleUntil`.
-	"""
-	active: Boolean!
-}
-
-"""
-Where the phone is, as it reports it. Leave out what it doesn't know.
-"""
-input LocationSharePositionInput {
-	"""
-	WGS 84 degrees.
-	"""
-	latitude: Float!
-	longitude: Float!
-	"""
-	Radius of uncertainty, in metres.
-	"""
-	accuracy: Float
-	"""
-	Metres above the WGS 84 ellipsoid.
-	"""
-	altitude: Float
-	altitudeAccuracy: Float
-	"""
-	Direction of travel, degrees clockwise from north; negative for unknown.
-	"""
-	heading: Float
-	"""
-	Metres per second; negative for unknown.
-	"""
-	speed: Float
-	"""
-	When the phone took the fix (Unix seconds); now when omitted.
-	"""
-	recordedAt: Int
-}
-
-type MapLayer {
-	id: ID!
-	name: String!
-	locationId: ID!
-	location: Location!
-	createdAt: Int!
-}
-
-type MapPin {
-	id: ID!
-	"""
-	One line of plain text.
-	"""
-	title: String!
-	"""
-	What the pin marks; null for a plain pin, and for a type this server no longer
-	knows.
-	"""
-	type: MapPinType
-	"""
-	WGS 84 latitude, in degrees.
-	"""
-	latitude: Float!
-	"""
-	WGS 84 longitude, in degrees.
-	"""
-	longitude: Float!
-	"""
-	Free text, as typed (not geocoded); empty when there is none.
-	"""
-	address: String!
-	"""
-	A longer note about the place, plain text; empty when there is none.
-	"""
-	note: String!
-	"""
-	The attached photos (at most 10), in the order shown. Their `url(variant:)` is
-	what to show; one that can no longer be read is left out.
-	"""
-	photos: [Asset!]!
-	"""
-	The attached photos' asset IDs, in order: pass these back, changed, as
-	`photoAssetIds`.
-	"""
-	photoAssetIds: [ID!]!
-	"""
-	The linked notes (at most 10), in the order shown. One that was deleted or can
-	no longer be read is left out.
-	"""
-	notes: [Note!]!
-	"""
-	The linked notes' IDs, in order: pass these back, changed, as `noteIds`.
-	"""
-	noteIds: [ID!]!
-	locationId: ID!
-	location: Location!
-	"""
-	The layer the pin is on, if any. Null too when that layer has been deleted: the
-	pin then just belongs to its location's map.
-	"""
-	layer: MapLayer
-	"""
-	Bumped by every change; pass it back to `updateMapPin`.
-	"""
-	version: Int!
-	createdAt: Int!
-	"""
-	Name of the member who added the pin.
-	"""
-	createdBy: String
-	updatedAt: Int!
-	"""
-	Name of the member who last changed the pin.
-	"""
-	updatedBy: String
-}
-
-"""
-What a pin marks, shown in the app as an icon. More types are expected, so clients
-should cope with a value they don't know.
-"""
-enum MapPinType {
-	"""
-	A lock, gate or key: how to get in once there.
-	"""
-	ACCESS
-	"""
-	Where to enter a site, or the way in.
-	"""
-	ENTRY
-	FLOOD
-	HAZARD
-}
-
-"""
-The result of marking notifications read.
-"""
-type MarkNotificationsReadPayload {
-	"""
-	How many notifications are still unread, counting no further than 100 (show
-	"99+" above 99). Read from an index that can lag a moment behind the write.
-	"""
-	unreadCount: Int!
-}
-
-type Meeting {
-	id: ID!
-	"""
-	One line of plain text.
-	"""
-	title: String!
-	"""
-	Plain text (where, what for); empty when there is none.
-	"""
-	description: String!
-	"""
-	When it is scheduled to start, Unix seconds.
-	"""
-	startsAt: Int!
-	"""
-	When it was started (Unix seconds); null until then. Kept when it is finished
-	and started again.
-	"""
-	startedAt: Int
-	"""
-	When it was finished (Unix seconds); null until then, and again once it is
-	started again.
-	"""
-	finishedAt: Int
-	status: MeetingStatus!
-	locationId: ID!
-	location: Location!
-	"""
-	The agenda's topics in order: by position, then when added. Live ones only.
-	"""
-	items: [AgendaItem!]!
-	"""
-	The meeting's minutes as Markdown, for sharing, copying or saving as a note: the
-	title, unit and when, then each topic in order under a bare `## n.` heading:
-	its presenter, its text as written, and its linked tasks, equipment, on-call
-	roles, notes and a photo count. Only syntax Tally's notes show; also reads as
-	plain text. See `api/README.md`'s "Agendas".
-	"""
-	minutes: String!
-	"""
-	Bumped by every change; pass it back to the update, start and finish mutations.
-	"""
-	version: Int!
-	createdAt: Int!
-	"""
-	Name of the member who added the meeting.
-	"""
-	createdBy: String
-	updatedAt: Int!
-	"""
-	Name of the member who last changed the meeting.
-	"""
-	updatedBy: String
-}
-
-"""
-Where a meeting is in its life.
-"""
-enum MeetingStatus {
-	"""
-	Not started yet.
-	"""
-	PLANNED
-	"""
-	Started and not finished.
-	"""
-	IN_PROGRESS
-	"""
-	Finished. Starting it again reopens it.
-	"""
-	FINISHED
-}
-
 type MemberCategoryPeriodSummary {
 	personId: ID!
 	person: Person!
@@ -1357,6 +535,27 @@ type MemberPeriodSummary {
 	totalTimeVirtual: Int
 }
 
+"""
+A member's own settings, as their settings page shows them.
+"""
+type MemberSettings {
+	firstName: String!
+	lastName: String!
+	"""
+	The email SESLogin has for them (their service email, from the SES directory).
+	"""
+	email: String
+	"""
+	Whether they get an email when they've forgotten to sign out.
+	"""
+	signedInReminders: Boolean!
+	"""
+	Whether they get an email when they earn a badge or take a trophy, should
+	one of their units send them.
+	"""
+	badgeEmails: Boolean!
+}
+
 type MutationRoot {
 	"""
 	Publish a kiosk's public key as a pending enrollment (public-key/QR flow). The
@@ -1370,6 +569,26 @@ type MutationRoot {
 	present is not rewritten (write-suppression below).
 	"""
 	submitEnrollmentKey(publicKey: String!): String!
+	"""
+	Email a member settings sign-in code, if exactly one member has that email
+	(see `member_settings`). Always returns true to avoid email enumeration.
+	Requires a valid Cloudflare Turnstile token.
+	"""
+	requestMemberSettingsCode(email: String!, turnstileToken: String!): Boolean!
+	"""
+	Redeem a member settings sign-in code for an `slms_` token to the member's
+	settings page. Fails the same way for any wrong, expired or used-up code.
+	"""
+	signInToMemberSettings(email: String!, code: String!): String!
+	"""
+	Change a member's own settings, by the `slms_` token for their settings page.
+	Each setting left out is left as it is.
+	"""
+	updateMemberSettings(token: String!, signedInReminders: Boolean, badgeEmails: Boolean): MemberSettings!
+	"""
+	End an `slms_` token, signing out of the member settings page. Always true.
+	"""
+	signOutOfMemberSettings(token: String!): Boolean!
 	"""
 	Email a Tally sign-in code, if that email can sign in to Tally (see
 	`tally_sign_in`). Always returns true to avoid email enumeration. Requires a
@@ -1446,17 +665,6 @@ type MutationRoot {
 		"""
 		readOnlyLocationGrants: [String!]
 	): User!
-	"""
-	Set the member a user acts as when signing in or out from the mobile app, or
-	clear it with a null `personId`. Any user may be given any member, the super
-	user themselves included, and several users may share one member.
-	"""
-	setUserMember(		userId: ID!,
-		"""
-		The member to act as; null clears the link.
-		"""
-		personId: ID
-	): User!
 	createPerson(locationId: ID!, firstName: String!, lastName: String!, memberNumber: String!): Person!
 	updatePerson(id: ID!, firstName: String!, lastName: String!, memberNumber: String!): Person!
 	deletePerson(id: ID!): Boolean!
@@ -1481,21 +689,42 @@ type MutationRoot {
 	sendPeriodEditLink(id: ID!): String!
 	deletePeriod(id: ID!): Boolean!
 	"""
-	Complete a public-key kiosk enrollment: create a session bound to the public key a
-	kiosk previously published via [`submit_enrollment_key`], identified by its
-	`key_fingerprint`. The kiosk then authenticates every request by signing it.
-	Reached from the admin SessionEnroll page after scanning
-	the kiosk's QR code.
+	Set up the device on a kiosk's QR screen (identified by its key fingerprint, from
+	the QR code) as a new kiosk or an existing one. This is the one way a device is
+	bound to a kiosk (plans/kiosk-key-binding.md): it covers enrolling a new kiosk,
+	moving an existing kiosk to a computer that lost its key, and reactivating a kiosk
+	that expired, which is binding it to the device it is already on.
 	
-	Works whatever state the device's current enrollment is in — live, expired, or
-	deleted. Any session still holding the key has it released (`key_released_at`
-	stamped, key material dropped) before the new one takes it, so a kiosk set up as
-	the wrong kiosk, or at the wrong location, is fixed by re-enrolling the device
-	itself. The released record stays listed at its own location so the admins there
-	can see the kiosk was replaced; nothing about it is reported back to the caller,
-	who may have no access to that location.
+	Refused unless the device is still asking and its key is still at
+	`expectedKeyVersion`, the `version` the admin's page read from
+	`pendingEnrollmentKey`: so a page left open after someone else set the device up
+	can't move it again. Any other kiosk holding the key gives it up, wherever it is.
+	It stays listed at its own location so the admins there can see what became of
+	it, and nothing about it is reported back to the caller, who may have no access
+	to that location.
+	"""
+	bindKioskDevice(		keyFingerprint: String!,
+		"""
+		The `version` from `pendingEnrollmentKey` when the page loaded.
+		"""
+		expectedKeyVersion: Int!,		target: KioskBindTarget!
+	): Session!
+	"""
+	Set the device up as a new kiosk. Superseded by `bindKioskDevice`, and
+	kept until the web app has moved to it (plans/kiosk-key-binding.md, phase 4).
+	Binds at the key's version as read now, with no check on what the page saw.
 	"""
 	enrollSession(name: String!, locationId: ID!, config: String, healthcheckUrl: String, keyFingerprint: String!): Session!
+	"""
+	Move an existing kiosk to the device. Superseded by `bindKioskDevice`,
+	and kept until the web app has moved to it (plans/kiosk-key-binding.md, phase 4).
+	"""
+	replaceSessionDevice(		id: ID!,		keyFingerprint: String!,
+		"""
+		The kiosk's `version` when the admin chose it. Refused if it has changed since, so the admin decides with what is true now (eg that it isn't back online).
+		"""
+		expectedVersion: Int!
+	): Session!
 	createApiToken(name: String!, locationGrants: [String!]!, readOnly: Boolean!, expiresAt: Int): CreateApiTokenResult!
 	updateApiToken(id: ID!, name: String!, locationGrants: [String!]!, readOnly: Boolean!, expiresAt: Int): ApiToken!
 	revokeApiToken(id: ID!): Boolean!
@@ -1556,332 +785,6 @@ type MutationRoot {
 	the ticket up and returns the URL to send the browser back to Tally with.
 	"""
 	finishTallyPasskeySetup(ticket: String!, challengeId: String!, credentialJson: String!): String!
-	"""
-	Add a task to a location's shared to-do list. Any member who can use the
-	unit in Tally may. `dueDate` (`YYYY-MM-DD`, Sydney) hides the
-	task until that day; a recurring task with no date is due today.
-	`assigneeIds` assigns it to members (by person ID, from any unit, at most 20),
-	who are notified; with none it is the whole unit's.
-	`photoAssetIds` attaches up to 10 photos, in order: ready images uploaded for this
-	unit (with `createAssetUpload`), or ones from its photo stream.
-	`noteIds` links up to 10 of the unit's notes, in order (live notes only).
-	"""
-	createTask(locationId: ID!, title: String!, description: String, listId: ID, dueDate: String, recurrence: TaskRecurrenceInput, assigneeIds: [ID!], photoAssetIds: [ID!], noteIds: [ID!]): Task!
-	"""
-	Change an open task. Omitted arguments are left as they are; `null` clears
-	`description`, `listId`, `dueDate` or `recurrence`. `assigneeIds` replaces who
-	it is assigned to (an empty list unassigns everyone); members newly assigned
-	are notified. Fails with `CONFLICT` if the task is no longer at
-	`expectedVersion`.
-	`photoAssetIds` replaces the attached photos (an empty list removes them all;
-	omitted, they are left as they are).
-	`noteIds` replaces the linked notes (an empty list unlinks them all; omitted, they
-	are left as they are). The notes themselves are never changed.
-	"""
-	updateTask(id: ID!, expectedVersion: Int!, title: String, description: String, listId: ID, dueDate: String, recurrence: TaskRecurrenceInput, assigneeIds: [ID!], photoAssetIds: [ID!], noteIds: [ID!]): Task!
-	"""
-	Complete a task. A recurring task stays open, due again its interval after
-	today; any other task is done. Fails with `CONFLICT` if someone else completed
-	or changed it since `expectedVersion` was read.
-	"""
-	completeTask(id: ID!, expectedVersion: Int!): Task!
-	"""
-	Delete a task. Returns its ID.
-	"""
-	deleteTask(id: ID!): ID!
-	createTaskList(locationId: ID!, name: String!): TaskList!
-	renameTaskList(id: ID!, name: String!): TaskList!
-	"""
-	Delete a task list. Its tasks stay on the location. Returns its ID.
-	"""
-	deleteTaskList(id: ID!): ID!
-	"""
-	Start uploading a JPEG or WebP image from Tally: creates a pending asset and
-	returns a form to POST the file to (fields in order, then the file as a part
-	named `file` last). Call `completeAssetUpload` once it is posted. Fails
-	`RATE_LIMITED` after 200 uploads in a Sydney day, and `BAD_REQUEST` for a file
-	type or size that isn't accepted or on an environment with no upload storage.
-	"""
-	createAssetUpload(input: CreateAssetUploadInput!): AssetUpload!
-	"""
-	Check the file arrived intact and make the asset ready. Completing an asset that
-	is already ready returns it. `BAD_REQUEST` if the file hasn't arrived or isn't
-	the image that was described.
-	"""
-	completeAssetUpload(id: ID!): Asset!
-	"""
-	Add a ready image the caller uploaded to a unit's photo stream. `NOT_FOUND` for
-	an unknown asset, `BAD_REQUEST` if it isn't complete or belongs to another unit,
-	`FORBIDDEN` if someone else uploaded it, `RATE_LIMITED` after 100 photos at the
-	unit in a Sydney day.
-	"""
-	createPhoto(locationId: ID!, assetId: ID!): Photo!
-	"""
-	Remove a photo from the stream for everyone now; it is deleted within seven days.
-	There is no undo. `NOT_FOUND` if it is unknown or already hidden.
-	"""
-	hidePhoto(id: ID!): Photo!
-	"""
-	Add a note to a location's shared notebook. Any member who can use the
-	unit in Tally may.
-	"""
-	createNote(locationId: ID!, title: String!, content: String, folderId: ID): Note!
-	"""
-	Change a note. Omitted arguments are left as they are; `null` takes it out of
-	its folder. Fails with `CONFLICT` if the note is no longer at
-	`expectedVersion`.
-	"""
-	updateNote(id: ID!, expectedVersion: Int!, title: String, content: String, folderId: ID): Note!
-	"""
-	Link one of the unit's notes as its standard operating procedure for a Tally
-	screen, replacing any note linked there, or unlink the place with `noteId: null`.
-	`BAD_REQUEST` if the note does not exist, is deleted or is another unit's. Any
-	member who can use the unit in Tally may. Returns the unit, for `sopNotes`.
-	"""
-	setSopNote(locationId: ID!, place: SopPlace!, noteId: ID): TallyLocation!
-	"""
-	Delete a note. Returns its ID.
-	"""
-	deleteNote(id: ID!): ID!
-	createNoteFolder(locationId: ID!, name: String!): NoteFolder!
-	renameNoteFolder(id: ID!, name: String!): NoteFolder!
-	"""
-	Delete a note folder. Its notes stay on the location. Returns its ID.
-	"""
-	deleteNoteFolder(id: ID!): ID!
-	"""
-	Add a piece of equipment to a location's register, logged in `status` (in
-	service unless given) with an optional `comment`. Any member who can use the
-	unit in Tally may.
-	`photoAssetIds` attaches up to 10 photos, in order: ready images uploaded for this
-	unit (with `createAssetUpload`), or ones from its photo stream.
-	`noteIds` links up to 10 of the unit's notes, in order (live notes only).
-	"""
-	createEquipment(locationId: ID!, type: EquipmentType!, name: String!, description: String, status: EquipmentStatus! = IN_SERVICE, comment: String, photoAssetIds: [ID!], noteIds: [ID!]): Equipment!
-	"""
-	Edit a piece of equipment's type, name, description or photos; omitted arguments
-	are left as they are. The status is changed with `changeEquipmentStatus`. Fails
-	with `CONFLICT` if it is no longer at `expectedVersion`.
-	`photoAssetIds` replaces the attached photos (an empty list removes them all;
-	omitted, they are left as they are).
-	`noteIds` replaces the linked notes (an empty list unlinks them all; omitted, they
-	are left as they are). The notes themselves are never changed.
-	"""
-	updateEquipment(id: ID!, expectedVersion: Int!, type: EquipmentType, name: String, description: String, photoAssetIds: [ID!], noteIds: [ID!]): Equipment!
-	"""
-	Delete a piece of equipment. Returns its ID.
-	"""
-	deleteEquipment(id: ID!): ID!
-	"""
-	Change a piece of equipment's status, logging it with `comment` saying why
-	(required). Fails with `CONFLICT` if someone else changed it at the same moment.
-	"""
-	changeEquipmentStatus(id: ID!, status: EquipmentStatus!, comment: String!): Equipment!
-	"""
-	Log that you have checked a piece of equipment, with an optional comment. The
-	status is unchanged.
-	"""
-	checkEquipment(id: ID!, comment: String): Equipment!
-	"""
-	Reserve one or more pieces of a location's equipment from `startTime` to
-	`endTime` (Unix seconds; the end must be in the future). It is for the members in
-	`reservedForMemberIds` (any unit's, the caller among them or not), or for whoever
-	`reservedFor` names, such as someone outside the organisation; with neither, the
-	caller. Members and text together are refused. Overlapping another
-	reservation is allowed: read `conflicts` on the result to warn about it. Any member
-	who can use the unit in Tally may.
-	"""
-	createEquipmentReservation(locationId: ID!, equipmentIds: [ID!]!, startTime: Int!, endTime: Int!, reservedFor: String, reservedForMemberIds: [ID!], description: String): EquipmentReservation!
-	"""
-	Change a reservation; omitted arguments are left as they are. Who it is for
-	changes when `reservedFor` or `reservedForMemberIds` is given, decided by the two
-	as on create, so `reservedFor: null` or blank with no members makes it the
-	caller's. A changed time range must end in the future. Fails with `CONFLICT` if it is no longer at `expectedVersion`.
-	"""
-	updateEquipmentReservation(id: ID!, expectedVersion: Int!, equipmentIds: [ID!], startTime: Int, endTime: Int, reservedFor: String, reservedForMemberIds: [ID!], description: String): EquipmentReservation!
-	"""
-	Cancel (delete) a reservation. Returns its ID.
-	"""
-	deleteEquipmentReservation(id: ID!): ID!
-	"""
-	Add a pin to a location's shared map, optionally of a `type` (a plain pin
-	without). Any member who can use the unit in Tally may.
-	`photoAssetIds` attaches up to 10 photos, in order: ready images uploaded for this
-	unit (with `createAssetUpload`), or ones from its photo stream.
-	`noteIds` links up to 10 of the unit's notes, in order (live notes only).
-	"""
-	createMapPin(locationId: ID!, title: String!, latitude: Float!, longitude: Float!, address: String, note: String, layerId: ID, type: MapPinType, photoAssetIds: [ID!], noteIds: [ID!]): MapPin!
-	"""
-	Change a map pin. Omitted arguments are left as they are; `layerId: null` takes
-	it off its layer and `type: null` makes it a plain pin. Fails with `CONFLICT` if the pin is no longer at
-	`expectedVersion`.
-	`photoAssetIds` replaces the attached photos (an empty list removes them all;
-	omitted, they are left as they are).
-	`noteIds` replaces the linked notes (an empty list unlinks them all; omitted, they
-	are left as they are). The notes themselves are never changed.
-	"""
-	updateMapPin(id: ID!, expectedVersion: Int!, title: String, latitude: Float, longitude: Float, address: String, note: String, layerId: ID, type: MapPinType, photoAssetIds: [ID!], noteIds: [ID!]): MapPin!
-	"""
-	Delete a map pin. Returns its ID.
-	"""
-	deleteMapPin(id: ID!): ID!
-	createMapLayer(locationId: ID!, name: String!): MapLayer!
-	renameMapLayer(id: ID!, name: String!): MapLayer!
-	"""
-	Delete a map layer. Its pins stay on the location's map. Returns its ID.
-	"""
-	deleteMapLayer(id: ID!): ID!
-	"""
-	Add an event to a location's calendar, optionally in one of its calendars.
-	Timed events take `startTime` and `endTime` (Unix seconds); all-day ones take
-	`startDate` and optionally `endDate` (`YYYY-MM-DD`, inclusive; default one day).
-	`repeat` makes it repeat daily or weekly, through `repeatUntil` or forever. Any
-	member who can use the unit in Tally may.
-	`noteIds` links up to 10 of the unit's notes, in order (live notes only).
-	"""
-	createCalendarEvent(locationId: ID!, calendarId: ID, title: String!, description: String, allDay: Boolean!, startTime: Int, endTime: Int, startDate: String, endDate: String, repeat: EventRepeat, repeatUntil: String, noteIds: [ID!]): CalendarEvent!
-	"""
-	Change an event, every occurrence of it. Omitted arguments are left as they are:
-	`calendarId: null` takes it out of its calendar, `repeat: null` stops it
-	repeating and `repeatUntil: null` makes it repeat forever. Giving a new start
-	without an end keeps its length; changing `allDay` needs the new start. Fails
-	with `CONFLICT` if it is no longer at `expectedVersion`.
-	`noteIds` replaces the linked notes (an empty list unlinks them all; omitted, they
-	are left as they are). The notes themselves are never changed.
-	"""
-	updateCalendarEvent(id: ID!, expectedVersion: Int!, calendarId: ID, title: String, description: String, allDay: Boolean, startTime: Int, endTime: Int, startDate: String, endDate: String, repeat: EventRepeat, repeatUntil: String, noteIds: [ID!]): CalendarEvent!
-	"""
-	Delete an event, every occurrence of it. Returns its ID.
-	"""
-	deleteCalendarEvent(id: ID!): ID!
-	"""
-	Add a meeting (Agendas) to a unit, planned for `startsAt` (Unix seconds). Any
-	member who can use the unit in Tally may.
-	"""
-	createMeeting(locationId: ID!, title: String!, description: String, startsAt: Int!): Meeting!
-	"""
-	Change a meeting. Omitted arguments are left as they are. Fails with
-	`CONFLICT` if it is no longer at `expectedVersion`.
-	"""
-	updateMeeting(id: ID!, expectedVersion: Int!, title: String, description: String, startsAt: Int): Meeting!
-	"""
-	Delete a meeting. Returns its ID.
-	"""
-	deleteMeeting(id: ID!): ID!
-	"""
-	Start a meeting now: `startedAt` is set and its status becomes `IN_PROGRESS`. A
-	finished meeting is reopened, keeping its original `startedAt`. One already in
-	progress is refused with `BAD_REQUEST`. Fails with `CONFLICT` if it is no longer
-	at `expectedVersion`.
-	"""
-	startMeeting(id: ID!, expectedVersion: Int!): Meeting!
-	"""
-	Finish a meeting that is in progress. Any other status is refused with
-	`BAD_REQUEST`. Fails with `CONFLICT` if it is no longer at `expectedVersion`.
-	"""
-	finishMeeting(id: ID!, expectedVersion: Int!): Meeting!
-	"""
-	Add a topic to a meeting's agenda (Agendas), at the end, at any status. `text`
-	(Markdown as in Notes) is what it is about; a topic needs text or at least one
-	link. `presenterId` defaults to the caller; the presenter may be a member of any
-	unit. It may link up to ten each of the unit's tasks, equipment, on-call roles,
-	photos (ready image assets) and notes (`taskIds`, `equipmentIds`,
-	`onCallRoleIds`, `photoAssetIds`, `noteIds`), in the order given. Fails with
-	`NOT_FOUND` if the meeting is missing or deleted and `BAD_REQUEST` for a link
-	that is not usable or a topic with neither text nor a link.
-	"""
-	createAgendaItem(meetingId: ID!, text: String, presenterId: ID, taskIds: [ID!], equipmentIds: [ID!], onCallRoleIds: [ID!], photoAssetIds: [ID!], noteIds: [ID!]): AgendaItem!
-	"""
-	Change a topic. Omitted arguments are left as they are; the presenter cannot be
-	cleared. A list of links replaces the topic's (`[]` clears it); ones already
-	linked may stay whatever has become of them. A topic must keep text or at least
-	one link (else `BAD_REQUEST`). Fails with `CONFLICT` if it is no longer at
-	`expectedVersion`.
-	"""
-	updateAgendaItem(id: ID!, expectedVersion: Int!, text: String, presenterId: ID, taskIds: [ID!], equipmentIds: [ID!], onCallRoleIds: [ID!], photoAssetIds: [ID!], noteIds: [ID!]): AgendaItem!
-	"""
-	Delete a topic. Returns its ID.
-	"""
-	deleteAgendaItem(id: ID!): ID!
-	"""
-	Put a meeting's topics in the order of `itemIds`, which must name exactly its
-	live topics, each once (else `BAD_REQUEST`). Returns them in the new order.
-	Fails with `CONFLICT` if a topic changed while this ran.
-	"""
-	reorderAgendaItems(meetingId: ID!, itemIds: [ID!]!): [AgendaItem!]!
-	createCalendar(locationId: ID!, name: String!, color: CalendarColor!): Calendar!
-	"""
-	Rename a calendar or change its colour; omitted arguments are left as they are.
-	"""
-	updateCalendar(id: ID!, name: String, color: CalendarColor): Calendar!
-	"""
-	Delete a calendar. Its events stay, in no calendar. Returns its ID.
-	"""
-	deleteCalendar(id: ID!): ID!
-	"""
-	Share your position with a location's members for `durationMinutes` (5, 15, 30
-	or 60), saying how often you will send it (`intervalSeconds`, 60 to 300).
-	Replaces any share you already have. Any member who can use the unit in
-	Tally may.
-	"""
-	startLocationShare(locationId: ID!, durationMinutes: Int!, intervalSeconds: Int!, position: LocationSharePositionInput!): LocationShare!
-	"""
-	Send your latest position for your share. Fails with `NOT_FOUND` once it has
-	ended or been stopped: stop sending then.
-	"""
-	updateLocationShare(position: LocationSharePositionInput!): LocationShare!
-	"""
-	Stop sharing your position; it stops showing straight away. False if you
-	weren't sharing.
-	"""
-	stopLocationShare: Boolean!
-	"""
-	Mark some of your notifications read (at most 200 IDs). One that is already read,
-	or is not yours, is ignored. Returns how many you still have unread.
-	"""
-	markNotificationsRead(ids: [ID!]!): MarkNotificationsReadPayload!
-	"""
-	Mark all your notifications read. Returns how many you still have unread (usually
-	none).
-	"""
-	markAllNotificationsRead: MarkNotificationsReadPayload!
-	"""
-	Add an on-call role (e.g. Duty Officer) to a location, optionally with the people
-	in it. Anyone in it needs a primary. Any member who can use the unit in
-	Tally may.
-	`noteIds` links up to 10 of the unit's notes, in order (live notes only).
-	"""
-	createOnCallRole(locationId: ID!, name: String!, description: String, phone: String, primaryPersonId: ID, secondaryPersonIds: [ID!], noteIds: [ID!]): OnCallRole!
-	"""
-	Change an on-call role, or who is in it. Omitted arguments are left as they are;
-	`phone: null` removes the number and `primaryPersonId: null` (with
-	`secondaryPersonIds: []`) empties the role. Fails with `CONFLICT` if the role is
-	no longer at `expectedVersion`.
-	`noteIds` replaces the linked notes (an empty list unlinks them all; omitted, they
-	are left as they are). The notes themselves are never changed.
-	"""
-	updateOnCallRole(id: ID!, expectedVersion: Int!, name: String, description: String, phone: String, primaryPersonId: ID, secondaryPersonIds: [ID!], noteIds: [ID!]): OnCallRole!
-	"""
-	Delete an on-call role. Returns its ID.
-	"""
-	deleteOnCallRole(id: ID!): ID!
-	"""
-	Add a contact by hand: to a location's contacts (its Duty Officer phone, …), or,
-	without `locationId`, to the statewide ones (the SOC, the EAP, …). Any member who
-	can use the unit in Tally may add a unit's; only super users a statewide one.
-	`phoneCanSms` is ignored without a phone.
-	"""
-	createSharedContact(locationId: ID, name: String!, description: String, phone: String, phoneCanSms: Boolean, email: String): SharedContact!
-	"""
-	Change a shared contact. Omitted arguments are left as they are; `phone: null`
-	and `email: null` remove them, and removing the phone turns `phoneCanSms` off.
-	Fails with `CONFLICT` if the contact is no longer at `expectedVersion`.
-	"""
-	updateSharedContact(id: ID!, expectedVersion: Int!, name: String, description: String, phone: String, phoneCanSms: Boolean, email: String): SharedContact!
-	"""
-	Delete a shared contact. Returns its ID.
-	"""
-	deleteSharedContact(id: ID!): ID!
 	deleteSession(id: ID!): Boolean!
 	"""
 	Bring back a QR-enrolled kiosk that expired after two weeks offline, without
@@ -1890,6 +793,9 @@ type MutationRoot {
 	Only succeeds while the kiosk is switched on and showing its enrollment QR screen,
 	and only grants a short window: the kiosk must come back with one signed request,
 	which restores its normal two-week window. Otherwise the grant simply lapses.
+	
+	Superseded by `bindKioskDevice` with the kiosk as an existing target,
+	and kept until the web app has moved to it (plans/kiosk-key-binding.md, phase 4).
 	"""
 	reactivateSession(id: ID!): Session!
 	createLocation(name: String!, nitcEnabled: Int): Location!
@@ -2047,6 +953,19 @@ type MutationRoot {
 	revokeOauthGrant(id: ID!): Boolean!
 }
 
+"""
+A kiosk to create for the device.
+"""
+input NewKioskInput {
+	locationId: ID!
+	name: String!
+	"""
+	JSON object of kiosk settings.
+	"""
+	config: String
+	healthcheckUrl: String
+}
+
 enum NitcExportStatus {
 	SYNCED
 	PENDING
@@ -2058,114 +977,6 @@ type NitcGroup {
 	sesTags: [SesNonIncidentTag!]!
 	createdAt: Int
 	updatedAt: Int
-}
-
-type Note {
-	id: ID!
-	"""
-	One line of plain text.
-	"""
-	title: String!
-	"""
-	The body of the note, plain text; empty when there is none.
-	"""
-	content: String!
-	locationId: ID!
-	location: Location!
-	"""
-	The folder the note is in, if any. Null too when that folder has been deleted:
-	the note then just belongs to its location.
-	"""
-	folder: NoteFolder
-	"""
-	Bumped by every change; pass it back to `updateNote`.
-	"""
-	version: Int!
-	createdAt: Int!
-	"""
-	Name of the member who created the note.
-	"""
-	createdBy: String
-	updatedAt: Int!
-	"""
-	Name of the member who last changed the note.
-	"""
-	updatedBy: String
-}
-
-type NoteFolder {
-	id: ID!
-	name: String!
-	locationId: ID!
-	location: Location!
-	createdAt: Int!
-}
-
-"""
-One entry in the caller's notification inbox.
-"""
-type Notification {
-	"""
-	Unique per notification for the caller; also its paging cursor.
-	"""
-	id: ID!
-	"""
-	The app that produced it, e.g. `reservations`.
-	"""
-	source: String!
-	"""
-	What happened, e.g. `reservation.for_you`.
-	"""
-	kind: String!
-	title: String!
-	body: String
-	"""
-	The location it is about, if any.
-	"""
-	locationId: ID
-	"""
-	What to open when it is tapped, e.g. `reservation`, with `targetId`.
-	"""
-	targetType: String
-	targetId: ID
-	"""
-	Unix seconds.
-	"""
-	createdAt: Int!
-	"""
-	Unix seconds when it was marked read; null while unread.
-	"""
-	readAt: Int
-	read: Boolean!
-}
-
-type NotificationConnection {
-	"""
-	Information to aid in pagination.
-	"""
-	pageInfo: PageInfo!
-	"""
-	A list of edges.
-	"""
-	edges: [NotificationEdge!]!
-	"""
-	A list of nodes.
-	"""
-	nodes: [Notification!]!
-}
-
-"""
-An edge in a connection.
-"""
-type NotificationEdge {
-	"""
-	The item at the end of the edge
-	"""
-	node: Notification!
-	"""
-	A cursor for use in pagination
-	"""
-	cursor: String!
 }
 
 """
@@ -2222,62 +1033,6 @@ type OauthGrant {
 	refreshExpiresAt: Int!
 }
 
-type OnCallRole {
-	id: ID!
-	"""
-	One line, e.g. "Duty Officer".
-	"""
-	name: String!
-	"""
-	What the role is for, plain text; empty when there is none.
-	"""
-	description: String!
-	"""
-	The linked notes (at most 10), in the order shown. One that was deleted or can
-	no longer be read is left out.
-	"""
-	notes: [Note!]!
-	"""
-	The linked notes' IDs, in order: pass these back, changed, as `noteIds`.
-	"""
-	noteIds: [ID!]!
-	"""
-	A number that reaches whoever holds the role, e.g. a duty phone that diverts to
-	them; null when there is none. Kept as the unit wrote it.
-	"""
-	phone: String
-	locationId: ID!
-	location: Location!
-	"""
-	Who is on call in the role now; null when nobody is, or when the primary has
-	since been deleted.
-	"""
-	primary: Person
-	"""
-	Everyone else in the role now, by name. Deleted people are left out.
-	"""
-	secondaries: [Person!]!
-	"""
-	When the people in the role last changed (Unix seconds); null while nobody is
-	in it.
-	"""
-	membersChangedAt: Int
-	"""
-	Bumped by every change; pass it back to `updateOnCallRole`.
-	"""
-	version: Int!
-	createdAt: Int!
-	"""
-	Name of the member who created the role.
-	"""
-	createdBy: String
-	updatedAt: Int!
-	"""
-	Name of the member who last changed the role.
-	"""
-	updatedBy: String
-}
-
 """
 Information about pagination in a connection
 """
@@ -2315,13 +1070,24 @@ type PasskeyInfo {
 	lastUsedAt: Int
 }
 
-"""
-A still-valid pending kiosk enrollment, surfaced to the admin SessionEnroll page so
-it can confirm the kiosk is still waiting before showing the enrollment form.
-"""
 type PendingEnrollmentKey {
 	fingerprint: String!
+	"""
+	When the device stops asking, unless it publishes its key again.
+	"""
 	expiresAt: Int!
+	"""
+	The device key's version: pass it back as `bindKioskDevice`'s
+	`expectedKeyVersion`, so a page left open after someone else set the device up
+	can't move it again.
+	"""
+	version: Int!
+	"""
+	The kiosk this computer is now, if it is one at a location you can see. A
+	computer that is a kiosk you can't see reads as no kiosk: scanning a QR code is
+	not a lookup tool for another location's kiosks.
+	"""
+	currentKiosk: Session
 }
 
 type Period {
@@ -2423,20 +1189,6 @@ type Person {
 	"""
 	preferredName: String
 	"""
-	The member's mobile number from the SES directory (E.164). Same access as
-	`preferredName`.
-	"""
-	mobile: String
-	"""
-	Every phone number the SES directory lists, mobile first. Same access as
-	`preferredName`.
-	"""
-	phones: [PersonPhone!]!
-	"""
-	The member's SES qualifications, by id. Same access as `preferredName`.
-	"""
-	capabilityTags: [CapabilityTag!]!
-	"""
 	The SES directory entities the member is assigned to, primary first and then by
 	name. Same access as `preferredName`.
 	"""
@@ -2526,17 +1278,6 @@ type PersonBadgeProgress {
 	target: Int
 }
 
-"""
-A phone number the SES directory lists for a member.
-"""
-type PersonPhone {
-	number: String!
-	"""
-	The directory's contact types for the number (Primary Telephone, SMS, ...).
-	"""
-	types: [String!]!
-}
-
 type PersonRecentCategory {
 	category: Category!
 	periodCount: Int!
@@ -2569,55 +1310,11 @@ type PersonUnitAssignment {
 	The location this entity is, when it is one of ours.
 	"""
 	locationId: ID
-	zone: String
-	membershipType: String
-	ranks: [String!]!
-	roles: [String!]!
-	positions: [String!]!
 	"""
 	Whether this is the member's primary location.
 	"""
 	isPrimary: Boolean!
 	updatedAt: Int
-}
-
-type Photo {
-	id: ID!
-	locationId: ID!
-	"""
-	The image. Its `url(variant:)` is what to show.
-	"""
-	asset: Asset!
-	"""
-	Unix seconds the photo was taken, as the phone read it from the original.
-	"""
-	takenAt: Int
-	"""
-	What the stream is ordered by: `takenAt`, else `createdAt`.
-	"""
-	sortTime: Int!
-	"""
-	Unix seconds the photo was added.
-	"""
-	createdAt: Int!
-	"""
-	Person ID of the member who added it; Tally shows the name from its directory.
-	"""
-	createdBy: ID
-	"""
-	Unix seconds after which the photo leaves the stream (30 days after it was added,
-	or sooner once hidden).
-	"""
-	expiresAt: Int!
-}
-
-type PhotoConnection {
-	nodes: [Photo!]!
-	"""
-	Pass as `after` for the next page; null when the page is empty. Opaque.
-	"""
-	endCursor: String
-	hasNextPage: Boolean!
 }
 
 type QueryRoot {
@@ -2694,75 +1391,6 @@ type QueryRoot {
 	authority (see `graphql::self_sign_in`).
 	"""
 	selfSignInStatus(locationId: ID): SelfSignInStatus
-	"""
-	One task, open or completed; null if it does not exist or was deleted.
-	"""
-	task(id: ID!): Task
-	"""
-	One note; null if it does not exist or was deleted.
-	"""
-	note(id: ID!): Note
-	"""
-	One piece of equipment; null if it does not exist or was deleted.
-	"""
-	equipment(id: ID!): Equipment
-	"""
-	One equipment reservation; null if it does not exist or was deleted.
-	"""
-	equipmentReservation(id: ID!): EquipmentReservation
-	"""
-	One map pin; null if it does not exist or was deleted.
-	"""
-	mapPin(id: ID!): MapPin
-	"""
-	One calendar event; null if it does not exist or was deleted.
-	"""
-	calendarEvent(id: ID!): CalendarEvent
-	"""
-	One meeting (Agendas); null if it does not exist or was deleted.
-	"""
-	meeting(id: ID!): Meeting
-	"""
-	One agenda item (Agendas topic); null if it does not exist or was deleted.
-	"""
-	agendaItem(id: ID!): AgendaItem
-	"""
-	The caller's own location share while it still shows (until 7 minutes after its
-	latest position); null otherwise.
-	"""
-	myLocationShare: LocationShare
-	"""
-	The caller's in-app notifications, newest first. `unreadOnly` lists just the ones
-	not yet read. At most 200 per page, 50 by default; a notification about a location
-	the caller can no longer access is left out.
-	"""
-	myNotifications(first: Int, after: String, unreadOnly: Boolean): NotificationConnection!
-	"""
-	How many notifications the caller has unread, counting no further than 100 (show
-	"99+" above 99).
-	"""
-	myUnreadNotificationCount: Int!
-	"""
-	The WiFi networks, with their passwords, for members signed in to Tally (its
-	WiFi app). Never for users on their own, kiosks or API tokens. `networks` is null when `knownVersion` is
-	already current.
-	"""
-	wifiNetworks(knownVersion: String): WifiNetworks!
-	"""
-	One on-call role; null if it does not exist or was deleted.
-	"""
-	onCallRole(id: ID!): OnCallRole
-	"""
-	The statewide contacts added by hand (the SOC, the EAP, peer support, …), by name.
-	Every member signed in to Tally may read them; only super users change them. A
-	unit's own are `TallyLocation.sharedContacts`.
-	"""
-	stateContacts: [SharedContact!]!
-	"""
-	One shared contact, a unit's or statewide; null if it does not exist or was
-	deleted.
-	"""
-	sharedContact(id: ID!): SharedContact
 	session(
 		"""
 		ID for the session to look up
@@ -2805,12 +1433,9 @@ type QueryRoot {
 	"""
 	feedbackAvailable: Boolean!
 	"""
-	Look up a pending kiosk enrollment by its key fingerprint (from the QR code).
-	Returns `None` if it never existed or has expired — the admin SessionEnroll page
-	uses this to tell the operator to rescan.
-	
-	Deliberately says nothing about the kiosk this device may already be enrolled as:
-	scanning a QR code is not a lookup tool for another location's kiosks.
+	Look up a device asking to be set up as a kiosk, by its key fingerprint (from the
+	QR code). Returns `None` if it never asked or has stopped — the admin
+	SessionEnroll page uses this to tell the operator to rescan.
 	"""
 	pendingEnrollmentKey(fingerprint: String!): PendingEnrollmentKey
 	category(
@@ -2850,6 +1475,12 @@ type QueryRoot {
 	ses_nonincident_types: [String!]!
 	ses_nonincident_tags: [SesNonIncidentTag!]!
 	ses_participant_types: [String!]!
+	"""
+	A member's own settings, for their member settings page, by the `slms_` token
+	from a reminder email or from signing in with a code. Needs no sign-in: the
+	token is the credential, and fails with `UNAUTHENTICATED` once it has expired.
+	"""
+	memberSettings(token: String!): MemberSettings!
 	"""
 	Check the link the Tally sign-in page was opened with: a member sign-in client
 	and one of its redirects. Needs no sign-in.
@@ -3107,89 +1738,6 @@ type SessionClientInfo {
 	updatedAt: Int
 }
 
-type SharedContact {
-	id: ID!
-	"""
-	One line, e.g. "Duty Officer" or "Peer Support".
-	"""
-	name: String!
-	"""
-	What the contact is for, or when to use it, plain text; empty when there is none.
-	"""
-	description: String!
-	"""
-	Null when there is none. Kept as written.
-	"""
-	phone: String
-	"""
-	Whether `phone` takes text messages. Always false without a phone.
-	"""
-	phoneCanSms: Boolean!
-	"""
-	Null when there is none.
-	"""
-	email: String
-	"""
-	Whether this is a statewide contact rather than one location's.
-	"""
-	statewide: Boolean!
-	"""
-	The location the contact belongs to; null for a statewide one.
-	"""
-	locationId: ID
-	location: Location
-	"""
-	Whether the caller may change or delete the contact: always for a location's,
-	only for super users for a statewide one.
-	"""
-	viewerCanEdit: Boolean!
-	"""
-	Bumped by every change; pass it back to `updateSharedContact`.
-	"""
-	version: Int!
-	createdAt: Int!
-	"""
-	Name of the member who added the contact.
-	"""
-	createdBy: String
-	updatedAt: Int!
-	"""
-	Name of the member who last changed the contact.
-	"""
-	updatedBy: String
-}
-
-type SopNote {
-	place: SopPlace!
-	noteId: ID!
-	"""
-	The note itself, for its title and content.
-	"""
-	note: Note!
-}
-
-"""
-A screen in Tally that can show the unit's SOP note. More places may be added, so
-clients should cope with a value they don't know.
-"""
-enum SopPlace {
-	ON_CALL
-	"""
-	The equipment list.
-	"""
-	EQUIPMENT
-	"""
-	Shown when a member marks equipment as borrowed.
-	"""
-	EQUIPMENT_BORROWING
-	TASKS
-	CALENDAR
-	MAP
-	RESERVATIONS
-	NOTES
-	PHOTOS
-}
-
 """
 `submitFeedback`'s result: the Toolbox ticket the feedback became.
 """
@@ -3227,107 +1775,6 @@ type TallyLocation {
 	anyone who can see this unit, and its tools keep their own checks. Units only.
 	"""
 	zone: TallyLocation
-	"""
-	The unit's open tasks (its shared to-do list): by default those due now,
-	overdue first. `listId` narrows to one of its task lists; without it every
-	task at the unit is listed, whichever list it is on. See `graphql::tasks`.
-	"""
-	tasks(view: TaskView! = DUE, listId: ID): [Task!]!
-	"""
-	The unit's task lists, by name.
-	"""
-	taskLists: [TaskList!]!
-	"""
-	The unit's photos, newest first by when they were taken (else when they were
-	added), for 30 days. `first` is at most 200. Pass the previous page's `endCursor`
-	as `after`. See `graphql::photos`.
-	"""
-	photos(first: Int = 60, after: String): PhotoConnection!
-	"""
-	How many more photos the unit may add today (100 a Sydney day), never below 0.
-	"""
-	photoUploadsRemainingToday: Int!
-	"""
-	The unit's notes (its shared notebook), most recently changed first.
-	`folderId` narrows to one of its note folders; without it every note at the
-	unit is listed, whichever folder it is in. `search` keeps notes whose title
-	contains it, ignoring case. See `graphql::notes`.
-	"""
-	notes(folderId: ID, search: String): [Note!]!
-	"""
-	The unit's note folders, by name.
-	"""
-	noteFolders: [NoteFolder!]!
-	"""
-	The unit's equipment register, by name. `search` keeps equipment whose name or
-	description contains it, ignoring case. See `graphql::equipment`.
-	"""
-	equipment(search: String): [Equipment!]!
-	"""
-	The unit's equipment reservations that end after `endingAfter` (Unix seconds,
-	default now) — those still to come or under way — by start time.
-	`equipmentId` narrows to reservations of one piece of equipment. See
-	`graphql::reservations`.
-	"""
-	equipmentReservations(endingAfter: Int, equipmentId: ID): [EquipmentReservation!]!
-	"""
-	The unit's reservations a reservation of `equipmentIds` from `startTime` to
-	`endTime` would overlap, by start time, leaving out `excludeId` (the one being
-	edited). Overlaps are allowed; this is so a client can warn before saving.
-	"""
-	equipmentReservationConflicts(equipmentIds: [ID!]!, startTime: Int!, endTime: Int!, excludeId: ID): [EquipmentReservation!]!
-	"""
-	The pins on the unit's shared map, by title. `layerId` narrows to one of its map
-	layers; without it every pin at the unit is listed, whichever layer it is on.
-	See `graphql::map`.
-	"""
-	mapPins(layerId: ID): [MapPin!]!
-	"""
-	The unit's map layers, by name.
-	"""
-	mapLayers: [MapLayer!]!
-	"""
-	The unit's calendars, by name. See `graphql::calendar`.
-	"""
-	calendars: [Calendar!]!
-	"""
-	Every occurrence of the unit's events that overlaps `from`–`to` (Unix seconds,
-	at most 400 days apart), repeats expanded, by start; at most 5,000. All-day
-	occurrences are included when one of their dates overlaps the window in any
-	time zone, so a client should check them against its own days. Events in every
-	calendar, and in none, are listed: a client picking calendars filters on
-	`event.calendarId`.
-	"""
-	calendarEvents(from: Int!, to: Int!): [CalendarEventOccurrence!]!
-	"""
-	The unit's meetings (Agendas) scheduled from `startsAfter` (inclusive) to
-	`startsBefore` (exclusive), Unix seconds, either optional: oldest first, or
-	newest first with `newestFirst`. At most `limit` (default 50, at most 200).
-	See `graphql::meetings`.
-	"""
-	meetings(startsAfter: Int, startsBefore: Int, newestFirst: Boolean! = false, limit: Int! = 50): [Meeting!]!
-	"""
-	Everyone sharing their position with the unit ("Locate"), most recently updated
-	first. A share shows until 7 minutes after its latest position, so this
-	includes shares that have just ended (`active: false`). See
-	`graphql::location_share`.
-	"""
-	locationShares: [LocationShare!]!
-	"""
-	The unit's on-call roles (Duty Officer, …) and who holds each now, by name. See
-	`graphql::on_call`.
-	"""
-	onCallRoles: [OnCallRole!]!
-	"""
-	The unit's standard operating procedure notes: one per Tally screen that has a
-	linked note that still exists, in a fixed order. See `graphql::sop_notes`.
-	"""
-	sopNotes: [SopNote!]!
-	"""
-	The contacts added by hand to the unit (its Duty Officer phone, …), by name. The
-	statewide ones are `Query.stateContacts`. See `graphql::shared_contacts`.
-	"""
-	sharedContacts: [SharedContact!]!
 }
 
 """
@@ -3461,144 +1908,6 @@ type TallyViewer {
 	first, then most recently used. See `graphql::tally_sign_ins`.
 	"""
 	signIns: [TallySignIn!]!
-}
-
-type Task {
-	id: ID!
-	"""
-	One line.
-	"""
-	title: String!
-	description: String
-	locationId: ID!
-	location: Location!
-	"""
-	The list the task is on, if any. Null too when that list has been deleted:
-	the task then just belongs to its location.
-	"""
-	list: TaskList
-	"""
-	The day the task is due (`YYYY-MM-DD`, Sydney), if it has one. A recurring
-	task always does.
-	"""
-	dueDate: String
-	"""
-	The day the task starts showing in the Due view: its due date, or the day it
-	was created.
-	"""
-	showDate: String!
-	"""
-	The first day the task counts as overdue: the day after it is due, or a full
-	week after for a task that repeats in weeks. Null when it has no due date.
-	"""
-	overdueFrom: String
-	"""
-	Whether the task is open and overdue today (Sydney).
-	"""
-	overdue: Boolean!
-	recurrence: TaskRecurrence
-	"""
-	The members the task is assigned to, by person ID, deleted ones included. Empty
-	when it is the whole unit's.
-	"""
-	assigneeIds: [ID!]!
-	"""
-	The members the task is assigned to, by name. Members deleted since are left
-	out, so this can be empty even when `assigneeIds` isn't.
-	"""
-	assignees: [Person!]!
-	"""
-	The attached photos (at most 10), in the order shown. Their `url(variant:)` is
-	what to show; one that can no longer be read is left out.
-	"""
-	photos: [Asset!]!
-	"""
-	The attached photos' asset IDs, in order: pass these back, changed, as
-	`photoAssetIds`.
-	"""
-	photoAssetIds: [ID!]!
-	"""
-	The linked notes (at most 10), in the order shown. One that was deleted or can
-	no longer be read is left out.
-	"""
-	notes: [Note!]!
-	"""
-	The linked notes' IDs, in order: pass these back, changed, as `noteIds`.
-	"""
-	noteIds: [ID!]!
-	"""
-	Whether the member asking is one of those it is assigned to.
-	"""
-	assignedToViewer: Boolean!
-	"""
-	False once a non-recurring task is completed, or any task deleted. A
-	recurring task stays open.
-	"""
-	open: Boolean!
-	"""
-	Bumped by every change; pass it back to `updateTask` / `completeTask`.
-	"""
-	version: Int!
-	createdAt: Int!
-	"""
-	Name of the member who created the task.
-	"""
-	createdBy: String
-	updatedAt: Int!
-	"""
-	When a non-recurring task was completed.
-	"""
-	completedAt: Int
-	completedBy: String
-	"""
-	When a recurring task was last completed.
-	"""
-	lastCompletedAt: Int
-	lastCompletedBy: String
-}
-
-type TaskList {
-	id: ID!
-	name: String!
-	locationId: ID!
-	location: Location!
-	createdAt: Int!
-}
-
-"""
-Once completed, a recurring task is due again `every` days or weeks later,
-counted from the day it was completed.
-"""
-type TaskRecurrence {
-	every: Int!
-	unit: TaskRecurrenceUnit!
-}
-
-input TaskRecurrenceInput {
-	"""
-	1 to 365.
-	"""
-	every: Int!
-	unit: TaskRecurrenceUnit!
-}
-
-enum TaskRecurrenceUnit {
-	DAYS
-	WEEKS
-}
-
-"""
-Which of a location's open tasks to list.
-"""
-enum TaskView {
-	"""
-	Showing today or earlier: what needs doing now, overdue first.
-	"""
-	DUE
-	"""
-	Showing only from a later day, soonest first.
-	"""
-	SCHEDULED
 }
 
 type Trophy {
@@ -3747,11 +2056,6 @@ type TrophyReign {
 	endedByValueLabel: String
 }
 
-type UploadField {
-	name: String!
-	value: String!
-}
-
 type User {
 	id: ID!
 	email: String!
@@ -3783,14 +2087,6 @@ type User {
 	Locations where the user is Read only (can view but not change).
 	"""
 	readOnlyLocationGrantIds: [ID!]!
-	"""
-	The member this user acts as when signing in or out from the mobile app.
-	"""
-	personId: ID
-	"""
-	The member this user acts as, or null if none is set or it no longer exists.
-	"""
-	person: Person
 	locations: [Location!]!
 	passkeys: [PasskeyInfo!]!
 	"""
@@ -3826,44 +2122,6 @@ type WhosHereEntry {
 	isMe: Boolean!
 }
 
-type WifiNetwork {
-	"""
-	What the list shows, such as "Shed".
-	"""
-	title: String!
-	ssid: String!
-	"""
-	Empty for an open network.
-	"""
-	password: String!
-	security: WifiSecurity!
-	hidden: Boolean!
-}
-
-type WifiNetworks {
-	"""
-	Changes whenever any network does. Pass it back as `knownVersion` next time.
-	"""
-	version: String!
-	"""
-	Null when `knownVersion` is already the current version, so a client that has
-	the list isn't sent the passwords again.
-	"""
-	networks: [WifiNetwork!]
-}
-
-enum WifiSecurity {
-	"""
-	WPA, WPA2 or WPA3 personal.
-	"""
-	WPA
-	WEP
-	"""
-	An open network, with no password.
-	"""
-	NONE
-}
-
 """
 Marks an element of a GraphQL schema as no longer supported.
 """
@@ -3872,6 +2130,10 @@ directive @deprecated(reason: String = "No longer supported") on FIELD_DEFINITIO
 Directs the executor to include this field or fragment only when the `if` argument is true.
 """
 directive @include(if: Boolean!) on FIELD | FRAGMENT_SPREAD | INLINE_FRAGMENT
+"""
+Indicates that an Input Object is a OneOf Input Object (and thus requires exactly one of its field be provided)
+"""
+directive @oneOf on INPUT_OBJECT
 """
 Directs the executor to skip this field or fragment when the `if` argument is true.
 """

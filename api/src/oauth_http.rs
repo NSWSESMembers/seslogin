@@ -22,7 +22,7 @@ use crate::auth::{AuthError, hash_token};
 use crate::base_url::{GRAPHQL_RESOURCE_PATH, api_base_url, api_resource};
 use crate::clock::now_sec;
 use crate::db;
-use crate::db::Handler;
+use crate::db::{EphemeralStateStore, OAuthGrantStore};
 use crate::oauth::{self, ACCESS_TOKEN_LIFETIME_S, DEFAULT_SCOPE, TALLY_SIGN_IN_SCOPE};
 use crate::oauth_clients::resolve_client;
 use crate::tally_assertion::{self, Config as AssertionConfig};
@@ -749,16 +749,10 @@ mod tests {
     use crate::mockmail;
     use crate::mockqueue;
     use crate::mockrealtime;
-    use crate::mockstorage;
     use crate::server_secret::ServerSecret;
 
-    fn app() -> MyApp<
-        mockdb::Handler,
-        mockqueue::Handler,
-        mockmail::Handler,
-        mockrealtime::Handler,
-        mockstorage::Handler,
-    > {
+    fn app() -> MyApp<mockdb::Handler, mockqueue::Handler, mockmail::Handler, mockrealtime::Handler>
+    {
         let key = ServerSecret::new("test-secret");
         app::new(
             mockdb::Handler::new(),
@@ -767,7 +761,6 @@ mod tests {
             mockqueue::Handler::new(),
             mockmail::Handler::new(),
             mockrealtime::Handler::new("test"),
-            mockstorage::Handler::in_memory(),
         )
     }
 

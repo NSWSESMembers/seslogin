@@ -145,16 +145,21 @@ pub async fn run(
 
         let subject = format!("SES Weekly Badge Digest — {date_range}");
         let html = build_digest_html(&date_range, &by_location, &badge_icon_base_url);
+        let text = build_digest_text(&date_range, &by_location);
         let to_email = args.override_to.as_deref().unwrap_or(&user.email);
 
         if args.dry_run {
             println!("--- DRY RUN: would send to {to_email} ---");
             println!("Subject: {subject}");
             println!("{html}");
+            println!("--- TEXT ---");
+            println!("{text}");
             println!("--- END ---");
         } else {
             info!("Sending weekly badge digest to {}", to_email);
-            mailer.send_html(to_email, &subject, &html).await?;
+            mailer
+                .send_multipart(to_email, &subject, &html, &text)
+                .await?;
         }
     }
 
@@ -380,23 +385,10 @@ fn build_digest_html(
     for location_name in location_names {
         let digest = &by_location[location_name];
         let rows = &digest.awards;
-        let location_awards = rows.len();
-        let trophy_changes = digest.trophies.len();
-        let trophy_summary = if trophy_changes == 0 {
-            String::new()
-        } else {
-            format!(
-                ", {} trophy change{}",
-                trophy_changes,
-                if trophy_changes == 1 { "" } else { "s" }
-            )
-        };
         html.push_str(&format!(
-            "<div style=\"margin-top:24px;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden\"><div style=\"padding:14px 16px;background:#f1f5f9;border-bottom:1px solid #e2e8f0\"><h3 style=\"margin:0;color:#0f172a\">{}</h3><p style=\"margin:6px 0 0 0;color:#475569;font-size:13px\">{} badge award{}{}</p></div>",
+            "<div style=\"margin-top:24px;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden\"><div style=\"padding:14px 16px;background:#f1f5f9;border-bottom:1px solid #e2e8f0\"><h3 style=\"margin:0;color:#0f172a\">{}</h3><p style=\"margin:6px 0 0 0;color:#475569;font-size:13px\">{}</p></div>",
             escape_html(location_name),
-            location_awards,
-            if location_awards == 1 { "" } else { "s" },
-            trophy_summary,
+            location_counts(digest),
         ));
         html.push_str(&trophy_table_html(&digest.trophies));
         if rows.is_empty() {
@@ -424,6 +416,67 @@ fn build_digest_html(
 
     html.push_str("</body></html>");
     html
+}
+
+/// e.g. "2 badge awards, 1 trophy change"; trophy changes only when there were any.
+fn location_counts(digest: &LocationDigest) -> String {
+    let awards = digest.awards.len();
+    let mut out = format!("{awards} badge award{}", if awards == 1 { "" } else { "s" });
+    match digest.trophies.len() {
+        0 => {}
+        1 => out.push_str(", 1 trophy change"),
+        n => out.push_str(&format!(", {n} trophy changes")),
+    }
+    out
+}
+
+/// The plain-text alternative to [`build_digest_html`], with the same content.
+fn build_digest_text(
+    date_range_label: &str,
+    by_location: &HashMap<String, LocationDigest>,
+) -> String {
+    let mut location_names: Vec<&String> = by_location.keys().collect();
+    location_names.sort();
+
+    let mut out = format!("Weekly Badge Digest\nReporting window: {date_range_label}\n");
+    for location_name in location_names {
+        let digest = &by_location[location_name];
+        out.push_str(&format!(
+            "\n{location_name}\n{}\n{}\n",
+            "=".repeat(location_name.chars().count()),
+            location_counts(digest),
+        ));
+        if !digest.trophies.is_empty() {
+            out.push_str("\nChanged hands this week (Sydney time)\n");
+            for row in &digest.trophies {
+                let holder = row.to_name.as_deref().unwrap_or("Nobody (vacant)");
+                let from = match &row.from_name {
+                    Some(name) => format!("{name} ({})", row.how),
+                    None => row.how.clone(),
+                };
+                out.push_str(&format!(
+                    "- {}: now held by {holder} ({}), from {from}, {}\n",
+                    row.trophy_name,
+                    row.value_label,
+                    format_timestamp_sydney(row.at),
+                ));
+            }
+        }
+        if !digest.awards.is_empty() {
+            out.push_str("\nBadges earned (Sydney time)\n");
+            for row in &digest.awards {
+                out.push_str(&format!(
+                    "- {}: {} ({}), {}\n  {}\n",
+                    row.person_name,
+                    row.badge_name,
+                    row.tier,
+                    format_timestamp_sydney(row.awarded_at),
+                    row.badge_description,
+                ));
+            }
+        }
+    }
+    out
 }
 
 /// "Changed hands this week": one row per trophy change, or nothing if there were none.
@@ -515,6 +568,8 @@ mod tests {
             capability_tags: None,
             deleted: None,
             missing_since: None,
+            signed_in_reminders_off_at: None,
+            badge_emails_off_at: None,
             secondary_location_ids: vec![],
             created_at: None,
             updated_at: None,
@@ -659,6 +714,57 @@ mod tests {
         assert_eq!(
             badge_icon_url_by_badge_id("https://example.com/image/badges/", "first-steps"),
             "https://example.com/image/badges/png/first-steps.png"
+        );
+    }
+
+    #[test]
+    fn digest_text_lists_each_unit_with_its_trophies_and_badges() {
+        let mut by_location = HashMap::new();
+        by_location.insert(
+            "Unit B".to_string(),
+            LocationDigest {
+                awards: vec![],
+                trophies: vec![TrophyRow {
+                    trophy_name: "The Tarp".to_string(),
+                    to_name: None,
+                    from_name: Some("Bob Brown".to_string()),
+                    how: "left the unit".to_string(),
+                    value_label: "4 nights".to_string(),
+                    at: 0,
+                }],
+            },
+        );
+        by_location.insert(
+            "Unit A".to_string(),
+            LocationDigest {
+                awards: vec![AwardRow {
+                    badge_id: "first-steps".to_string(),
+                    person_name: "Alice <A>".to_string(),
+                    badge_name: "First Steps".to_string(),
+                    badge_description: "Signed in for the first time.".to_string(),
+                    tier: "bronze".to_string(),
+                    awarded_at: 0,
+                }],
+                trophies: vec![],
+            },
+        );
+
+        let text = build_digest_text("1 Nov – 7 Nov 2026", &by_location);
+        assert!(text.starts_with("Weekly Badge Digest\nReporting window: 1 Nov – 7 Nov 2026\n"));
+        assert!(text.contains("\nUnit A\n======\n1 badge award\n"), "{text}");
+        assert!(
+            text.contains("- Alice <A>: First Steps (bronze), "),
+            "{text}"
+        );
+        assert!(text.contains("  Signed in for the first time.\n"));
+        assert!(text.contains("\nUnit B\n======\n0 badge awards, 1 trophy change\n"));
+        assert!(
+            text.contains("- The Tarp: now held by Nobody (vacant) (4 nights), from Bob Brown (left the unit), "),
+            "{text}"
+        );
+        assert!(
+            text.find("Unit A") < text.find("Unit B"),
+            "units are sorted"
         );
     }
 }

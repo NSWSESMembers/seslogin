@@ -18,23 +18,16 @@ use seslogin::graphql;
 use seslogin::mockmail;
 use seslogin::mockqueue;
 use seslogin::mockrealtime;
-use seslogin::mockstorage;
 use seslogin::oauth;
 
-type App = MyApp<
-    FakeDb,
-    mockqueue::Handler,
-    mockmail::Handler,
-    mockrealtime::Handler,
-    mockstorage::Handler,
->;
+type App = MyApp<FakeDb, mockqueue::Handler, mockmail::Handler, mockrealtime::Handler>;
 
 const HOST: &str = "api.seslogin.com";
 
 /// Mint and store a grant for `user_id` bound to `resource`; returns
 /// `(grant_id, access_token)`.
 async fn grant_for(app: &App, user_id: &str, resource: &str) -> (String, String) {
-    use seslogin::db::Handler as _;
+    use seslogin::db::OAuthGrantStore as _;
     let (grant, access_token, _refresh) = oauth::mint_grant(
         &oauth::GrantSubject::User(user_id.to_string()),
         "tally",
@@ -166,6 +159,7 @@ async fn a_graphql_grant_reads_but_cannot_mint_credentials() {
         r#"mutation { approveOauthAuthorization(clientId: "tally", redirectUri: "tally://oauth/callback", codeChallenge: "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM", codeChallengeMethod: "S256") }"#,
         r#"mutation { enrollSession(name: "k", locationId: "loc-1", keyFingerprint: "fp") { id } }"#,
         r#"mutation { reactivateSession(id: "s-1") { id } }"#,
+        r#"mutation { bindKioskDevice(keyFingerprint: "fp", expectedKeyVersion: 0, target: { existing: { id: "s-1", expectedVersion: 1 } }) { id } }"#,
     ] {
         let response = run(&app, auth.clone(), mutation).await;
         assert_eq!(response.errors.len(), 1, "{mutation}: {:?}", response.data);

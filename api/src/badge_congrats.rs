@@ -3,9 +3,11 @@
 //!
 //! A member is mailed when any of their units (primary or secondary) has gamification
 //! and badge emails on (`Location.badge_emails_enabled`, off by default), at the address
-//! directory sync stored for them; a member with no email is skipped. The email covers
-//! every badge they earned, wherever they earned it, and every trophy they took at a unit
-//! of theirs.
+//! directory sync stored for them; a member with no email is skipped, as is one who has
+//! turned these emails off on their member settings page (`Person.badge_emails_off_at`).
+//! The email covers every badge they earned, wherever they earned it, and every trophy
+//! they took at a unit of theirs, and ends with a link to that settings page
+//! ([`crate::member_settings`]), good for two weeks.
 //!
 //! Wins are found by looking back [`LOOKBACK_SECS`], which covers the nightly run dating
 //! a badge back to the sign-in that earned it (up to two days) and a missed run. What has
@@ -29,6 +31,7 @@ use crate::badges;
 use crate::base_url;
 use crate::db;
 use crate::mail;
+use crate::member_settings;
 use crate::trophies;
 
 const DAY_SECS: u64 = 24 * 60 * 60;
@@ -164,6 +167,9 @@ pub async fn run(
         else {
             continue;
         };
+        if person.badge_emails_off_at.is_some() {
+            continue;
+        }
         match congratulate(
             db,
             mailer,
@@ -240,24 +246,35 @@ async fn congratulate(
         .filter_map(|id| units.names.get(id).copied())
         .collect();
     let subject = subject(&new_wins);
-    let html = build_html(
-        &greeting_name(person),
-        &new_wins,
-        icon_base_url,
-        &unit_names,
-    );
+    let name = greeting_name(person);
+    // A dry run writes nothing, so it shows where the link would go instead of minting
+    // one.
+    let settings_url = if args.dry_run {
+        format!(
+            "{}/member/settings#token=(issued when sent)",
+            base_url::web_base_url().trim_end_matches('/')
+        )
+    } else {
+        let token =
+            member_settings::issue_token(db, &person.id, member_settings::LINK_LIFETIME_S).await?;
+        member_settings::settings_url(&token, email)
+    };
+    let html = build_html(&name, &new_wins, icon_base_url, &unit_names, &settings_url);
+    let text = build_text(&name, &new_wins, &unit_names, &settings_url);
     let to = args.override_to.as_deref().unwrap_or(email);
 
     if args.dry_run {
         println!("--- DRY RUN: would send to {to} ---");
         println!("Subject: {subject}");
         println!("{html}");
+        println!("--- TEXT ---");
+        println!("{text}");
         println!("--- END ---");
         return Ok(true);
     }
 
     info!("Sending badge congratulations to person {}", person.id);
-    mailer.send_html(to, &subject, &html).await?;
+    mailer.send_multipart(to, &subject, &html, &text).await?;
     // Every win in the window has now been mailed, this time or before.
     let keys: Vec<String> = wins.iter().map(Win::key).collect();
     if let Err(e) = db
@@ -432,16 +449,129 @@ fn and_list(names: &[&str]) -> String {
     }
 }
 
-fn build_html(name: &str, wins: &[&Win], icon_base_url: &str, unit_names: &[&str]) -> String {
+/// "Congratulations, Alice!", unescaped.
+fn headline(name: &str) -> String {
+    if name.is_empty() {
+        "Congratulations!".to_string()
+    } else {
+        format!("Congratulations, {name}!")
+    }
+}
+
+/// Why the member is getting the email, e.g. "Unit A has", unescaped.
+fn because(unit_names: &[&str]) -> String {
+    if unit_names.is_empty() {
+        "your unit has".to_string()
+    } else {
+        format!(
+            "{} {}",
+            and_list(unit_names),
+            if unit_names.len() == 1 { "has" } else { "have" }
+        )
+    }
+}
+
+const KEEP_IT_UP: &str = "Keep it up! Your badges show on the kiosk each time you sign in.";
+
+/// Why the member got the email, unescaped. [`SETTINGS_LINK_TEXT`] follows it.
+fn footer(unit_names: &[&str]) -> String {
+    format!(
+        "You're getting this because {} badge emails turned on in SESLogin.",
+        because(unit_names)
+    )
+}
+
+const SETTINGS_LINK_TEXT: &str =
+    "Don't want these emails? Turn them off in your SESLogin email settings";
+/// How long the settings link works, as the email says it.
+const SETTINGS_LINK_LIFETIME: &str = "this link works for 2 weeks";
+
+/// The trophies, then the badges, as [`build_html`] orders them.
+fn trophies_then_badges<'a>(wins: &[&'a Win]) -> (Vec<&'a Win>, Vec<&'a Win>) {
+    wins.iter()
+        .copied()
+        .partition(|w| matches!(w, Win::Trophy { .. }))
+}
+
+/// The plain-text alternative to [`build_html`], with the same content.
+fn build_text(name: &str, wins: &[&Win], unit_names: &[&str], settings_url: &str) -> String {
+    let mut out = format!("{}\n\nYou earned {}.\n", headline(name), what_you_won(wins));
+    let (trophy_wins, badge_wins) = trophies_then_badges(wins);
+    if !trophy_wins.is_empty() {
+        out.push_str(if trophy_wins.len() == 1 {
+            "\nUNIT TROPHY\n"
+        } else {
+            "\nUNIT TROPHIES\n"
+        });
+        for win in trophy_wins {
+            let Win::Trophy {
+                trophy,
+                location_name,
+                value_label,
+                from_name,
+                at,
+                ..
+            } = win
+            else {
+                continue;
+            };
+            let from = match from_name {
+                Some(from) => format!("You took it from {from}."),
+                None => "Nobody held it before you.".to_string(),
+            };
+            out.push_str(&format!(
+                "\n{} ({location_name} trophy)\n{}\n{value_label}. {from}\nHow it's won: {}\nTaken {}\n",
+                trophy.name,
+                trophy.tagline,
+                trophy.rule,
+                date_label(*at),
+            ));
+        }
+    }
+    if !badge_wins.is_empty() {
+        out.push_str(if badge_wins.len() == 1 {
+            "\nYOUR NEW BADGE\n"
+        } else {
+            "\nYOUR NEW BADGES\n"
+        });
+        for win in badge_wins {
+            let Win::Badge {
+                badge,
+                location_name,
+                at,
+                ..
+            } = win
+            else {
+                continue;
+            };
+            out.push_str(&format!(
+                "\n{} ({})\n{}\nEarned at {location_name}, {}\n",
+                badge.name,
+                badge.tier,
+                badge.description,
+                date_label(*at),
+            ));
+        }
+    }
+    out.push_str(&format!(
+        "\n{KEEP_IT_UP}\n\n--\n{}\n{SETTINGS_LINK_TEXT} ({SETTINGS_LINK_LIFETIME}):\n{settings_url}\n",
+        footer(unit_names)
+    ));
+    out
+}
+
+fn build_html(
+    name: &str,
+    wins: &[&Win],
+    icon_base_url: &str,
+    unit_names: &[&str],
+    settings_url: &str,
+) -> String {
     let logo_url = format!(
         "{}/image/logo.png",
         base_url::web_base_url().trim_end_matches('/')
     );
-    let headline = if name.is_empty() {
-        "Congratulations!".to_string()
-    } else {
-        format!("Congratulations, {}!", escape_html(name))
-    };
+    let headline = escape_html(&headline(name));
     let summary = format!("You earned {}.", what_you_won(wins));
 
     let mut html = format!(
@@ -465,14 +595,7 @@ fn build_html(name: &str, wins: &[&Win], icon_base_url: &str, unit_names: &[&str
         summary = escape_html(&summary),
     );
 
-    let badge_wins: Vec<&&Win> = wins
-        .iter()
-        .filter(|w| matches!(w, Win::Badge { .. }))
-        .collect();
-    let trophy_wins: Vec<&&Win> = wins
-        .iter()
-        .filter(|w| matches!(w, Win::Trophy { .. }))
-        .collect();
+    let (trophy_wins, badge_wins) = trophies_then_badges(wins);
 
     if !trophy_wins.is_empty() {
         html.push_str(&section_heading(if trophy_wins.len() == 1 {
@@ -495,18 +618,11 @@ fn build_html(name: &str, wins: &[&Win], icon_base_url: &str, unit_names: &[&str
         }
     }
 
-    let because = if unit_names.is_empty() {
-        "your unit has".to_string()
-    } else {
-        format!(
-            "{} {}",
-            escape_html(&and_list(unit_names)),
-            if unit_names.len() == 1 { "has" } else { "have" }
-        )
-    };
+    let footer = escape_html(&footer(unit_names));
+    let settings_url = escape_html(settings_url);
     html.push_str(&format!(
-        r#"<tr><td style="padding:8px 32px 28px 32px;font-size:15px;line-height:22px;color:#334155">Keep it up! Your badges show on the kiosk each time you sign in.</td></tr>
-<tr><td style="padding:18px 32px;background:#faf7f4;border-top:1px solid #efe6dd;font-size:12px;line-height:18px;color:#78716c">You're getting this because {because} badge emails turned on in SESLogin. If you'd rather not get them, ask your unit's admins.</td></tr>
+        r#"<tr><td style="padding:8px 32px 28px 32px;font-size:15px;line-height:22px;color:#334155">{KEEP_IT_UP}</td></tr>
+<tr><td style="padding:18px 32px;background:#faf7f4;border-top:1px solid #efe6dd;font-size:12px;line-height:18px;color:#78716c">{footer} <a href="{settings_url}" style="color:#9a5a2c;text-decoration:underline">{SETTINGS_LINK_TEXT}</a> ({SETTINGS_LINK_LIFETIME}).</td></tr>
 </table>
 </td></tr>
 </table>
@@ -681,6 +797,7 @@ mod tests {
             &[&badge, &trophy],
             "https://example.com/image/badges",
             &["Unit A"],
+            "https://example.com/member/settings#token=slms_x&email=a%40b.c",
         );
         assert!(html.contains("Congratulations, Alice!"));
         assert!(html.contains("https://example.com/image/badges/png/first-steps.png"));
@@ -689,6 +806,36 @@ mod tests {
         assert!(html.contains("https://example.com/image/badges/png/trophy-kettle.png"));
         assert!(html.contains("You took it from Bob &lt;Brown&gt;."));
         assert!(html.contains("Unit A has badge emails turned on"));
+        assert!(html.contains(
+            r#"<a href="https://example.com/member/settings#token=slms_x&amp;email=a%40b.c""#
+        ));
         assert!(!html.contains("<Brown>"));
+    }
+
+    #[test]
+    fn text_has_the_same_wins_unescaped_and_trophies_first() {
+        let badge = badge_win("first-steps", "First Steps");
+        let trophy = trophy_win();
+        let text = build_text(
+            "Alice",
+            &[&badge, &trophy],
+            &["Unit A", "Unit B"],
+            "https://example.com/member/settings#token=slms_x&email=a%40b.c",
+        );
+        assert!(
+            text.starts_with("Congratulations, Alice!\n\nYou earned a new badge and a trophy.")
+        );
+        assert!(text.contains("The Kettle (Unit A trophy)"), "{text}");
+        assert!(
+            text.contains("9 busy days. You took it from Bob <Brown>."),
+            "{text}"
+        );
+        assert!(text.contains("First Steps (gold)\nDid a thing.\nEarned at Unit A, "));
+        assert!(text.find("UNIT TROPHY") < text.find("YOUR NEW BADGE"));
+        assert!(text.contains("Unit A and Unit B have badge emails turned on"));
+        assert!(text.ends_with(
+            "(this link works for 2 weeks):\nhttps://example.com/member/settings#token=slms_x&email=a%40b.c\n"
+        ));
+        assert!(!text.contains("<td") && !text.contains("&lt;"), "{text}");
     }
 }

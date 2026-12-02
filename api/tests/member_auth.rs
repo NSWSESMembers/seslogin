@@ -15,23 +15,16 @@ use serde_json::json;
 use common::{FakeDb, fake_app, seed_location, seed_person, seed_user};
 use seslogin::app::MyApp;
 use seslogin::auth::{self, AuthError, AuthInfo};
-use seslogin::db::Handler as _;
+use seslogin::db::{EphemeralStateStore as _, OAuthGrantStore as _};
 use seslogin::graphql;
 use seslogin::mcp;
 use seslogin::mockmail;
 use seslogin::mockqueue;
 use seslogin::mockrealtime;
-use seslogin::mockstorage;
 use seslogin::oauth::{self, GrantSubject};
 use seslogin::oauth_http::{self, AuthCodePayload};
 
-type App = MyApp<
-    FakeDb,
-    mockqueue::Handler,
-    mockmail::Handler,
-    mockrealtime::Handler,
-    mockstorage::Handler,
->;
+type App = MyApp<FakeDb, mockqueue::Handler, mockmail::Handler, mockrealtime::Handler>;
 
 const HOST: &str = "api.seslogin.com";
 const GRAPHQL: &str = "https://api.seslogin.com/graphql";
@@ -131,25 +124,6 @@ async fn a_user_riding_along_adds_their_units_of_either_role() {
             assert_eq!(location_id, "loc-a");
             assert_eq!(user_id.as_deref(), Some("u1"));
             assert_eq!(user_location_ids, vec!["loc-b", "loc-c"]);
-        }
-        _ => panic!("expected a member"),
-    }
-}
-
-#[tokio::test]
-async fn the_users_member_link_wins_over_the_grants_member() {
-    let app = app();
-    seed_user(&app, "u1", true);
-    set_user(&app, "u1", |u| u.person_id = Some("bob".into()));
-    let token = token_for(&app, member_with_user("alice", "u1"), GRAPHQL).await;
-    match verify(&app, &token).await.unwrap() {
-        AuthInfo::Member {
-            person_id,
-            location_id,
-            ..
-        } => {
-            assert_eq!(person_id, "bob");
-            assert_eq!(location_id, "loc-b");
         }
         _ => panic!("expected a member"),
     }
@@ -448,7 +422,7 @@ async fn the_viewer_is_the_member_with_their_primary_unit_and_their_users_units(
 #[tokio::test]
 async fn tally_location_is_only_for_a_unit_the_member_can_use() {
     let app = app();
-    let doc = |id: &str| format!(r#"{{ tallyLocation(id: "{id}") {{ name tasks {{ id }} }} }}"#);
+    let doc = |id: &str| format!(r#"{{ tallyLocation(id: "{id}") {{ name }} }}"#);
     let primary = data(&run(&app, member_at("loc-a", &[], false), &doc("loc-a")).await);
     assert_eq!(primary["tallyLocation"]["name"], "Unit A");
     let extra = data(&run(&app, member_at("loc-b", &["loc-a"], false), &doc("loc-a")).await);
@@ -476,7 +450,7 @@ async fn tally_location_is_only_for_a_unit_the_member_can_use() {
 }
 
 #[tokio::test]
-async fn a_units_zone_is_named_but_its_tools_stay_closed() {
+async fn a_units_zone_is_named() {
     let app = app();
     seed_location(&app, "loc-z", "Zone Z");
     app.db
@@ -490,7 +464,7 @@ async fn a_units_zone_is_named_but_its_tools_stay_closed() {
     let alice = member_at("loc-a", &[], false);
 
     let doc = |id: &str| format!(r#"{{ tallyLocation(id: "{id}") {{ zone {{ id name }} }} }}"#);
-    let unit = data(&run(&app, alice.clone(), &doc("loc-a")).await);
+    let unit = data(&run(&app, alice, &doc("loc-a")).await);
     assert_eq!(
         unit["tallyLocation"]["zone"],
         json!({ "id": "loc-z", "name": "Zone Z" })
@@ -498,49 +472,33 @@ async fn a_units_zone_is_named_but_its_tools_stay_closed() {
     // A unit with no zone (and a zone itself) has none.
     let other = data(&run(&app, member_at("loc-b", &[], false), &doc("loc-b")).await);
     assert!(other["tallyLocation"]["zone"].is_null());
-
-    // Being in the zone's unit doesn't open the zone's own tools.
-    let tools = r#"{ tallyLocation(id: "loc-a") { zone { tasks { id } } } }"#;
-    assert!(!run(&app, alice, tools).await.errors.is_empty());
 }
 
 #[tokio::test]
 async fn core_fields_reachable_from_tally_still_refuse_a_member() {
     let app = app();
     let alice = member_at("loc-a", &[], false);
-    let created = data(
-        &run(
-            &app,
-            alice.clone(),
-            r#"mutation { createOnCallRole(locationId: "loc-a", name: "Duty Officer",
-                primaryPersonId: "bob") { id } }"#,
-        )
-        .await,
-    );
-    let id = created["createOnCallRole"]["id"].as_str().unwrap();
 
     // Names are fine; a unit's people and a member's periods are not.
     let names = data(
         &run(
             &app,
             alice.clone(),
-            &format!(
-                r#"{{ onCallRole(id: "{id}") {{ primary {{ firstName }} location {{ name }} }} }}"#
-            ),
+            "{ tallyViewer { member { firstName location { name } } } }",
         )
         .await,
     );
-    assert_eq!(names["onCallRole"]["primary"]["firstName"], "Bob");
-    assert_eq!(names["onCallRole"]["location"]["name"], "Unit A");
+    assert_eq!(names["tallyViewer"]["member"]["firstName"], "Alice");
+    assert_eq!(names["tallyViewer"]["member"]["location"]["name"], "Unit A");
     for field in [
         "location { people { id } }",
         "location { sessions { id } }",
-        "primary { periods(first: 1) { edges { cursor } } }",
+        "periods(first: 1) { edges { cursor } }",
     ] {
         let response = run(
             &app,
             alice.clone(),
-            &format!(r#"{{ onCallRole(id: "{id}") {{ {field} }} }}"#),
+            &format!("{{ tallyViewer {{ member {{ {field} }} }} }}"),
         )
         .await;
         assert!(!response.errors.is_empty(), "a member reached {field}");

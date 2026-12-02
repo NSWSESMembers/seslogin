@@ -19,38 +19,24 @@ use xxhash_rust::xxh64::xxh64;
 
 use crate::app::App;
 use crate::app::HasDb;
-use crate::app::{HasRealtime, HasStorage};
+use crate::app::HasRealtime;
 use crate::auth::AuthInfo;
 use crate::badges;
 use crate::db;
-use crate::db::Handler;
 use crate::db::ListSessionsQuery;
+use crate::db::{Handler, KioskKeyStore, OAuthGrantStore, PasskeyStore};
 use crate::realtime;
 use crate::realtime::Handler as _;
 use crate::ses_api;
 use crate::trophies;
 
-use super::agenda_items::{self, AgendaItem};
 use super::audit_log::{self, AuditEntityType, AuditEntryConnection};
 use super::auth::{
     AuthGuard, AuthRequirement, can_write_location, require_location_access, require_person_access,
 };
-use super::calendar::{self, CalendarEvent};
 use super::dataloader::DatabaseLoader;
-use super::equipment::{self, Equipment};
-use super::location_share::{self, LocationShare};
-use super::map::{self, MapPin};
-use super::meetings::{self, Meeting};
-use super::notes::{self, Note};
-use super::notifications::{self, NotificationConnection};
-use super::on_call::{self, OnCallRole};
-use super::reservations::{self, EquipmentReservation};
 use super::self_sign_in::{self, SelfSignInStatus};
-use super::ses_details;
-use super::shared_contacts::{self, SharedContact};
 use super::tally;
-use super::tasks::{self, Task};
-use super::wifi::{self, WifiNetworks};
 use super::{CategoryId, LocationId, NitcEventId, PersonId, SessionId, UserId};
 
 async fn location_name_by_id_for_badges<A: App + HasDb + Send + Sync>(
@@ -187,24 +173,6 @@ impl<A: App + HasDb + Send + Sync + 'static> User<A> {
             .collect()
     }
 
-    /// The member this user acts as when signing in or out from the mobile app.
-    async fn person_id(&self) -> Option<ID> {
-        self.rec.person_id.clone().map(ID)
-    }
-
-    /// The member this user acts as, or null if none is set or it no longer exists.
-    async fn person(&self, ctx: &Context<'_>) -> Result<Option<Person<A>>> {
-        let Some(person_id) = self.rec.person_id.clone() else {
-            return Ok(None);
-        };
-        let loader = ctx.data_unchecked::<DataLoader<DatabaseLoader<A>>>();
-        Ok(loader
-            .load_one(PersonId(ID(person_id)))
-            .await
-            .map_err(|e| anyhow!("Failed to load person via DataLoader: {}", e))?
-            .flatten())
-    }
-
     async fn locations(&self, ctx: &Context<'_>) -> Result<Vec<Location<A>>> {
         if self.rec.is_super {
             // superusers have access to all locations, so fetch full list of locations
@@ -311,12 +279,40 @@ pub struct PasskeyInfo {
     pub last_used_at: Option<i64>,
 }
 
-/// A still-valid pending kiosk enrollment, surfaced to the admin SessionEnroll page so
-/// it can confirm the kiosk is still waiting before showing the enrollment form.
-#[derive(SimpleObject, Clone, Debug)]
-pub struct PendingEnrollmentKey {
-    pub fingerprint: String,
-    pub expires_at: i64,
+/// A device asking to be set up as a kiosk, surfaced to the admin SessionEnroll page so
+/// it can confirm the device is still waiting, and say what it is now, before showing
+/// the form.
+pub struct PendingEnrollmentKey<A: App + HasDb + Send + Sync> {
+    fingerprint: String,
+    expires_at: u64,
+    version: u64,
+    current_kiosk: Option<Session<A>>,
+}
+
+#[Object]
+impl<A: App + HasDb + Send + Sync + 'static> PendingEnrollmentKey<A> {
+    async fn fingerprint(&self) -> &str {
+        &self.fingerprint
+    }
+
+    /// When the device stops asking, unless it publishes its key again.
+    async fn expires_at(&self) -> i64 {
+        self.expires_at as i64
+    }
+
+    /// The device key's version: pass it back as `bindKioskDevice`'s
+    /// `expectedKeyVersion`, so a page left open after someone else set the device up
+    /// can't move it again.
+    async fn version(&self) -> i64 {
+        self.version as i64
+    }
+
+    /// The kiosk this computer is now, if it is one at a location you can see. A
+    /// computer that is a kiosk you can't see reads as no kiosk: scanning a QR code is
+    /// not a lookup tool for another location's kiosks.
+    async fn current_kiosk(&self) -> Option<&Session<A>> {
+        self.current_kiosk.as_ref()
+    }
 }
 
 /// An Ably `TokenRequest`, signed server-side, that a kiosk can hand straight
@@ -798,23 +794,6 @@ pub struct PersonBadgeProgress {
     pub target: Option<i64>,
 }
 
-/// A phone number the SES directory lists for a member.
-#[derive(SimpleObject, Clone, Debug)]
-pub struct PersonPhone {
-    pub number: String,
-    /// The directory's contact types for the number (Primary Telephone, SMS, ...).
-    pub types: Vec<String>,
-}
-
-/// A qualification SES records against a member.
-#[derive(SimpleObject, Clone, Debug)]
-pub struct CapabilityTag {
-    /// The SES capability tag id, as text.
-    pub id: String,
-    pub name: Option<String>,
-    pub description: Option<String>,
-}
-
 /// A directory entity (unit, cluster, team, section, ...) a member is assigned to.
 #[derive(SimpleObject, Clone, Debug)]
 pub struct PersonUnitAssignment {
@@ -823,49 +802,9 @@ pub struct PersonUnitAssignment {
     pub entity_code: Option<String>,
     /// The location this entity is, when it is one of ours.
     pub location_id: Option<ID>,
-    pub zone: Option<String>,
-    pub membership_type: Option<String>,
-    pub ranks: Vec<String>,
-    pub roles: Vec<String>,
-    pub positions: Vec<String>,
     /// Whether this is the member's primary location.
     pub is_primary: bool,
     pub updated_at: Option<i64>,
-}
-
-/// A unit's address from the SES directory.
-#[derive(SimpleObject, Clone, Debug)]
-pub struct LocationAddress {
-    pub line1: Option<String>,
-    pub line2: Option<String>,
-    pub suburb: Option<String>,
-    pub state: Option<String>,
-    pub postcode: Option<String>,
-    /// The whole address on one line, when the directory supplies it.
-    pub formatted: Option<String>,
-}
-
-impl From<&db::LocationAddress> for LocationAddress {
-    fn from(a: &db::LocationAddress) -> Self {
-        Self {
-            line1: a.line1.clone(),
-            line2: a.line2.clone(),
-            suburb: a.suburb.clone(),
-            state: a.state.clone(),
-            postcode: a.postcode.clone(),
-            formatted: a.formatted.clone(),
-        }
-    }
-}
-
-/// One of a unit's rescue accreditations from the SES API.
-#[derive(SimpleObject, Clone, Debug)]
-pub struct LocationAccreditation {
-    #[graphql(name = "type")]
-    pub accreditation_type: String,
-    pub status: Option<String>,
-    pub number: Option<String>,
-    pub note: Option<String>,
 }
 
 #[Object]
@@ -903,9 +842,8 @@ impl<A: App + HasDb + Send + Sync> Person<A> {
         &self.rec.email
     }
 
-    // The fields below are personal contact details and qualifications, so each one is
-    // limited to users and API tokens with access to any of the member's units (primary or
-    // secondary).
+    // The fields below are personal contact details, so each one is limited to users and
+    // API tokens with access to any of the member's units (primary or secondary).
     // This deliberately narrows the rule that `Person`'s own fields are unchecked (that
     // exists so a kiosk can show a visiting member from another unit): a kiosk never
     // needs these, so sessions are refused outright.
@@ -916,46 +854,6 @@ impl<A: App + HasDb + Send + Sync> Person<A> {
     async fn preferred_name(&self, ctx: &Context<'_>) -> Result<Option<String>> {
         require_person_access(ctx, &self.rec)?;
         Ok(self.rec.preferred_name.clone())
-    }
-
-    /// The member's mobile number from the SES directory (E.164). Same access as
-    /// `preferredName`.
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::UserOrApiToken)")]
-    async fn mobile(&self, ctx: &Context<'_>) -> Result<Option<String>> {
-        require_person_access(ctx, &self.rec)?;
-        Ok(self.rec.mobile.clone())
-    }
-
-    /// Every phone number the SES directory lists, mobile first. Same access as
-    /// `preferredName`.
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::UserOrApiToken)")]
-    async fn phones(&self, ctx: &Context<'_>) -> Result<Vec<PersonPhone>> {
-        require_person_access(ctx, &self.rec)?;
-        Ok(
-            ses_details::read_phones(&self.rec.id, self.rec.phones.as_deref())
-                .into_iter()
-                .map(|p| PersonPhone {
-                    number: p.number,
-                    types: p.types,
-                })
-                .collect(),
-        )
-    }
-
-    /// The member's SES qualifications, by id. Same access as `preferredName`.
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::UserOrApiToken)")]
-    async fn capability_tags(&self, ctx: &Context<'_>) -> Result<Vec<CapabilityTag>> {
-        require_person_access(ctx, &self.rec)?;
-        Ok(
-            ses_details::read_capability_tags(&self.rec.id, self.rec.capability_tags.as_deref())
-                .into_iter()
-                .map(|t| CapabilityTag {
-                    id: t.id.to_string(),
-                    name: t.name,
-                    description: t.description,
-                })
-                .collect(),
-        )
     }
 
     /// The SES directory entities the member is assigned to, primary first and then by
@@ -991,11 +889,6 @@ impl<A: App + HasDb + Send + Sync> Person<A> {
                 entity_name: u.entity_name,
                 entity_code: u.entity_code,
                 location_id: u.location_id.map(ID),
-                zone: u.zone,
-                membership_type: u.membership_type,
-                ranks: u.ranks,
-                roles: u.roles,
-                positions: u.positions,
                 is_primary: u.is_primary,
                 updated_at: u.updated_at.map(|t| t as i64),
             })
@@ -2149,15 +2042,10 @@ pub(super) async fn build_quick_pick<A: App + HasDb + Send + Sync + 'static>(
 mod leaderboard_rank_tests {
     use super::*;
     use crate::app::MyApp;
-    use crate::{mockdb, mockmail, mockqueue, mockrealtime, mockstorage};
+    use crate::{mockdb, mockmail, mockqueue, mockrealtime};
 
-    type TestApp = MyApp<
-        mockdb::Handler,
-        mockqueue::Handler,
-        mockmail::Handler,
-        mockrealtime::Handler,
-        mockstorage::Handler,
-    >;
+    type TestApp =
+        MyApp<mockdb::Handler, mockqueue::Handler, mockmail::Handler, mockrealtime::Handler>;
 
     fn ranks(badge_counts: &[i64]) -> Vec<i64> {
         let mut board: Vec<LocationBadgeLeaderboardEntry<TestApp>> = badge_counts
@@ -2537,20 +2425,6 @@ impl<A: App + HasDb + Send + Sync> Location<A> {
         Ok(self.rec.ses_details.code.clone())
     }
 
-    /// Latitude from the SES API. Same access as `code`.
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::UserOrApiToken)")]
-    async fn latitude(&self, ctx: &Context<'_>) -> Result<Option<f64>> {
-        require_location_access(ctx, &self.rec.id)?;
-        Ok(self.rec.ses_details.latitude)
-    }
-
-    /// Longitude from the SES API. Same access as `code`.
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::UserOrApiToken)")]
-    async fn longitude(&self, ctx: &Context<'_>) -> Result<Option<f64>> {
-        require_location_access(ctx, &self.rec.id)?;
-        Ok(self.rec.ses_details.longitude)
-    }
-
     /// The SES zone this unit is in, itself a location. Units only. Same access as
     /// `code`; the zone's own fields keep their own checks.
     #[graphql(guard = "AuthGuard::new(AuthRequirement::UserOrApiToken)")]
@@ -2572,56 +2446,6 @@ impl<A: App + HasDb + Send + Sync> Location<A> {
     async fn ses_directory_entity_id(&self, ctx: &Context<'_>) -> Result<Option<String>> {
         require_location_access(ctx, &self.rec.id)?;
         Ok(self.rec.directory_details.entity_id.clone())
-    }
-
-    /// The unit's street address from the directory. Same access as `code`.
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::UserOrApiToken)")]
-    async fn address(&self, ctx: &Context<'_>) -> Result<Option<LocationAddress>> {
-        require_location_access(ctx, &self.rec.id)?;
-        Ok(self.rec.directory_details.address.as_ref().map(Into::into))
-    }
-
-    /// The unit's postal address from the directory. Same access as `code`.
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::UserOrApiToken)")]
-    async fn postal_address(&self, ctx: &Context<'_>) -> Result<Option<LocationAddress>> {
-        require_location_access(ctx, &self.rec.id)?;
-        Ok(self
-            .rec
-            .directory_details
-            .postal_address
-            .as_ref()
-            .map(Into::into))
-    }
-
-    /// The unit's contact email from the directory. Same access as `code`.
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::UserOrApiToken)")]
-    async fn email(&self, ctx: &Context<'_>) -> Result<Option<String>> {
-        require_location_access(ctx, &self.rec.id)?;
-        Ok(self.rec.directory_details.email.clone())
-    }
-
-    /// The unit's contact phone from the directory. Same access as `code`.
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::UserOrApiToken)")]
-    async fn phone(&self, ctx: &Context<'_>) -> Result<Option<String>> {
-        require_location_access(ctx, &self.rec.id)?;
-        Ok(self.rec.directory_details.phone.clone())
-    }
-
-    /// The unit's rescue accreditations, sorted by type. Same access as `code`.
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::UserOrApiToken)")]
-    async fn accreditations(&self, ctx: &Context<'_>) -> Result<Vec<LocationAccreditation>> {
-        require_location_access(ctx, &self.rec.id)?;
-        Ok(
-            ses_details::read_accreditations(&self.rec.id, self.rec.accreditations.as_deref())
-                .into_iter()
-                .map(|a| LocationAccreditation {
-                    accreditation_type: a.accreditation_type,
-                    status: a.status,
-                    number: a.number,
-                    note: a.note,
-                })
-                .collect(),
-        )
     }
 
     async fn created_at(&self) -> i64 {
@@ -3783,12 +3607,11 @@ impl<A: App + HasDb + Send + Sync + 'static> Session<A> {
         }
 
         let app = ctx.data_unchecked::<Arc<A>>();
-        let pending = app
-            .db()
-            .get_ephemeral_state(&crate::session_key::enroll_state_id(fingerprint))
-            .await?;
-        Ok(pending
-            .is_some_and(|s| s.kind == crate::session_key::ENROLL_STATE_KIND && s.expires_at > now))
+        Ok(
+            crate::session_key::pending_request_expiry(app.db(), fingerprint, now)
+                .await?
+                .is_some(),
+        )
     }
 
     async fn created_at(&self) -> Option<i64> {
@@ -4082,7 +3905,7 @@ fn make_ses_client() -> Result<ses_api::SesClient> {
 }
 
 #[Object]
-impl<A: App + HasDb + HasRealtime + HasStorage + Send + Sync + 'static> QueryRoot<A> {
+impl<A: App + HasDb + HasRealtime + Send + Sync + 'static> QueryRoot<A> {
     /// Build and deployment information about this API server.
     ///
     /// Deliberately unauthenticated — the only root field that is. The home page is
@@ -4319,115 +4142,6 @@ impl<A: App + HasDb + HasRealtime + HasStorage + Send + Sync + 'static> QueryRoo
         .await
     }
 
-    /// One task, open or completed; null if it does not exist or was deleted.
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::Member)")]
-    async fn task(&self, ctx: &Context<'_>, id: ID) -> Result<Option<Task<A>>> {
-        tasks::task(ctx, &id).await
-    }
-
-    /// One note; null if it does not exist or was deleted.
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::Member)")]
-    async fn note(&self, ctx: &Context<'_>, id: ID) -> Result<Option<Note<A>>> {
-        notes::note(ctx, &id).await
-    }
-
-    /// One piece of equipment; null if it does not exist or was deleted.
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::Member)")]
-    async fn equipment(&self, ctx: &Context<'_>, id: ID) -> Result<Option<Equipment<A>>> {
-        equipment::equipment(ctx, &id).await
-    }
-
-    /// One equipment reservation; null if it does not exist or was deleted.
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::Member)")]
-    async fn equipment_reservation(
-        &self,
-        ctx: &Context<'_>,
-        id: ID,
-    ) -> Result<Option<EquipmentReservation<A>>> {
-        reservations::reservation(ctx, &id).await
-    }
-
-    /// One map pin; null if it does not exist or was deleted.
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::Member)")]
-    async fn map_pin(&self, ctx: &Context<'_>, id: ID) -> Result<Option<MapPin<A>>> {
-        map::map_pin(ctx, &id).await
-    }
-
-    /// One calendar event; null if it does not exist or was deleted.
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::Member)")]
-    async fn calendar_event(&self, ctx: &Context<'_>, id: ID) -> Result<Option<CalendarEvent<A>>> {
-        calendar::calendar_event(ctx, &id).await
-    }
-
-    /// One meeting (Agendas); null if it does not exist or was deleted.
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::Member)")]
-    async fn meeting(&self, ctx: &Context<'_>, id: ID) -> Result<Option<Meeting<A>>> {
-        meetings::meeting(ctx, &id).await
-    }
-
-    /// One agenda item (Agendas topic); null if it does not exist or was deleted.
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::Member)")]
-    async fn agenda_item(&self, ctx: &Context<'_>, id: ID) -> Result<Option<AgendaItem<A>>> {
-        agenda_items::agenda_item(ctx, &id).await
-    }
-
-    /// The caller's own location share while it still shows (until 7 minutes after its
-    /// latest position); null otherwise.
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::Member)")]
-    async fn my_location_share(&self, ctx: &Context<'_>) -> Result<Option<LocationShare<A>>> {
-        location_share::my_location_share(ctx).await
-    }
-
-    /// The caller's in-app notifications, newest first. `unreadOnly` lists just the ones
-    /// not yet read. At most 200 per page, 50 by default; a notification about a location
-    /// the caller can no longer access is left out.
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::Member)")]
-    async fn my_notifications(
-        &self,
-        ctx: &Context<'_>,
-        first: Option<i32>,
-        after: Option<String>,
-        unread_only: Option<bool>,
-    ) -> Result<NotificationConnection> {
-        notifications::my_notifications::<A>(ctx, first, after, unread_only).await
-    }
-
-    /// How many notifications the caller has unread, counting no further than 100 (show
-    /// "99+" above 99).
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::Member)")]
-    async fn my_unread_notification_count(&self, ctx: &Context<'_>) -> Result<i32> {
-        notifications::my_unread_notification_count::<A>(ctx).await
-    }
-
-    /// The WiFi networks, with their passwords, for members signed in to Tally (its
-    /// WiFi app). Never for users on their own, kiosks or API tokens. `networks` is null when `knownVersion` is
-    /// already current.
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::Member)")]
-    async fn wifi_networks(&self, known_version: Option<String>) -> Result<WifiNetworks> {
-        wifi::wifi_networks(known_version.as_deref())
-    }
-
-    /// One on-call role; null if it does not exist or was deleted.
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::Member)")]
-    async fn on_call_role(&self, ctx: &Context<'_>, id: ID) -> Result<Option<OnCallRole<A>>> {
-        on_call::on_call_role(ctx, &id).await
-    }
-
-    /// The statewide contacts added by hand (the SOC, the EAP, peer support, …), by name.
-    /// Every member signed in to Tally may read them; only super users change them. A
-    /// unit's own are `TallyLocation.sharedContacts`.
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::Member)")]
-    async fn state_contacts(&self, ctx: &Context<'_>) -> Result<Vec<SharedContact<A>>> {
-        shared_contacts::state_contacts(ctx).await
-    }
-
-    /// One shared contact, a unit's or statewide; null if it does not exist or was
-    /// deleted.
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::Member)")]
-    async fn shared_contact(&self, ctx: &Context<'_>, id: ID) -> Result<Option<SharedContact<A>>> {
-        shared_contacts::shared_contact(ctx, &id).await
-    }
-
     #[graphql(guard = "AuthGuard::new(AuthRequirement::Authenticated)")]
     async fn session(
         &self,
@@ -4520,10 +4234,8 @@ impl<A: App + HasDb + HasRealtime + HasStorage + Send + Sync + 'static> QueryRoo
             .map_err(|e| anyhow!("Invalid public key: {e:#}"))?;
         let app = ctx.data_unchecked::<Arc<A>>();
         let now = crate::clock::now_sec();
-        app.db()
-            .get_ephemeral_state(&crate::session_key::enroll_state_id(&fingerprint))
+        crate::session_key::pending_request_expiry(app.db(), &fingerprint, now)
             .await?
-            .filter(|s| s.kind == crate::session_key::ENROLL_STATE_KIND && s.expires_at > now)
             .ok_or_else(|| anyhow!("No pending enrollment for this key"))?;
         let token = app
             .realtime()
@@ -4545,29 +4257,48 @@ impl<A: App + HasDb + HasRealtime + HasStorage + Send + Sync + 'static> QueryRoo
         crate::toolbox::Config::from_env().is_some()
     }
 
-    /// Look up a pending kiosk enrollment by its key fingerprint (from the QR code).
-    /// Returns `None` if it never existed or has expired — the admin SessionEnroll page
-    /// uses this to tell the operator to rescan.
-    ///
-    /// Deliberately says nothing about the kiosk this device may already be enrolled as:
-    /// scanning a QR code is not a lookup tool for another location's kiosks.
+    /// Look up a device asking to be set up as a kiosk, by its key fingerprint (from the
+    /// QR code). Returns `None` if it never asked or has stopped — the admin
+    /// SessionEnroll page uses this to tell the operator to rescan.
     #[graphql(guard = "AuthGuard::new(AuthRequirement::User)")]
     async fn pending_enrollment_key(
         &self,
         ctx: &Context<'_>,
         fingerprint: String,
-    ) -> Result<Option<PendingEnrollmentKey>> {
+    ) -> Result<Option<PendingEnrollmentKey<A>>> {
         let app = ctx.data_unchecked::<Arc<A>>().clone();
         let now = crate::clock::now_sec();
-        let state_id = crate::session_key::enroll_state_id(&fingerprint);
-        let pending = app
+        let row = app
             .db()
-            .get_ephemeral_state(&state_id)
+            .get_kiosk_key(&fingerprint)
             .await?
-            .filter(|s| s.kind == crate::session_key::ENROLL_STATE_KIND && s.expires_at > now);
-        Ok(pending.map(|s| PendingEnrollmentKey {
+            .filter(|row| row.is_requested(now));
+        let Some(row) = row else {
+            // Only the old record says it's asking (and logs that as drift). It can't be
+            // bound, but the page says so when the admin tries rather than claiming the
+            // device has stopped asking.
+            let expires_at =
+                crate::session_key::pending_request_expiry(app.db(), &fingerprint, now).await?;
+            return Ok(expires_at.map(|expires_at| PendingEnrollmentKey {
+                fingerprint,
+                expires_at,
+                version: 0,
+                current_kiosk: None,
+            }));
+        };
+        let current_kiosk = match row.session_id.as_deref() {
+            Some(id) => app.db().get_session_consistent(id).await?.filter(|s| {
+                s.is_live()
+                    && s.key_fingerprint.as_deref() == Some(fingerprint.as_str())
+                    && require_location_access(ctx, &s.location_id).is_ok()
+            }),
+            None => None,
+        };
+        Ok(Some(PendingEnrollmentKey {
+            expires_at: row.request_expires_at.unwrap_or(0),
+            version: row.version,
+            current_kiosk: current_kiosk.map(Session::new),
             fingerprint,
-            expires_at: s.expires_at as i64,
         }))
     }
 
@@ -4751,6 +4482,18 @@ impl<A: App + HasDb + HasRealtime + HasStorage + Send + Sync + 'static> QueryRoo
         let ses_client = make_ses_client()?;
         let types = ses_client.fetch_participant_types_cached().await?;
         Ok((*types).clone())
+    }
+
+    /// A member's own settings, for their member settings page, by the `slms_` token
+    /// from a reminder email or from signing in with a code. Needs no sign-in: the
+    /// token is the credential, and fails with `UNAUTHENTICATED` once it has expired.
+    async fn member_settings(
+        &self,
+        ctx: &Context<'_>,
+        token: String,
+    ) -> Result<super::member_settings::MemberSettings> {
+        let app = ctx.data_unchecked::<Arc<A>>();
+        super::member_settings::settings(&**app, &token).await
     }
 
     /// Check the link the Tally sign-in page was opened with: a member sign-in client

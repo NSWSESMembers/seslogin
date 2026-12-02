@@ -36,25 +36,18 @@ const person = {
   registrationNumber: "10000002",
   sesApiPersonId: "55",
   email: "bob@example.com",
-  mobile: "+61400000123",
-  phones: [
-    { number: "+61400000123", types: ["SMS"] },
-    { number: "+61255500142", types: ["Home Telephone"] },
-  ],
-  capabilityTags: [
-    { id: "1", name: "First Aid", description: "Provide first aid" },
-  ],
   units: [
     {
       entityId: "9",
       entityName: "Test A Unit",
       entityCode: "TST-A",
-      zone: "Test Zone",
-      membershipType: "Member",
-      ranks: ["Team Leader"],
-      roles: ["Operator"],
-      positions: [],
       isPrimary: true,
+    },
+    {
+      entityId: "10",
+      entityName: "Test B Unit",
+      entityCode: null,
+      isPrimary: false,
     },
   ],
 };
@@ -74,18 +67,17 @@ describe("MemberDetailsDialog", () => {
     expect(
       screen.getByRole("link", { name: "bob@example.com" }),
     ).toHaveAttribute("href", "mailto:bob@example.com");
+    for (const gone of ["Mobile", "Other phones"]) {
+      expect(screen.queryByText(gone)).not.toBeInTheDocument();
+    }
     expect(
-      screen.getByRole("link", { name: "+61400000123" }),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByRole("link", { name: "+61255500142" }),
-    ).toBeInTheDocument();
-    expect(screen.getByText("(Home Telephone)")).toBeInTheDocument();
-    expect(screen.getByText("First Aid")).toBeInTheDocument();
-    expect(screen.getByText("Test A Unit")).toBeInTheDocument();
-    expect(screen.getByText("Primary")).toBeInTheDocument();
-    expect(screen.getByText("Team Leader")).toBeInTheDocument();
-    expect(screen.queryByText("Positions")).not.toBeInTheDocument();
+      screen.queryByRole("link", { name: /^\+61/ }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText("Qualifications")).not.toBeInTheDocument();
+    const units = screen.getAllByRole("listitem");
+    expect(units.at(-2)).toHaveTextContent("Test A Unit (TST-A)Primary");
+    expect(units.at(-1)).toHaveTextContent(/^Test B Unit$/);
+    expect(screen.getAllByText("Primary")).toHaveLength(1);
 
     fireEvent.click(screen.getByRole("button", { name: "Close" }));
     expect(onClose).toHaveBeenCalledTimes(1);
@@ -101,7 +93,7 @@ describe("MemberDetailsDialog", () => {
       />,
       { Person: () => person },
     );
-    await screen.findByText("First Aid");
+    await screen.findByText("Test B Unit");
     fireEvent.keyDown(document, { key: "Escape" });
     expect(onClose).toHaveBeenCalledTimes(1);
   });
@@ -118,17 +110,13 @@ describe("MemberDetailsDialog", () => {
           ...person,
           preferredName: null,
           email: null,
-          mobile: null,
-          phones: [],
-          capabilityTags: [],
           units: [],
         }),
       },
     );
-    expect(await screen.findByText("Qualifications")).toBeInTheDocument();
-    expect(screen.getAllByText("None recorded")).toHaveLength(2);
+    expect(await screen.findByText("Units")).toBeInTheDocument();
+    expect(screen.getAllByText("None recorded")).toHaveLength(1);
     expect(screen.queryByText(/prefers/)).not.toBeInTheDocument();
-    expect(screen.queryByText("Other phones")).not.toBeInTheDocument();
     expect(screen.queryByText(/null/)).not.toBeInTheDocument();
   });
 });
@@ -138,28 +126,7 @@ const location = {
   name: "Test A Unit",
   sesApiHeadquartersId: "900001",
   code: "TST-A",
-  latitude: -33.5,
-  longitude: 151.25,
   sesDirectoryEntityId: "70001",
-  address: {
-    line1: "1 Example Street",
-    line2: null,
-    suburb: "Exampleville",
-    state: "NSW",
-    postcode: "2000",
-    formatted: null,
-  },
-  postalAddress: null,
-  email: "unit@example.com",
-  phone: "02 5550 0100",
-  accreditations: [
-    {
-      type: "Flood Rescue",
-      status: "Accredited",
-      number: "FR-1",
-      note: null,
-    },
-  ],
 };
 
 describe("LocationDetailsDialog", () => {
@@ -177,17 +144,21 @@ describe("LocationDetailsDialog", () => {
           path?.at(-1) === "zone" ? { name: "Test Zone" } : location,
       },
     );
-    expect(
-      await screen.findByText("1 Example Street, Exampleville NSW 2000"),
-    ).toBeInTheDocument();
-    expect(screen.getByText("TST-A")).toBeInTheDocument();
+    expect(await screen.findByText("TST-A")).toBeInTheDocument();
     expect(screen.getByText("Test Zone")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "-33.5, 151.25" })).toHaveAttribute(
-      "href",
-      "https://www.google.com/maps?q=-33.5,151.25",
-    );
-    expect(screen.getByText("Flood Rescue")).toBeInTheDocument();
-    expect(screen.getByText(/FR-1/)).toBeInTheDocument();
+    expect(screen.getByText("900001")).toBeInTheDocument();
+    expect(screen.getByText("70001")).toBeInTheDocument();
+    for (const gone of [
+      "Coordinates",
+      "Address",
+      "Postal address",
+      "Email",
+      "Phone",
+      "Accreditations",
+    ]) {
+      expect(screen.queryByText(gone)).not.toBeInTheDocument();
+    }
+    expect(screen.queryByRole("link")).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Close" }));
     expect(onClose).toHaveBeenCalledTimes(1);
@@ -205,20 +176,12 @@ describe("LocationDetailsDialog", () => {
           ...location,
           code: null,
           zone: null,
-          latitude: null,
-          longitude: null,
-          address: null,
-          email: null,
-          phone: null,
-          accreditations: [],
+          sesDirectoryEntityId: null,
         }),
       },
     );
-    expect(await screen.findByText("Accreditations")).toBeInTheDocument();
-    expect(screen.getByText("None recorded")).toBeInTheDocument();
-    expect(
-      screen.queryByRole("link", { name: /maps/ }),
-    ).not.toBeInTheDocument();
+    expect(await screen.findByText("Code")).toBeInTheDocument();
+    expect(screen.getAllByText("—")).toHaveLength(3);
     expect(screen.queryByText(/null/)).not.toBeInTheDocument();
   });
 });

@@ -29,10 +29,13 @@ sign in to the admin dashboard on).
 
    ![The kiosk setup screen with its QR code highlighted](../screenshots/kiosk-qr.png "The kiosk waiting to be set up.")
 
-2. Scan the QR code with your phone's camera. It opens the setup page for this
-   kiosk — sign in if you're asked to.
-3. Choose your unit under **Location**, and give the kiosk a **Name** that says
-   where it is, such as "Front desk" or "Training room".
+2. Scan the QR code with your phone's camera. It opens **Set up this computer**
+   — sign in if you're asked to. The page says what the computer is now: for a
+   computer that's new to SESLogin, "This computer isn't a kiosk at any of your
+   units".
+3. Leave **New kiosk** chosen. Choose your unit under **Location**, and give the
+   kiosk a **Name** that says where it is, such as "Front desk" or "Training
+   room".
 
    ![The setup page on a phone, with the Location and Name fields highlighted](../screenshots/kiosk-enrol.png "On your phone: choose the unit and name the kiosk.")
 
@@ -77,19 +80,14 @@ You choose these when you set a kiosk up, and can change them later with
   Workshop - Participant come first and Workshop - Trainer, Trainer and Assessor
   last, so people who are unsure aren't steered into the instructor groups. On a
   touch kiosk, tapping the box brings up the keyboard.
-- **Confirm visitors** (on unless you turn it off): before signing in a visitor
-  (a member who doesn't belong to your unit), the kiosk shows their name and
-  primary unit and asks "Are you …?".
-  Most mistyped SES IDs belong to someone at another unit, so this stops people
-  signing in as the wrong person. Members of your own unit, including those whose
-  primary unit is another one but who also volunteer at yours, are signed in
-  straight away, as usual.
 - **Badges** (beta): counts sign-ins and sign-outs at this kiosk towards
   members' badges, and shows a member any badge they've just earned, and any of the
   unit's trophies they've taken or lost since their last scan. Only offered
   when your unit has badges turned on, which SESLogin's administrators do for
-  you; it counts only for members who belong to a unit that has them on too. The kiosk guide
-  lists [every badge and how to earn it](../kiosk/badges.md).
+  you; it counts only for members who belong to a unit that has them on too. If your
+  unit doesn't have badges turned on, members visiting from a unit that does still
+  collect their Passport Stamps and distance badges when they sign in at your
+  kiosks, which don't show them. The kiosk guide lists [every badge and how to earn it](../kiosk/badges.md).
 
 ### Other settings
 
@@ -120,9 +118,11 @@ they arrived, and they can then correct the times before signing back in.
 
 Members from other units can sign in at your kiosks. Their time appears in your
 unit's activity, with their unit shown under their name ("Visiting from" for a
-visitor, who doesn't belong to your unit). Unless you've turned
-[Confirm visitors](#options) off, the kiosk asks them to confirm who they are
-first.
+visitor, who doesn't belong to your unit). Before signing a visitor in, the
+kiosk shows their name and primary unit and asks "Are you …?". Most mistyped SES
+IDs belong to someone at another unit, so this stops people signing in as the
+wrong person. Members of your own unit, including those whose primary unit is
+another one but who also volunteer at yours, are signed in straight away.
 
 The [kiosk guide](../kiosk/quick-start.md) explains all this for members. Point
 your unit at it: it's at **/guide/kiosk** on the SESLogin site, and the home
@@ -145,15 +145,38 @@ Only Admins can add, change or delete kiosks.
 ### When a kiosk expires
 
 A kiosk that hasn't been in touch for **two weeks** expires — usually because
-the computer was switched off or the browser closed. To bring it back, switch the
-kiosk on and wait for it to show its QR code, then press **Reactivate** next to
-it on the **Kiosks** page.
+the computer was switched off or the browser closed. It's marked **Expired** on
+the **Kiosks** page. To bring it back, switch the kiosk on, wait for it to show
+its QR code, and scan the code with your phone. **Set up this computer** says
+"This computer is the kiosk …" with that kiosk already chosen under **An existing
+kiosk**. Press **Bring kiosk back**, and the kiosk carries on within a few
+seconds with its name and settings.
 
-You have **two more weeks** to reactivate it. After that the kiosk is retired: it
+You have **two more weeks** to bring it back. After that the kiosk is retired: it
 disappears from the **Kiosks** page (the [audit log](audit-log.md) records it),
 and the computer has to be [set up again](#setting-up-a-kiosk). Very old kiosks
 set up with a six-digit setup code (rather than a QR code) can't be reactivated
 at all — set them up again instead.
+
+### When a working kiosk shows its QR code again
+
+If you scan a kiosk's QR code and **Set up this computer** says "This computer
+isn't a kiosk at any of your units", the computer has lost what tied it to the
+kiosk. This happens when the browser's data is cleared (by a browser or system
+update, a privacy setting, or a different browser profile), or when the browser
+opens a different address for SESLogin.
+
+Choose **An existing kiosk**, then the unit and the kiosk this computer was. Each
+kiosk says where it stands: **online on another computer**, **offline since** a
+date, or **no computer**. Press **Use this computer** and confirm. The kiosk keeps
+its name and settings, and switches over by itself within a few seconds. If
+another computer is still using that kiosk, it's disconnected and shows its QR
+code, so check you've picked the right one. If the kiosk or the computer was
+changed while you were choosing (someone else set it up first, for example),
+SESLogin says so and shows them as they are now so you can check before trying
+again.
+
+To stop it happening again, see [Keeping a kiosk running](#keeping-a-kiosk-running).
 
 ### If the kiosk says its clock is wrong
 
@@ -184,7 +207,11 @@ don't need it, or leave it: it's removed automatically after two weeks.
 - Set the computer to set its time automatically. A kiosk whose clock is more
   than five minutes out can't sign anyone in or out (see
   [If the kiosk says its clock is wrong](#if-the-kiosk-says-its-clock-is-wrong)).
-- Make the browser open the SESLogin kiosk page when the computer starts.
+- Make the browser open the SESLogin kiosk page when the computer starts, at
+  exactly the address the kiosk was set up on. The kiosk is tied to that address
+  in that browser, so another address or browser shows a QR code again.
+- Don't let the browser clear its data when it closes, and don't use a private
+  (InPrivate or Incognito) or guest window. Clearing it unties the kiosk.
 - On Windows, Chrome has a kiosk mode that runs full-screen with no browser
   controls — [this guide](https://superuser.com/a/1363172) explains how.
 - On a Raspberry Pi, [FullPageOS](https://github.com/guysoft/FullPageOS/) boots
