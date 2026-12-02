@@ -227,10 +227,6 @@ resource "aws_dynamodb_table" "test_session" {
     name = "active"
     type = "N"
   }
-  attribute {
-    name = "key_fingerprint"
-    type = "S"
-  }
 
   global_secondary_index {
     name = "active-location_id-index"
@@ -243,14 +239,6 @@ resource "aws_dynamodb_table" "test_session" {
       key_type       = "RANGE"
     }
     projection_type = "ALL"
-  }
-  global_secondary_index {
-    name = "key_fingerprint-index"
-    key_schema {
-      attribute_name = "key_fingerprint"
-      key_type       = "HASH"
-    }
-    projection_type = "KEYS_ONLY"
   }
 }
 

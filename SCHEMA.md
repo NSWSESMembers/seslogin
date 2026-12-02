@@ -220,27 +220,23 @@ The `start_time` sort key across the location/person GSIs means DynamoDB returns
 
 Kiosk sessions. Every kiosk enrols by QR code and holds a key: `key_fingerprint` and `key_expires_at`, with the key's public half on its `kiosk_key` row. It authenticates each request by signature (`SLKey`, see `api/src/session_key.rs`). Kiosks once set up with the removed 6-digit setup code ran on a session JWT. They converted themselves to key auth before JWTs were refused, and `cli session purge-legacy` (since removed) soft-deleted the rest.
 
-| Attribute         | Type | Role                                                                  |
-| ----------------- | ---- | --------------------------------------------------------------------- |
-| `id`              | S    | Hash key (PK)                                                         |
-| `active`          | N    | GSI hash key — present (`1`) on live sessions, absent on deleted ones |
-| `location_id`     | S    | GSI sort key                                                          |
-| `key_fingerprint` | S    | GSI hash key — present only while a session holds a key               |
+| Attribute     | Type | Role                                                                  |
+| ------------- | ---- | --------------------------------------------------------------------- |
+| `id`          | S    | Hash key (PK)                                                         |
+| `active`      | N    | GSI hash key — present (`1`) on live sessions, absent on deleted ones |
+| `location_id` | S    | GSI sort key                                                          |
 
 **GSIs:**
 
-| GSI                        | Hash key          | Sort key      | Projection | Purpose                                                                                  |
-| -------------------------- | ----------------- | ------------- | ---------- | ---------------------------------------------------------------------------------------- |
-| `active-location_id-index` | `active`          | `location_id` | ALL        | Admin UI and CLI: list a location's sessions                                             |
-| `key_fingerprint-index`    | `key_fingerprint` | —             | KEYS_ONLY  | Nothing: the `kiosk_key` table replaced it. Dropped by plans/kiosk-key-binding.md phase 4 |
+| GSI                        | Hash key | Sort key      | Projection | Purpose                                      |
+| -------------------------- | -------- | ------------- | ---------- | -------------------------------------------- |
+| `active-location_id-index` | `active` | `location_id` | ALL        | Admin UI and CLI: list a location's sessions |
 
-Both are sparse: a row is in an index only while it has that index's hash key attribute.
+The index is sparse: a row is in it only while it has `active`.
 
 `active` is set to `1` on creation and **removed** on soft-delete, so a deleted session disappears from `active-location_id-index` with no filter expression. Membership in that index is _not_ the same as being usable, though. Rows that can no longer authenticate keep `active` (see the lifecycle table below), so every caller that means "a working kiosk" must also check `Session::is_live` and `key_expires_at`.
 
-`key_fingerprint-index` is no longer read. Kiosk sign-in and set-up find a key's session through its `kiosk_key` row, which, unlike a GSI, is unique and can be read strongly consistent.
-
-There is no `code-index`, `active-super-index` or `legacy_id-index`. Setup codes and super-sessions are gone, and v1 IDs are no longer looked up. `legacy_id` is still _stored_ on rows migrated from v1, but nothing indexes or reads it. A `code` attribute may linger on old rows, but nothing reads it.
+There is no `key_fingerprint-index`: kiosk sign-in and set-up find a key's session through its `kiosk_key` row, which, unlike a GSI, is unique and can be read strongly consistent (plans/kiosk-key-binding.md). Nor is there a `code-index`, `active-super-index` or `legacy_id-index`. Setup codes and super-sessions are gone, and v1 IDs are no longer looked up. `legacy_id` is still _stored_ on rows migrated from v1, but nothing indexes or reads it. A `code` attribute may linger on old rows, but nothing reads it.
 
 **Non-obvious attributes:**
 
@@ -261,13 +257,13 @@ There is no `code-index`, `active-super-index` or `legacy_id-index`. Setup codes
 
 **Lifecycle and index membership:**
 
-| State        | How it gets there                                               | `active-location_id-index` | `key_fingerprint-index` | Can authenticate                            | Unusable since                            |
-| ------------ | --------------------------------------------------------------- | -------------------------- | ----------------------- | ------------------------------------------- | ----------------------------------------- |
-| Live key     | Enrolled, and the kiosk checked in within 14 days               | yes                        | yes                     | yes                                         | —                                         |
-| Expired key  | No contact for 14 days                                          | yes                        | yes                     | no, but an admin can reactivate it          | `key_expires_at`                          |
-| Released key | Its device re-enrolled as another session (`ReleaseKey`)        | yes                        | —                       | no, never again                             | `key_released_at`                         |
-| Deleted      | An admin deleted it (`Delete` removes `active` and keys)        | —                          | —                       | no                                          | `updated_at`                              |
-| Retired      | Unusable for more than 14 days (`Retire`, see `session_retire`) | —                          | —                       | no                                          | (`retired_at` records when it was hidden) |
+| State        | How it gets there                                               | `active-location_id-index` | Can authenticate                            | Unusable since                            |
+| ------------ | --------------------------------------------------------------- | -------------------------- | ------------------------------------------- | ----------------------------------------- |
+| Live key     | Enrolled, and the kiosk checked in within 14 days               | yes                        | yes                                         | —                                         |
+| Expired key  | No contact for 14 days                                          | yes                        | no, but an admin can reactivate it          | `key_expires_at`                          |
+| Released key | Its device re-enrolled as another session (`ReleaseKey`)        | yes                        | no, never again                             | `key_released_at`                         |
+| Deleted      | An admin deleted it (`Delete` removes `active` and keys)        | —                          | no                                          | `updated_at`                              |
+| Retired      | Unusable for more than 14 days (`Retire`, see `session_retire`) | —                          | no                                          | (`retired_at` records when it was hidden) |
 
 **Known gaps (from a prod scan on 2026-10-15, before the setup-code kiosks were converted or purged):**
 
