@@ -126,6 +126,8 @@ async fn a_badge_and_a_trophy_are_mailed_once() {
     assert_eq!(sent.len(), 1, "{sent:?}");
     assert_eq!(sent[0].to, "alice@seslogin.test");
     assert!(sent[0].html);
+    let text = sent[0].text.as_deref().expect("a plain-text part");
+    assert!(text.contains("Congratulations, Alice!"), "{text}");
     assert_eq!(
         sent[0].subject,
         "Congratulations! You earned a new badge and a trophy"

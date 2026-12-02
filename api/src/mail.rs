@@ -46,15 +46,12 @@ pub trait Handler: Sync {
         content: &str,
     ) -> impl Future<Output = Result<()>> + Send;
 
-    fn send_html(
-        &self,
-        to: &str,
-        subject: &str,
-        html: &str,
-    ) -> impl Future<Output = Result<()>> + Send;
-
     /// One message carrying both an HTML and a plain-text body; the recipient's mail
     /// client shows whichever it prefers.
+    ///
+    /// This is the only way to send HTML. There is deliberately no HTML-only
+    /// method: spam filters (Mimecast among them) count a message with no
+    /// plain-text alternative against it.
     fn send_multipart(
         &self,
         to: &str,
