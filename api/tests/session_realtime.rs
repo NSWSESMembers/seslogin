@@ -1,6 +1,6 @@
 //! The session mutations tell the affected kiosk over its own session channel:
 //! `updateSession` publishes `session.updated` with the session's new name, config
-//! and version; `deleteSession`, and `enrollSession` releasing a key from the
+//! and version; `deleteSession`, and `bindKioskDevice` releasing a key from the
 //! session that held it, publish `session.changed` so the kiosk refetches.
 //!
 //! Uses the shared `FakeDb` (`tests/common/mod.rs`) and runs real GraphQL documents
@@ -16,7 +16,7 @@ use async_graphql::Request;
 use common::{FakeDb, fake_app, seed_location, seed_user};
 use seslogin::app::MyApp;
 use seslogin::auth::AuthInfo;
-use seslogin::db::{self, Handler as _};
+use seslogin::db;
 use seslogin::graphql;
 use seslogin::mockmail;
 use seslogin::mockqueue;
@@ -61,7 +61,6 @@ fn session(id: &str, location_id: &str, key_fingerprint: Option<&str>) -> db::Se
         client_info_updated_at: None,
         config: serde_json::Map::new(),
         healthcheck_url: None,
-        public_key: key_fingerprint.map(|_| "pk".to_string()),
         key_fingerprint: key_fingerprint.map(str::to_string),
         key_expires_at: key_fingerprint.map(|_| u64::MAX),
         key_released_at: None,
@@ -97,6 +96,20 @@ async fn run(app: &Arc<TestApp>, auth: AuthInfo, query: &str) -> async_graphql::
 fn json(response: &async_graphql::Response) -> serde_json::Value {
     assert!(response.errors.is_empty(), "{:?}", response.errors);
     response.data.clone().into_json().unwrap()
+}
+
+/// `bindKioskDevice` setting the device up as a new kiosk at `location_id`.
+fn bind_new(fingerprint: &str, key_version: u64, location_id: &str) -> String {
+    format!(
+        r#"mutation {{ bindKioskDevice(keyFingerprint: "{fingerprint}", expectedKeyVersion: {key_version}, target: {{ new: {{ locationId: "{location_id}", name: "New" }} }}) {{ id }} }}"#
+    )
+}
+
+/// `bindKioskDevice` moving kiosk `id`, at `version`, to the device.
+fn bind_existing(fingerprint: &str, key_version: u64, id: &str, version: u64) -> String {
+    format!(
+        r#"mutation {{ bindKioskDevice(keyFingerprint: "{fingerprint}", expectedKeyVersion: {key_version}, target: {{ existing: {{ id: "{id}", expectedVersion: {version} }} }}) {{ id name keyFingerprint }} }}"#
+    )
 }
 
 #[tokio::test]
@@ -196,13 +209,8 @@ async fn re_enrolling_a_live_kiosk_tells_its_old_session_to_refetch() {
     app.db.bind_key_row("fp1", "sess-old");
     app.db.device_asking("fp1", "pk");
 
-    let response = run(
-        &app,
-        auth(&["loc-b"], &[]),
-        r#"mutation { enrollSession(name: "New", locationId: "loc-b", keyFingerprint: "fp1") { id } }"#,
-    )
-    .await;
-    let new_id = json(&response)["enrollSession"]["id"]
+    let response = run(&app, auth(&["loc-b"], &[]), &bind_new("fp1", 1, "loc-b")).await;
+    let new_id = json(&response)["bindKioskDevice"]["id"]
         .as_str()
         .unwrap()
         .to_string();
@@ -248,18 +256,18 @@ async fn replacing_a_kiosks_device_moves_the_new_key_onto_it() {
     let response = run(
         &app,
         auth(&["loc-a"], &[]),
-        r#"mutation { replaceSessionDevice(id: "sess-old", keyFingerprint: "fp-new", expectedVersion: 1) { id name keyFingerprint } }"#,
+        &bind_existing("fp-new", 1, "sess-old", 1),
     )
     .await;
     assert_eq!(
-        json(&response)["replaceSessionDevice"],
+        json(&response)["bindKioskDevice"],
         serde_json::json!({"id": "sess-old", "name": "Front desk", "keyFingerprint": "fp-new"})
     );
 
     let sessions = app.db.sessions.lock().unwrap();
     assert_eq!(
-        sessions["sess-old"].public_key.as_deref(),
-        Some("pk-fp-new")
+        sessions["sess-old"].key_fingerprint.as_deref(),
+        Some("fp-new")
     );
     assert_eq!(sessions["sess-dup"].key_fingerprint, None);
     assert!(sessions["sess-dup"].key_released_at.is_some());
@@ -292,14 +300,12 @@ async fn replacing_a_kiosks_device_needs_admin_at_its_location() {
         "sess-old".to_string(),
         session("sess-old", "loc-a", Some("fp-old")),
     );
+    app.db.bind_key_row("fp-old", "sess-old");
+    // The device is asking, so what refuses the caller is their access.
+    app.db.device_asking("fp-new", "pk-new");
 
     for caller in [auth(&["loc-b"], &[]), auth(&[], &["loc-a"])] {
-        let response = run(
-            &app,
-            caller,
-            r#"mutation { replaceSessionDevice(id: "sess-old", keyFingerprint: "fp-new", expectedVersion: 1) { id } }"#,
-        )
-        .await;
+        let response = run(&app, caller, &bind_existing("fp-new", 0, "sess-old", 1)).await;
         assert!(!response.errors.is_empty());
     }
     assert_eq!(
@@ -310,8 +316,9 @@ async fn replacing_a_kiosks_device_needs_admin_at_its_location() {
     );
 }
 
-/// Two admins scan the same QR code: one replaces a kiosk, the other enrols the device as new. The first uses up the
-/// device's request in its `kiosk_key` row, so the second is refused and the key never ends up on two kiosks.
+/// Two admins scan the same QR code: one moves a kiosk to the device, the other sets it up as new. The first uses up
+/// the device's request in its `kiosk_key` row, so the second is refused even at the key's new version, and the key
+/// never ends up on two kiosks.
 #[tokio::test]
 async fn only_one_enrolment_of_a_device_succeeds() {
     let app = app_with_session();
@@ -325,25 +332,23 @@ async fn only_one_enrolment_of_a_device_succeeds() {
     let replaced = run(
         &app,
         auth(&["loc-a"], &[]),
-        r#"mutation { replaceSessionDevice(id: "sess-old", keyFingerprint: "fp-new", expectedVersion: 1) { id } }"#,
+        &bind_existing("fp-new", 0, "sess-old", 1),
     )
     .await;
     json(&replaced);
-    let enrolled = run(
-        &app,
-        auth(&["loc-a"], &[]),
-        r#"mutation { enrollSession(name: "New", locationId: "loc-a", keyFingerprint: "fp-new") { id } }"#,
-    )
-    .await;
+    let enrolled = run(&app, auth(&["loc-a"], &[]), &bind_new("fp-new", 1, "loc-a")).await;
     assert!(!enrolled.errors.is_empty());
 
-    assert_eq!(
-        app.db
-            .get_session_id_by_key_fingerprint("fp-new")
-            .await
-            .unwrap(),
-        vec!["sess-old".to_string()]
-    );
+    let holders: Vec<String> = app
+        .db
+        .sessions
+        .lock()
+        .unwrap()
+        .values()
+        .filter(|s| s.key_fingerprint.as_deref() == Some("fp-new"))
+        .map(|s| s.id.clone())
+        .collect();
+    assert_eq!(holders, vec!["sess-old".to_string()]);
 }
 
 /// The admin chose the kiosk at one version and it changed before they confirmed (eg it came back online and was
@@ -371,7 +376,7 @@ async fn replacing_a_kiosk_that_changed_since_it_was_chosen_is_refused() {
     let response = run(
         &app,
         auth(&["loc-a"], &[]),
-        r#"mutation { replaceSessionDevice(id: "sess-old", keyFingerprint: "fp-new", expectedVersion: 1) { id } }"#,
+        &bind_existing("fp-new", 1, "sess-old", 1),
     )
     .await;
     assert!(

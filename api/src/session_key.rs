@@ -1,13 +1,14 @@
 //! Kiosk public-key enrollment and per-request signature auth.
 //!
 //! A kiosk generates a non-exportable ECDSA P-256 keypair in the browser, publishes
-//! its SPKI public key to the server (pending-enrollment record with a 30-min TTL),
+//! its SPKI public key to the server (a request in the key's `kiosk_key` row, live for
+//! 30 min),
 //! and is enrolled by an admin scanning a QR code. Thereafter the kiosk authenticates
 //! every request by signing a canonical payload that binds the request body hash and a
 //! timestamp, sent in an `Authorization: SLKey <fp>.<ts>.<b64sig>` header.
 //!
-//! This module holds only pure, side-effect-free helpers so they can be unit tested
-//! without a database or network. The stateful pieces (looking up the session by
+//! This module holds pure, side-effect-free helpers so they can be unit tested without
+//! a database or network, plus [`pending_request_expiry`], one read of the key's row. The stateful pieces (looking up the session by
 //! fingerprint, checking `active`/`key_expires_at`, extending the window) live in
 //! [`crate::auth`].
 
@@ -36,118 +37,31 @@ pub const KEY_LIFETIME_S: u64 = crate::expire::DEFAULT_SESSION_EXPIRE_S;
 /// over as soon as the kiosk makes a verified request. If it never does, the grant lapses.
 pub const REACTIVATE_GRACE_S: u64 = 10 * 60;
 
-/// `kind` discriminator for pending-enrollment records in the `ephemeral_state` table.
-pub const ENROLL_STATE_KIND: &str = "kiosk_enroll";
-
 /// A P-256 SPKI DER is 91 bytes; cap generously to bound item size and reject junk.
 const MAX_SPKI_DER_LEN: usize = 200;
 
 /// Canonical-payload version tag, bumped if the signed format ever changes.
 const PAYLOAD_VERSION: &str = "slkey-v1";
 
-/// Ephemeral-state record id for a pending enrollment, namespaced by fingerprint.
-pub fn enroll_state_id(fingerprint: &str) -> String {
-    format!("{ENROLL_STATE_KIND}_{fingerprint}")
-}
-
-/// Whether `state` is a pending enrollment that hasn't expired: the kiosk is on its QR screen.
-pub fn is_live_enrollment(state: &crate::db::EphemeralState, now: u64) -> bool {
-    state.kind == ENROLL_STATE_KIND && state.expires_at > now
-}
-
 /// When the device holding `fingerprint` stops asking to be set up, if it is asking now:
-/// it is on its QR screen and has published its key. `None` when it isn't.
-///
-/// Read from the key's `kiosk_key` row (plans/kiosk-key-binding.md, phase 2), falling
-/// back to the `kiosk_enroll_<fp>` `ephemeral_state` record, which API versions from
-/// before phase 3 still write. A request only the old record knows about means a writer
-/// missed its `kiosk_key` write, and is logged with [`crate::auth::KIOSK_KEY_FALLBACK`].
-/// It shows the device as asking, but can't be bound: binds go by the row alone.
+/// it is on its QR screen and has published its key. `None` when it isn't. Read from
+/// the key's `kiosk_key` row, which a request records (`submitEnrollmentKey`).
 pub async fn pending_request_expiry<D: crate::db::Handler>(
     db: &D,
     fingerprint: &str,
     now: u64,
 ) -> crate::db::Result<Option<u64>> {
-    if let Some(expires_at) = db
+    Ok(db
         .get_kiosk_key(fingerprint)
         .await?
         .filter(|row| row.is_requested(now))
-        .and_then(|row| row.request_expires_at)
-    {
-        return Ok(Some(expires_at));
-    }
-    let Some(state) = db
-        .get_ephemeral_state(&enroll_state_id(fingerprint))
-        .await?
-        .filter(|s| is_live_enrollment(s, now))
-    else {
-        return Ok(None);
-    };
-    tracing::warn!(
-        "{}: kiosk key {fingerprint} is asking to be set up only according to its \
-         ephemeral_state record",
-        crate::auth::KIOSK_KEY_FALLBACK
-    );
-    Ok(Some(state.expires_at))
-}
-
-/// JSON payload stored in the pending-enrollment `ephemeral_state` record.
-#[derive(serde::Serialize, serde::Deserialize)]
-pub struct EnrollPayload {
-    /// Standard-base64 SPKI DER of the kiosk's public key.
-    pub public_key: String,
-    /// Unix seconds the key was submitted (for observability; not security-critical).
-    pub submitted_at: u64,
+        .and_then(|row| row.request_expires_at))
 }
 
 /// True once a key-enrolled session's window has lapsed (or was never set), meaning its
 /// signed requests no longer authenticate.
 pub fn key_expired(key_expires_at: Option<u64>, now: u64) -> bool {
     key_expires_at.is_none_or(|exp| now >= exp)
-}
-
-/// What [`crate::graphql::MutationRoot::enroll_session`] should do about a session found
-/// already holding the fingerprint a kiosk is trying to enroll with.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FingerprintHolder {
-    /// Soft-deleted, so it isn't really holding the fingerprint: `SessionUpdateShape::Delete`
-    /// already dropped its key fields and its GSI row with them. Nothing to do.
-    Ignore,
-    /// Active but lapsed — the kiosk in front of the admin, expired after two weeks
-    /// offline. Release its key so the same device can enroll afresh.
-    ReleaseLapsed,
-    /// Active with a live key: a working kiosk genuinely holds this fingerprint, and is
-    /// being taken over. Release it too — a kiosk enrolled at the wrong location is fixed
-    /// by re-enrolling the device in front of you, and only that device could have
-    /// produced this enrollment request. The difference from `ReleaseLapsed` is what it
-    /// costs someone else, so the two are logged apart.
-    ReleaseLive,
-}
-
-impl FingerprintHolder {
-    /// Whether this holder's key has to be released before the new session can take the
-    /// fingerprint.
-    pub fn needs_release(self) -> bool {
-        matches!(self, Self::ReleaseLapsed | Self::ReleaseLive)
-    }
-}
-
-/// Decide what an enrollment attempt should do about an existing holder of its fingerprint.
-///
-/// Releasing is safe regardless of location: only the device holding the matching private
-/// key ever authenticated as that record, and that device is the one asking to enroll.
-pub fn classify_fingerprint_holder(
-    active: bool,
-    key_expires_at: Option<u64>,
-    now: u64,
-) -> FingerprintHolder {
-    if !active {
-        FingerprintHolder::Ignore
-    } else if key_expired(key_expires_at, now) {
-        FingerprintHolder::ReleaseLapsed
-    } else {
-        FingerprintHolder::ReleaseLive
-    }
 }
 
 /// New `key_expires_at` for a reactivation: a short redemption window. Never shortens an
@@ -327,56 +241,6 @@ mod tests {
     }
 
     #[test]
-    fn fingerprint_holder_classification() {
-        let now = 1_700_000_000;
-        // A working kiosk is taken over — re-enrolling the device in front of you is the
-        // way to fix a kiosk enrolled as the wrong one, or at the wrong location.
-        assert_eq!(
-            classify_fingerprint_holder(true, Some(now + 1), now),
-            FingerprintHolder::ReleaseLive
-        );
-        // A lapsed one is just this same kiosk's stale record.
-        assert_eq!(
-            classify_fingerprint_holder(true, Some(now - 1), now),
-            FingerprintHolder::ReleaseLapsed
-        );
-        // A soft-deleted session already gave its key fields up.
-        assert_eq!(
-            classify_fingerprint_holder(false, Some(now + 1), now),
-            FingerprintHolder::Ignore
-        );
-        assert_eq!(
-            classify_fingerprint_holder(false, None, now),
-            FingerprintHolder::Ignore
-        );
-    }
-
-    #[test]
-    fn every_holder_of_a_live_record_is_released() {
-        // The point of the merged rule: enrollment never dead-ends on an existing holder,
-        // whatever state it is in. Only a soft-deleted record needs nothing done.
-        let now = 1_700_000_000;
-        assert!(classify_fingerprint_holder(true, Some(now + 1), now).needs_release());
-        assert!(classify_fingerprint_holder(true, Some(now - 1), now).needs_release());
-        assert!(!classify_fingerprint_holder(false, Some(now + 1), now).needs_release());
-    }
-
-    #[test]
-    fn fingerprint_holder_boundaries_match_key_expired() {
-        let now = 1_700_000_000;
-        // Expiry is inclusive, exactly as `key_expired` has it.
-        assert_eq!(
-            classify_fingerprint_holder(true, Some(now), now),
-            FingerprintHolder::ReleaseLapsed
-        );
-        // No window at all counts as expired, not as a live holder.
-        assert_eq!(
-            classify_fingerprint_holder(true, None, now),
-            FingerprintHolder::ReleaseLapsed
-        );
-    }
-
-    #[test]
     fn reactivation_grants_a_short_window() {
         let now = 1_700_000_000;
         assert_eq!(
@@ -429,10 +293,5 @@ mod tests {
             ((), b64, ofp)
         };
         assert!(verify_signature(&other_spki, &fp, ts, &body_hash, &sig_bytes).is_err());
-    }
-
-    #[test]
-    fn enroll_state_id_is_namespaced() {
-        assert_eq!(enroll_state_id("deadbeef"), "kiosk_enroll_deadbeef");
     }
 }

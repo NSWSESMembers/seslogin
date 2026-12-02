@@ -735,8 +735,9 @@ pub fn period_update_locations(
 
 // ── Session ──────────────────────────────────────────────────────────────────
 
-/// `public_key` and a legacy setup `code` are secrets: only their presence is shown, as
-/// `"[redacted]"`.
+/// `public_key` says whether the session holds a key, shown only as `"[redacted]"`. The
+/// key itself is on its `kiosk_key` row now, so presence comes from `key_fingerprint`,
+/// under the field name earlier entries use.
 /// `active` is carried so a soft delete reads `true → false`; it is dropped from a
 /// creation, where it would only say the obvious.
 fn session_fields(s: &Session) -> Fields {
@@ -746,7 +747,7 @@ fn session_fields(s: &Session) -> Fields {
         .with("config", map(&s.config))
         .with("healthcheck_url", opt_text(s.healthcheck_url.as_deref()))
         .with("active", flag(s.active))
-        .with("public_key", s.public_key.as_ref().and(redacted()))
+        .with("public_key", s.key_fingerprint.as_ref().and(redacted()))
         .with("key_expires_at", opt_num(s.key_expires_at))
         .with("key_released_at", opt_num(s.key_released_at))
         .with("retired_at", opt_num(s.retired_at))
@@ -1999,15 +2000,6 @@ impl<D: db::Handler> db::Handler for AuditingHandler<D> {
         self.inner.get_session_consistent(id).await
     }
 
-    async fn get_session_id_by_key_fingerprint(
-        &self,
-        fingerprint: &str,
-    ) -> db::Result<Vec<String>> {
-        self.inner
-            .get_session_id_by_key_fingerprint(fingerprint)
-            .await
-    }
-
     async fn list_sessions(&self, query: ListSessionsQuery) -> db::Result<Vec<Session>> {
         self.inner.list_sessions(query).await
     }
@@ -2378,7 +2370,6 @@ mod tests {
             client_info_updated_at: None,
             config: serde_json::Map::new(),
             healthcheck_url: None,
-            public_key: None,
             key_fingerprint: None,
             key_expires_at: None,
             key_released_at: None,
@@ -3022,7 +3013,6 @@ mod tests {
     #[test]
     fn session_create_redacts_the_key() {
         let mut keyed = session();
-        keyed.public_key = Some("MFkwEwYHKoZIzj0CAQ-secret-public-key".into());
         keyed.key_fingerprint = Some("deadbeef".into());
         keyed.key_expires_at = Some(5000);
 
@@ -3033,14 +3023,13 @@ mod tests {
             Some(json!(REDACTED))
         );
         let keyed_json = serde_json::to_string(&keyed_changes).unwrap();
-        assert!(!keyed_json.contains("secret-public-key"), "{keyed_json}");
         assert!(!keyed_json.contains("deadbeef"), "{keyed_json}");
     }
 
     #[test]
     fn session_update_shapes() {
         let mut keyed = session();
-        keyed.public_key = Some("pk".into());
+        keyed.key_fingerprint = Some("fp".into());
         keyed.key_expires_at = Some(5000);
 
         let (action, changes) = session_update_changes(

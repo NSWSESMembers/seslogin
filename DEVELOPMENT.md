@@ -459,8 +459,8 @@ sync-owned looks fine and quietly makes the member edit form unreachable.
 
 **The kiosk:**
 
-- `TestAKiosk02` is **key-enrolled**, as every kiosk is: it carries the public half of a fixed P-256 keypair
-  and signs every request with the private half (the `SLKey` scheme, see
+- `TestAKiosk02` is **key-enrolled**, as every kiosk is: its `kiosk_key` row carries the public half of a fixed P-256 keypair
+  and it signs every request with the private half (the `SLKey` scheme, see
   [api/src/session_key.rs](api/src/session_key.rs)). The private half is committed in
   [local/seed/kiosk-signing-key.json](local/seed/kiosk-signing-key.json) and
   [`local/examples/kiosk-scan.mjs`](local/examples/kiosk-scan.mjs) installs it, so kiosk
@@ -705,7 +705,7 @@ variable selecting the mocks; that is what the `poem-local` binary is.
 ### What guards the fixtures
 
 The seed carries several *paired* values — a token's plaintext and its sha256, the kiosk's
-private key and the public half on its session, an id in a fixture and the same id in these
+private key and the public half on its `kiosk_key` row, an id in a fixture and the same id in these
 docs. Change one side and nothing complained; the break surfaced later as a puzzling 401.
 [api/tests/seed_fixtures.rs](api/tests/seed_fixtures.rs) now checks each pairing, that
 references resolve, that every kiosk has exactly one enrolment style, and that the ids the

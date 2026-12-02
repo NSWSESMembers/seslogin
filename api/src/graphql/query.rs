@@ -3593,9 +3593,9 @@ impl<A: App + HasDb + Send + Sync + 'static> Session<A> {
         self.rec.key_fingerprint.as_deref()
     }
 
-    /// Whether `reactivateSession` would succeed right now: a QR-enrolled kiosk that has
-    /// expired *and* is currently switched on showing its enrollment QR screen. Drives the
-    /// Reactivate button in the admin kiosk list, so it is only offered when it will work.
+    /// Whether scanning the kiosk's QR code would bring it back right now: a QR-enrolled
+    /// kiosk that has expired *and* is currently switched on showing its QR screen, so
+    /// `bindKioskDevice` with it as the existing target would reactivate it.
     async fn reactivatable(&self, ctx: &Context<'_>) -> Result<bool> {
         let now = crate::clock::now_sec();
         // Cheap checks first: only a lapsed key-enrolled kiosk costs a DB read.

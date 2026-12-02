@@ -218,36 +218,32 @@ The `start_time` sort key across the location/person GSIs means DynamoDB returns
 
 ### `{prefix}session`
 
-Kiosk sessions. Every kiosk enrols by QR code and holds a key: `public_key`, `key_fingerprint` and `key_expires_at`. It authenticates each request by signature (`SLKey`, see `api/src/session_key.rs`). Kiosks once set up with the removed 6-digit setup code ran on a session JWT. They converted themselves to key auth before JWTs were refused, and `cli session purge-legacy` (since removed) soft-deleted the rest.
+Kiosk sessions. Every kiosk enrols by QR code and holds a key: `key_fingerprint` and `key_expires_at`, with the key's public half on its `kiosk_key` row. It authenticates each request by signature (`SLKey`, see `api/src/session_key.rs`). Kiosks once set up with the removed 6-digit setup code ran on a session JWT. They converted themselves to key auth before JWTs were refused, and `cli session purge-legacy` (since removed) soft-deleted the rest.
 
-| Attribute         | Type | Role                                                                  |
-| ----------------- | ---- | --------------------------------------------------------------------- |
-| `id`              | S    | Hash key (PK)                                                         |
-| `active`          | N    | GSI hash key — present (`1`) on live sessions, absent on deleted ones |
-| `location_id`     | S    | GSI sort key                                                          |
-| `key_fingerprint` | S    | GSI hash key — present only while a session holds a key               |
+| Attribute     | Type | Role                                                                  |
+| ------------- | ---- | --------------------------------------------------------------------- |
+| `id`          | S    | Hash key (PK)                                                         |
+| `active`      | N    | GSI hash key — present (`1`) on live sessions, absent on deleted ones |
+| `location_id` | S    | GSI sort key                                                          |
 
 **GSIs:**
 
-| GSI                        | Hash key          | Sort key      | Projection | Purpose                                                          |
-| -------------------------- | ----------------- | ------------- | ---------- | ---------------------------------------------------------------- |
-| `active-location_id-index` | `active`          | `location_id` | ALL        | Admin UI and CLI: list a location's sessions                     |
-| `key_fingerprint-index`    | `key_fingerprint` | —             | KEYS_ONLY  | Signed kiosk requests and enrollment: find the session for a key |
+| GSI                        | Hash key | Sort key      | Projection | Purpose                                      |
+| -------------------------- | -------- | ------------- | ---------- | -------------------------------------------- |
+| `active-location_id-index` | `active` | `location_id` | ALL        | Admin UI and CLI: list a location's sessions |
 
-Both are sparse: a row is in an index only while it has that index's hash key attribute.
+The index is sparse: a row is in it only while it has `active`.
 
 `active` is set to `1` on creation and **removed** on soft-delete, so a deleted session disappears from `active-location_id-index` with no filter expression. Membership in that index is _not_ the same as being usable, though. Rows that can no longer authenticate keep `active` (see the lifecycle table below), so every caller that means "a working kiosk" must also check `Session::is_live` and `key_expires_at`.
 
-`key_fingerprint-index` is `KEYS_ONLY`: the caller only needs the session ID, and fetches the full row with `GetItem`.
-
-There is no `code-index`, `active-super-index` or `legacy_id-index`. Setup codes and super-sessions are gone, and v1 IDs are no longer looked up. `legacy_id` is still _stored_ on rows migrated from v1, but nothing indexes or reads it. A `code` attribute may linger on old rows, but nothing reads it.
+There is no `key_fingerprint-index`: kiosk sign-in and set-up find a key's session through its `kiosk_key` row, which, unlike a GSI, is unique and can be read strongly consistent (plans/kiosk-key-binding.md). Nor is there a `code-index`, `active-super-index` or `legacy_id-index`. Setup codes and super-sessions are gone, and v1 IDs are no longer looked up. `legacy_id` is still _stored_ on rows migrated from v1, but nothing indexes or reads it. A `code` attribute may linger on old rows, but nothing reads it.
 
 **Non-obvious attributes:**
 
 - `active` (N) — `1` on live rows; absent on deleted ones
-- `public_key` (S) — base64 SPKI DER of the kiosk's P-256 key; dropped when the key is released or the session deleted
-- `key_fingerprint` (S) — hex SHA-256 of `public_key`; dropped with it
-- `key_expires_at` (N) — Unix seconds after which signed requests stop authenticating. Slid forward to now + 14 days by the throttled `last_contact` refresh, and set to a short window by `reactivateSession`
+- `key_fingerprint` (S) — hex SHA-256 of the kiosk's P-256 public key (its SPKI DER), which is on the key's `kiosk_key` row; dropped when the key is released or the session deleted
+- `public_key` (S) — no longer written. Rows from before plans/kiosk-key-binding.md step 4.3b carried the key here; `cli session remove-public-keys` clears it, and every key write removes it
+- `key_expires_at` (N) — Unix seconds after which signed requests stop authenticating. Slid forward to now + 14 days by the throttled `last_contact` refresh, and set to a short window by `bindKioskDevice` reactivating the kiosk
 - `key_released_at` (N) — set when the session's key was handed to a new session enrolled from the same device (`ReleaseKey`). Such a row can never come back online
 - `retired_at` (N) — set when `SessionUpdateShape::Retire` hid a session that had been unusable for more than 14 days (see `api/src/session_retire.rs`). The row is otherwise like an admin delete — no `active` or key fields — and this is what tells the two apart
 - `last_contact` (N) — Unix timestamp of the last authenticated request, refreshed at most once per `LAST_CONTACT_REFRESH_SECS`
@@ -261,13 +257,13 @@ There is no `code-index`, `active-super-index` or `legacy_id-index`. Setup codes
 
 **Lifecycle and index membership:**
 
-| State        | How it gets there                                               | `active-location_id-index` | `key_fingerprint-index` | Can authenticate                            | Unusable since                            |
-| ------------ | --------------------------------------------------------------- | -------------------------- | ----------------------- | ------------------------------------------- | ----------------------------------------- |
-| Live key     | Enrolled, and the kiosk checked in within 14 days               | yes                        | yes                     | yes                                         | —                                         |
-| Expired key  | No contact for 14 days                                          | yes                        | yes                     | no, but an admin can `reactivateSession` it | `key_expires_at`                          |
-| Released key | Its device re-enrolled as another session (`ReleaseKey`)        | yes                        | —                       | no, never again                             | `key_released_at`                         |
-| Deleted      | An admin deleted it (`Delete` removes `active` and keys)        | —                          | —                       | no                                          | `updated_at`                              |
-| Retired      | Unusable for more than 14 days (`Retire`, see `session_retire`) | —                          | —                       | no                                          | (`retired_at` records when it was hidden) |
+| State        | How it gets there                                               | `active-location_id-index` | Can authenticate                            | Unusable since                            |
+| ------------ | --------------------------------------------------------------- | -------------------------- | ------------------------------------------- | ----------------------------------------- |
+| Live key     | Enrolled, and the kiosk checked in within 14 days               | yes                        | yes                                         | —                                         |
+| Expired key  | No contact for 14 days                                          | yes                        | no, but an admin can reactivate it          | `key_expires_at`                          |
+| Released key | Its device re-enrolled as another session (`ReleaseKey`)        | yes                        | no, never again                             | `key_released_at`                         |
+| Deleted      | An admin deleted it (`Delete` removes `active` and keys)        | —                          | no                                          | `updated_at`                              |
+| Retired      | Unusable for more than 14 days (`Retire`, see `session_retire`) | —                          | no                                          | (`retired_at` records when it was hidden) |
 
 **Known gaps (from a prod scan on 2026-10-15, before the setup-code kiosks were converted or purged):**
 
@@ -278,7 +274,7 @@ There is no `code-index`, `active-super-index` or `legacy_id-index`. Setup codes
 
 ### `{prefix}kiosk_key`
 
-One row per kiosk device key: the session it is bound to, and whether the device is on its QR screen asking to be set up. Being introduced by [plans/kiosk-key-binding.md](plans/kiosk-key-binding.md). Until that plan's phase 2 it is a **shadow** of the session table's key fields: written alongside them, read by nothing but `cli kiosk-key reconcile`. The session row and `key_fingerprint-index` still decide sign-in.
+One row per kiosk device key: the session it is bound to, and whether the device is on its QR screen asking to be set up. Introduced by [plans/kiosk-key-binding.md](plans/kiosk-key-binding.md). It decides which session a key signs in as, and whether a device can be set up: sign-in reads the row, then requires the session it names to hold the key back and be live. Every write that changes a binding writes the row and the session in one transaction.
 
 | Attribute     | Type | Role          |
 | ------------- | ---- | ------------- |
@@ -288,7 +284,7 @@ No GSIs. Native TTL on `ttl`.
 
 **Non-obvious attributes:**
 
-- `public_key` (S) — base64 SPKI DER of the device's P-256 key, as `session.public_key`
+- `public_key` (S) — base64 SPKI DER of the device's P-256 key. The only copy: sign-in checks signatures with it
 - `session_id` (S) — the session holding this key. Present **if and only if** the key is bound. When the plan is done, `kiosk_key(f).session_id = s` exactly when `session(s).key_fingerprint = f` and `s` is active, and both sides are written in one transaction
 - `bound_at` (N) — when it was bound
 - `requested_at` (N), `request_expires_at` (N) — when the device last published the key from its QR screen (`submitEnrollmentKey`), and 30 minutes after. The device is asking to be set up while `request_expires_at` is in the future. A request never changes `session_id`
@@ -379,7 +375,7 @@ Three kinds of row share the partition, told apart by the `sk` prefix:
 
 ### `{prefix}ephemeral_state`
 
-A generic key/value store with native TTL (`expires_at`). Items are namespaced by a `kind` discriminator: kiosk enrolment, WebAuthn challenges and the Tally assertion ids below.
+A generic key/value store with native TTL (`expires_at`). Items are namespaced by a `kind` discriminator: WebAuthn challenges and the Tally assertion ids below, among others. Kiosk set-up requests moved to `kiosk_key`; a leftover `kiosk_enroll_*` row expires within 30 minutes.
 
 
 **Member settings tokens** (`kind` = `member_settings`) are the `slms_` tokens that open a member's own settings page. The `id` is `member_settings_<sha256 hex of the token>` (never the token), and `payload` is JSON `{person_id, auth_expires_at, issued_at}`. The token works until `auth_expires_at` (2 weeks for the link in a reminder or badge congratulations email, 1 day after signing in with a code), checked in code; `expires_at` is 7 days later, so TTL lag never decides. Signing out deletes the row.

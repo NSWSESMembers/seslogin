@@ -193,8 +193,7 @@ token (`AuthInfo::User { grant_id: Some(_), .. }`) is refused, by
 `graphql::auth::require_not_oauth_grant`, anything that would hand out a
 credential outliving or escaping the grant: `createApiToken`,
 `beginPasskeyRegistration`/`finishPasskeyRegistration`,
-`approveOauthAuthorization`, and `bindKioskDevice` and its predecessors
-`enrollSession`/`reactivateSession`/`replaceSessionDevice` (which bind a kiosk key to a
+`approveOauthAuthorization`, and `bindKioskDevice` (which binds a kiosk key to a
 location). Revoking, deleting and renaming stay allowed:
 they are within the user's own permissions. This applies to MCP and GraphQL
 grants alike. Writes through either are audited with
@@ -505,7 +504,7 @@ the MCP authorization spec's discovery flow.
   so a grant must not be able to mint one. The API token tools never return a secret or
   hash.
 - _Enrolling or reactivating kiosks, and the pending-enrolment lookup_ (`bindKioskDevice`,
-  `enrollSession`, `reactivateSession`, `replaceSessionDevice`, `pendingEnrollmentKey`). A device is only bound to a location by a
+  `pendingEnrollmentKey`). A device is only bound to a location by a
   person scanning its QR code in the browser.
 - _Login, logout and auth codes._ They mint or end the credentials this endpoint is
   already authenticated with.
@@ -902,9 +901,7 @@ scans the QR code and binds the device with `bindKioskDevice`: as a new kiosk, o
 existing one. That is moving a kiosk to a computer that lost its key, or, when the kiosk
 already holds this key, reactivating it. The mutation takes the key's `expectedKeyVersion`
 (from `pendingEnrollmentKey.version`) and, for an existing kiosk, its `expectedVersion`, and
-refuses either if it changed since the admin's page loaded. `enrollSession`,
-`replaceSessionDevice` and `reactivateSession` are its older forms, kept until the web app
-has moved over.
+refuses either if it changed since the admin's page loaded.
 
 All of them go through `db::Handler::bind_session_key`. One DynamoDB transaction uses up
 the request in the key's row and binds the row to the target. It releases the key from the

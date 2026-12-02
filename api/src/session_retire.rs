@@ -61,7 +61,7 @@ pub fn plan(s: &Session, now: u64, grace_s: u64) -> Option<Plan> {
     // The dating attribute, and how long after it the session became unusable.
     let (reason, dated_by, offset) = if let Some(released) = s.key_released_at {
         (RetireReason::KeyReleased, released, 0)
-    } else if s.public_key.is_some() {
+    } else if s.key_fingerprint.is_some() {
         (RetireReason::KeyExpired, s.key_expires_at?, 0)
     } else {
         // Legacy setup-code kiosks: delete this arm once the last of them is gone.
@@ -207,7 +207,6 @@ mod tests {
             client_info_updated_at: None,
             config: serde_json::Map::new(),
             healthcheck_url: None,
-            public_key: None,
             key_fingerprint: None,
             key_expires_at: None,
             key_released_at: None,
@@ -218,9 +217,10 @@ mod tests {
         }
     }
 
+    /// A keyed kiosk, as written once `session.public_key` stopped being: the
+    /// fingerprint alone says it has a key.
     fn keyed(key_expires_at: u64) -> Session {
         Session {
-            public_key: Some("pk".into()),
             key_fingerprint: Some("fp".into()),
             key_expires_at: Some(key_expires_at),
             ..session()

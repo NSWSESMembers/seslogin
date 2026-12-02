@@ -587,7 +587,6 @@ impl TryInto<Session> for Item {
                 }
             },
             healthcheck_url: self.string_field("healthcheck_url")?,
-            public_key: self.string_field("public_key")?,
             key_fingerprint: self.string_field("key_fingerprint")?,
             key_expires_at: self.i64_field("key_expires_at")?.map(|i| i as u64),
             key_released_at: self.i64_field("key_released_at")?.map(|i| i as u64),
@@ -632,10 +631,6 @@ fn new_session_item(
         ("active".to_string(), AttributeValue::N("1".to_string())),
         ("v".to_string(), AttributeValue::N("1".to_string())),
         (
-            "public_key".to_string(),
-            AttributeValue::S(key.public_key.to_string()),
-        ),
-        (
             "key_fingerprint".to_string(),
             AttributeValue::S(key.fingerprint.to_string()),
         ),
@@ -662,7 +657,6 @@ fn new_session_item(
         client_info_updated_at: None,
         config: config.clone(),
         healthcheck_url: healthcheck_url.map(str::to_string),
-        public_key: Some(key.public_key.to_string()),
         key_fingerprint: Some(key.fingerprint.to_string()),
         key_expires_at: Some(key.expires_at),
         key_released_at: None,
@@ -1010,6 +1004,76 @@ impl Handler {
             exclusive_start_key = resp.last_evaluated_key;
             if exclusive_start_key.is_none() || limit.is_some_and(|limit| rows.len() >= limit) {
                 return Ok(rows);
+            }
+        }
+    }
+
+    /// Remove the `public_key` attribute from every session row that still has one: the
+    /// backfill for plans/kiosk-key-binding.md step 4.3b, after which sessions keep only
+    /// `key_fingerprint` and the key's public half is on its `kiosk_key` row. Returns
+    /// how many rows had one, and how many of those it cleared: none in a read-only
+    /// (dry-run) handler, which only counts.
+    ///
+    /// Each removal is conditional on the attribute still being there, so a row a key
+    /// write cleared in the meantime is skipped. Not audited: the audit log shows a
+    /// session's key only as present or not, read from `key_fingerprint`, which this
+    /// leaves alone, so no entry would show a change.
+    pub async fn remove_session_public_keys(&self) -> db::Result<(usize, usize)> {
+        let table = self.table_name("session");
+        let mut found = 0;
+        let mut removed = 0;
+        let mut exclusive_start_key = None;
+        loop {
+            let resp = self
+                .client
+                .scan()
+                .table_name(&table)
+                .projection_expression("id")
+                .filter_expression("attribute_exists(public_key)")
+                .set_exclusive_start_key(exclusive_start_key.take())
+                .return_consumed_capacity(ReturnConsumedCapacity::Total)
+                .send()
+                .await
+                .map_err(|e| Error::Infrastructure(sdk_err_msg(e)))?;
+            record_capacity(
+                "remove_session_public_keys",
+                resp.consumed_capacity(),
+                CapKind::Read,
+            );
+            for item in resp.items.unwrap_or_default() {
+                let id = Item(item).id()?;
+                found += 1;
+                if self.read_only {
+                    continue;
+                }
+                match self
+                    .client
+                    .update_item()
+                    .table_name(&table)
+                    .key("id", AttributeValue::S(id.clone()))
+                    .condition_expression("attribute_exists(public_key)")
+                    .update_expression("REMOVE public_key")
+                    .return_consumed_capacity(ReturnConsumedCapacity::Total)
+                    .send()
+                    .await
+                {
+                    Ok(resp) => {
+                        record_capacity(
+                            "remove_session_public_keys",
+                            resp.consumed_capacity(),
+                            CapKind::Write,
+                        );
+                        removed += 1;
+                    }
+                    Err(e) => match map_update_err(e, format!("session {id}")) {
+                        Error::NotFound(_) => {}
+                        other => return Err(other),
+                    },
+                }
+            }
+            exclusive_start_key = resp.last_evaluated_key;
+            if exclusive_start_key.is_none() {
+                return Ok((found, removed));
             }
         }
     }
@@ -1984,35 +2048,6 @@ impl db::Handler for Handler {
             Some(item) => Ok(Some(hydrate_item(item)?)),
             None => Ok(None),
         }
-    }
-
-    async fn get_session_id_by_key_fingerprint(
-        &self,
-        fingerprint: &str,
-    ) -> db::Result<Vec<String>> {
-        let resp = self
-            .client
-            .query()
-            .table_name(self.table_name("session"))
-            .index_name("key_fingerprint-index")
-            .key_condition_expression("key_fingerprint = :fp")
-            .expression_attribute_values(":fp", AttributeValue::S(fingerprint.to_string()))
-            .return_consumed_capacity(ReturnConsumedCapacity::Total)
-            .send()
-            .await
-            .map_err(|e| Error::Infrastructure(sdk_err_msg(e)))?;
-        record_capacity(
-            "get_session_id_by_key_fingerprint",
-            resp.consumed_capacity(),
-            CapKind::Read,
-        );
-
-        Ok(resp
-            .items
-            .unwrap_or_default()
-            .into_iter()
-            .map(|item| Item(item).id())
-            .collect::<HydrationResult<Vec<String>>>()?)
     }
 
     async fn list_sessions(&self, query: ListSessionsQuery) -> db::Result<Vec<Session>> {
@@ -3308,7 +3343,7 @@ impl db::Handler for Handler {
         &self,
         bind: db::SessionKeyBind<'_>,
     ) -> db::Result<Result<db::SessionKeyBound, db::SessionKeyBindConflict>> {
-        use aws_sdk_dynamodb::types::{Delete, Put, TransactWriteItem, Update};
+        use aws_sdk_dynamodb::types::{Put, TransactWriteItem, Update};
         use db::KioskKeyStore as _;
         if self.read_only {
             return Err(db::Error::MutationDisabled);
@@ -3421,12 +3456,11 @@ impl db::Handler for Handler {
                     .key("id", AttributeValue::S(existing.id.clone()))
                     .condition_expression(format!("attribute_exists(active) AND {cond}"))
                     .update_expression(
-                        "SET public_key = :pk, key_fingerprint = :fp, key_expires_at = :exp, \
-                         updated_at = :now REMOVE key_released_at ADD v :one",
-                    )
-                    .expression_attribute_values(
-                        ":pk",
-                        AttributeValue::S(bind.key.public_key.to_string()),
+                        // The key's public half is on its `kiosk_key` row. Sessions no
+                        // longer keep it, so `public_key` here and in the other key
+                        // writes only clears it from rows written before.
+                        "SET key_fingerprint = :fp, key_expires_at = :exp, updated_at = :now \
+                         REMOVE key_released_at, public_key ADD v :one",
                     )
                     .expression_attribute_values(":fp", fp.clone())
                     .expression_attribute_values(
@@ -3444,7 +3478,6 @@ impl db::Handler for Handler {
                         .build(),
                 );
                 Session {
-                    public_key: Some(bind.key.public_key.to_string()),
                     key_fingerprint: Some(bind.key.fingerprint.to_string()),
                     key_expires_at: Some(bind.key.expires_at),
                     key_released_at: None,
@@ -3455,26 +3488,6 @@ impl db::Handler for Handler {
             }
         };
 
-        // The old `ephemeral_state` request, which API versions from before phase 3
-        // still bind by (prod, preprod and qa share this table). Deleting it here means
-        // they can't bind this device again on the strength of it. Unconditional: it may
-        // be gone already.
-        items.push(
-            TransactWriteItem::builder()
-                .delete(
-                    Delete::builder()
-                        .table_name(self.table_name("ephemeral_state"))
-                        .key(
-                            "id",
-                            AttributeValue::S(crate::session_key::enroll_state_id(
-                                bind.key.fingerprint,
-                            )),
-                        )
-                        .build()
-                        .map_err(build_err)?,
-                )
-                .build(),
-        );
         // A rekeyed kiosk's old key is bound to nothing now. Its row is unbound only if
         // it is this kiosk's; a missing or unbound one has nothing of this kiosk's to
         // remove, and one bound elsewhere means the kiosk isn't as it was read.
@@ -3655,7 +3668,7 @@ impl db::Handler for Handler {
                 fingerprint,
             } => {
                 // The condition keeps the write honest: a soft-deleted session (no
-                // `active`) or one with no key (no `public_key`) can never grow a
+                // `active`) or one with no key (no `key_fingerprint`) can never grow a
                 // `key_expires_at` attribute, whatever the caller asks for, and one whose
                 // key has moved to another computer since it was read is left alone.
                 let resp = self
@@ -3663,10 +3676,7 @@ impl db::Handler for Handler {
                     .update_item()
                     .table_name(self.table_name("session"))
                     .key("id", AttributeValue::S(id.to_string()))
-                    .condition_expression(
-                        "attribute_exists(active) AND attribute_exists(public_key) \
-                         AND key_fingerprint = :fp",
-                    )
+                    .condition_expression("attribute_exists(active) AND key_fingerprint = :fp")
                     .update_expression(
                         "SET key_expires_at = :key_expires_at, updated_at = :updated_at",
                     )
@@ -3695,12 +3705,12 @@ impl db::Handler for Handler {
             }
             db::SessionUpdateShape::ReleaseKey { fingerprint } => {
                 // Same REMOVE list as `Delete` minus `active`: the record stays in its
-                // location's kiosk list, it just stops holding the fingerprint, so the GSI
-                // row disappears and the device is free to enroll into a new session.
+                // location's kiosk list, it just stops holding the fingerprint, so the
+                // device is free to enroll into a new session.
                 // `key_released_at` marks it as a leftover that can never come back
                 // online; `Session::is_live` reads that.
                 //
-                // The condition keeps this honest against a race — `reactivateSession`, or
+                // The condition keeps this honest against a race — a reactivation, or
                 // another admin enrolling the same device: release only while the row still
                 // holds *this* fingerprint. A conditional-check failure surfaces as
                 // `NotFound`, which the caller reads as "this key has already moved on".
@@ -3724,9 +3734,9 @@ impl db::Handler for Handler {
             }
             db::SessionUpdateShape::Delete => {
                 // Removing `active` soft-deletes the session. Also drop the key fields so
-                // a disabled key-enrolled session releases its fingerprint (the GSI row
-                // disappears): its next signed request 401s, and the same key is free to
-                // re-enroll into a fresh session.
+                // a disabled key-enrolled session releases its fingerprint: its next
+                // signed request 401s, and the same key is free to re-enroll into a fresh
+                // session.
                 let version = self
                     .unbind_session_key(
                         "delete_session",
@@ -3759,11 +3769,11 @@ impl db::Handler for Handler {
                         "attribute_exists(active) AND key_released_at < :before"
                     }
                     db::RetireReason::KeyExpired => {
-                        "attribute_exists(active) AND attribute_exists(public_key) \
+                        "attribute_exists(active) AND attribute_exists(key_fingerprint) \
                          AND key_expires_at < :before"
                     }
                     db::RetireReason::LegacyIdle => {
-                        "attribute_exists(active) AND attribute_not_exists(public_key) \
+                        "attribute_exists(active) AND attribute_not_exists(key_fingerprint) \
                          AND attribute_not_exists(key_released_at) AND last_contact < :before"
                     }
                 };

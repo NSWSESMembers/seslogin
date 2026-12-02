@@ -440,10 +440,25 @@ const users = [
 ];
 // Public halves of throwaway P-256 keys: the kiosks look key-enrolled, as every live kiosk now is.
 // Nothing signs as them, so no private half is kept. The key window renews on contact, 14 days.
-const enrolled = (spki, fingerprint) => ({
-  public_key: S(spki),
-  key_fingerprint: S(fingerprint),
+// Each key's public half is on its `kiosk_key` row, bound to its kiosk as a bind leaves it.
+const KEY1 = {
+  spki: "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEBFAoBzsGAxXhhfOgtLaRCbRzo/qvpR1p6SGDqWIKZ9aDOrLzOkLzfANQ09zDUtgtxT2kbByiuNhtnASiivYMgQ==",
+  fingerprint: "916a7adfae8da395f86602997c902a6e6626656f6ecf19571ca25dd97fd7acce",
+};
+const KEY2 = {
+  spki: "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE3Xvpirr9pC7xUT5RlEFtTiuUeheMRDkzRw/zPG2F879HrER/jqJa5IPjBioHyKqsvguQDs8P6al4jYYcHe0/0Q==",
+  fingerprint: "3f58c617148987b6cc1ae6c9ed9d672183e31ba10a9e88f83c25789dcbc67830",
+};
+const enrolled = (key) => ({
+  key_fingerprint: S(key.fingerprint),
   key_expires_at: N("now+13d"),
+});
+const kioskKey = (key, sessionId) => ({
+  fingerprint: S(key.fingerprint),
+  public_key: S(key.spki),
+  session_id: S(sessionId),
+  bound_at: EPOCH,
+  v: N(1),
 });
 const sessions = [
   {
@@ -453,10 +468,7 @@ const sessions = [
     name: S("Test C Unit front door"),
     location_id: S(LOC),
     config: S(JSON.stringify({ signedInStatusInline: true })),
-    ...enrolled(
-      "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEBFAoBzsGAxXhhfOgtLaRCbRzo/qvpR1p6SGDqWIKZ9aDOrLzOkLzfANQ09zDUtgtxT2kbByiuNhtnASiivYMgQ==",
-      "916a7adfae8da395f86602997c902a6e6626656f6ecf19571ca25dd97fd7acce",
-    ),
+    ...enrolled(KEY1),
     active: N(1),
     last_contact: N("now-1m"),
     created_at: EPOCH,
@@ -469,10 +481,7 @@ const sessions = [
     name: S("Test C Unit training room"),
     location_id: S(LOC),
     config: S(JSON.stringify({ theme: "light" })),
-    ...enrolled(
-      "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE3Xvpirr9pC7xUT5RlEFtTiuUeheMRDkzRw/zPG2F879HrER/jqJa5IPjBioHyKqsvguQDs8P6al4jYYcHe0/0Q==",
-      "3f58c617148987b6cc1ae6c9ed9d672183e31ba10a9e88f83c25789dcbc67830",
-    ),
+    ...enrolled(KEY2),
     active: N(1),
     last_contact: N("now-2d"),
     created_at: EPOCH,
@@ -516,6 +525,7 @@ const doc = {
     person: people,
     user: users,
     session: sessions,
+    kiosk_key: [kioskKey(KEY1, K1), kioskKey(KEY2, K2)],
     period: periods,
   },
 };

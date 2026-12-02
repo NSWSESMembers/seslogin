@@ -286,19 +286,6 @@ impl db::Handler for FakeDb {
     async fn get_session_consistent(&self, id: &str) -> db::Result<Option<db::Session>> {
         Ok(self.sessions.lock().unwrap().get(id).cloned())
     }
-    async fn get_session_id_by_key_fingerprint(
-        &self,
-        fingerprint: &str,
-    ) -> db::Result<Vec<String>> {
-        Ok(self
-            .sessions
-            .lock()
-            .unwrap()
-            .values()
-            .filter(|s| s.key_fingerprint.as_deref() == Some(fingerprint))
-            .map(|s| s.id.clone())
-            .collect())
-    }
     async fn list_sessions(&self, query: db::ListSessionsQuery) -> db::Result<Vec<db::Session>> {
         let db::ListSessionsQuery::ByLocation(location_id) = query;
         Ok(self
@@ -641,7 +628,6 @@ impl db::Handler for FakeDb {
             client_info_updated_at: None,
             config: config.clone(),
             healthcheck_url: healthcheck_url.map(str::to_string),
-            public_key: Some(key.public_key.to_string()),
             key_fingerprint: Some(key.fingerprint.to_string()),
             key_expires_at: Some(key.expires_at),
             key_released_at: None,
@@ -682,14 +668,12 @@ impl db::Handler for FakeDb {
                     )));
                 }
                 session.key_fingerprint = None;
-                session.public_key = None;
                 session.key_expires_at = None;
                 session.key_released_at = Some(0);
             }
             db::SessionUpdateShape::Delete => {
                 session.active = false;
                 session.key_fingerprint = None;
-                session.public_key = None;
                 session.key_expires_at = None;
             }
             db::SessionUpdateShape::Retire {
@@ -702,10 +686,10 @@ impl db::Handler for FakeDb {
                     && match reason {
                         db::RetireReason::KeyReleased => before(session.key_released_at),
                         db::RetireReason::KeyExpired => {
-                            session.public_key.is_some() && before(session.key_expires_at)
+                            session.key_fingerprint.is_some() && before(session.key_expires_at)
                         }
                         db::RetireReason::LegacyIdle => {
-                            session.public_key.is_none()
+                            session.key_fingerprint.is_none()
                                 && session.key_released_at.is_none()
                                 && before(session.last_contact)
                         }
@@ -717,7 +701,6 @@ impl db::Handler for FakeDb {
                 }
                 session.active = false;
                 session.key_fingerprint = None;
-                session.public_key = None;
                 session.key_expires_at = None;
                 session.retired_at = Some(seslogin::clock::now_sec());
             }
@@ -726,10 +709,7 @@ impl db::Handler for FakeDb {
                 expires_at,
                 fingerprint,
             } => {
-                if !session.active
-                    || session.public_key.is_none()
-                    || session.key_fingerprint.as_deref() != Some(fingerprint)
-                {
+                if !session.active || session.key_fingerprint.as_deref() != Some(fingerprint) {
                     return Err(db::Error::NotFound(format!(
                         "session {id} no longer holds {fingerprint}"
                     )));
@@ -755,7 +735,6 @@ impl db::Handler for FakeDb {
         bind: db::SessionKeyBind<'_>,
     ) -> db::Result<Result<db::SessionKeyBound, db::SessionKeyBindConflict>> {
         let mut keys = self.kiosk_keys.lock().unwrap();
-        let mut pending = self.ephemeral_state.lock().unwrap();
         let mut sessions = self.sessions.lock().unwrap();
         if !keys
             .get(bind.key.fingerprint)
@@ -794,13 +773,9 @@ impl db::Handler for FakeDb {
             db::SessionKeyTarget::New { .. } => None,
         };
 
-        pending.remove(&seslogin::session_key::enroll_state_id(
-            bind.key.fingerprint,
-        ));
         let released = bind.release.map(|r| {
             let s = sessions.get_mut(&r.id).unwrap();
             s.key_fingerprint = None;
-            s.public_key = None;
             s.key_expires_at = None;
             s.key_released_at = Some(bind.now);
             s.version += 1;
@@ -823,7 +798,6 @@ impl db::Handler for FakeDb {
                 client_info_updated_at: None,
                 config: config.clone(),
                 healthcheck_url: healthcheck_url.map(str::to_string),
-                public_key: Some(bind.key.public_key.to_string()),
                 key_fingerprint: Some(bind.key.fingerprint.to_string()),
                 key_expires_at: Some(bind.key.expires_at),
                 key_released_at: None,
@@ -834,7 +808,6 @@ impl db::Handler for FakeDb {
             },
             db::SessionKeyTarget::Existing(existing) => {
                 let mut s = sessions[&existing.id].clone();
-                s.public_key = Some(bind.key.public_key.to_string());
                 s.key_fingerprint = Some(bind.key.fingerprint.to_string());
                 s.key_expires_at = Some(bind.key.expires_at);
                 s.key_released_at = None;

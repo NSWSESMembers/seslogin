@@ -11,10 +11,9 @@ use clap::{Parser, Subcommand};
 use seslogin::audit::{self, AuditContext, AuditingHandler};
 use seslogin::badges;
 use seslogin::db::{
-    self, ApiToken, Category, CategoryDisplay, EphemeralStateStore, Handler, KioskKeyStore,
-    ListApiTokensFilter, ListLocationsFilter, ListPeriodsPage, ListSessionsQuery, Location,
-    NitcEvent, NitcGroup, Period, PeriodCursor, Person, PersonUpdateShape, ScanCursor, Session,
-    SessionUpdateShape, User,
+    self, ApiToken, Category, CategoryDisplay, Handler, KioskKeyStore, ListApiTokensFilter,
+    ListLocationsFilter, ListPeriodsPage, ListSessionsQuery, Location, NitcEvent, NitcGroup,
+    Period, PeriodCursor, Person, PersonUpdateShape, ScanCursor, Session, SessionUpdateShape, User,
 };
 use seslogin::dynamodb;
 use seslogin::request_metrics::{self, RequestMetrics};
@@ -308,13 +307,13 @@ enum SessionCmd {
     Edit {
         /// Session ID to edit.
         id: String,
-        /// Put the kiosk into the state `reactivateSession` expects: expire its
-        /// key window (like two weeks offline) and publish a live pending-enrollment
-        /// record for its fingerprint (like the kiosk switched on and showing its
-        /// enrollment QR code). Makes `reactivatable` true and the admin "Reactivate"
-        /// button appear, so a click goes through the real mutation instead of being
-        /// faked. Fails for a code-enrolled, soft-deleted, or already-released session
-        /// — same as a real reactivation attempt would.
+        /// Put the kiosk into the state reactivation expects: expire its key window
+        /// (like two weeks offline) and record a live set-up request for its
+        /// fingerprint (like the kiosk switched on and showing its QR code). Makes
+        /// `reactivatable` true and the set-up page offer to bring the kiosk back, so
+        /// confirming goes through the real `bindKioskDevice` instead of being faked.
+        /// Fails for a keyless, soft-deleted, or already-released session — same as a
+        /// real reactivation attempt would.
         #[arg(long)]
         require_reactivation: bool,
         #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
@@ -331,6 +330,11 @@ enum SessionCmd {
         #[arg(long, default_value_t = seslogin::session_retire::GRACE_S / 86_400)]
         grace_days: u64,
     },
+    /// Remove the `public_key` attribute left on session rows from before the key's
+    /// public half moved to its `kiosk_key` row (plans/kiosk-key-binding.md, 4.3b).
+    /// WRITES to the `session` table — pass the global `--dry-run` to count the rows
+    /// instead.
+    RemovePublicKeys,
 }
 
 #[derive(Subcommand, Debug)]
@@ -1029,7 +1033,6 @@ async fn show_sessions(db: &impl Handler, sessions: &[Session]) {
             client_info_updated_at,
             config,
             healthcheck_url,
-            public_key,
             key_fingerprint,
             key_expires_at,
             key_released_at,
@@ -1065,7 +1068,6 @@ async fn show_sessions(db: &impl Handler, sessions: &[Session]) {
             ("client_contact_failures", opt_num(info.contact_failures)),
             ("client_info_updated_at", opt_ts(*client_info_updated_at)),
             ("healthcheck_url", opt_str(healthcheck_url)),
-            ("public_key", opt_str(public_key)),
             ("key_fingerprint", opt_str(key_fingerprint)),
             ("key_expires_at", opt_ts(*key_expires_at)),
             ("key_released_at", opt_ts(*key_released_at)),
@@ -1526,6 +1528,21 @@ async fn run_cli() -> Result<()> {
     {
         return run_session_retire_stale(&db_prefix, *grace_days, cli.dry_run).await;
     }
+    if let Object::Session {
+        cmd: SessionCmd::RemovePublicKeys,
+    } = &cli.object
+    {
+        let db = dynamodb::Handler::new(&db_prefix, cli.dry_run).await;
+        let (found, removed) = db.remove_session_public_keys().await?;
+        if cli.dry_run {
+            println!("[dry-run] {found} session row(s) still have a public_key");
+        } else {
+            println!(
+                "removed public_key from {removed} of {found} session row(s); the rest changed meanwhile"
+            );
+        }
+        return Ok(());
+    }
 
     // And for wiping badge state.
     if let Object::Person {
@@ -1850,7 +1867,7 @@ async fn run_kiosk_key_reconcile(db_prefix: &str, dry_run: bool) -> Result<()> {
             String::new(),
             "LEFT ALONE".to_string(),
             id.clone(),
-            "fingerprint but no public key".to_string(),
+            "no kiosk_key row with its public key: set the kiosk up again".to_string(),
         ]
     }));
     print_table(&["fingerprint", "action", "session", "why"], &rows);
@@ -2321,8 +2338,8 @@ async fn run_period_create_signin(
     Ok(())
 }
 
-/// Force a key-enrolled session into the state `reactivateSession` expects, for
-/// exercising the admin "Reactivate" flow without waiting two weeks for a real kiosk
+/// Force a key-enrolled session into the state reactivation expects, for exercising
+/// bringing a kiosk back on the set-up page without waiting two weeks for a real kiosk
 /// to lapse. Opens its own DB handler in `read_only = dry_run` mode, so a dry run
 /// cannot write even if a bug tried to; the writes themselves are also skipped while
 /// dry-run.
@@ -2348,8 +2365,8 @@ async fn run_session_edit(
         .flatten()
         .ok_or_else(|| anyhow!("no session with id {id}"))?;
 
-    // Mirror `reactivateSession`'s own preconditions so a failure here reads the same
-    // way it would from the admin UI, rather than surfacing as a raw DynamoDB
+    // Mirror reactivation's own preconditions so a failure here reads the same way it
+    // would from the admin UI, rather than surfacing as a raw DynamoDB
     // conditional-check failure out of `ExtendKey`.
     if !session.active {
         return Err(anyhow!("session {id} has been deleted"));
@@ -2359,27 +2376,31 @@ async fn run_session_edit(
             "session {id}'s key was already released (its device was re-enrolled as another session) — it can't be reactivated"
         ));
     }
-    let (Some(fingerprint), Some(public_key)) =
-        (session.key_fingerprint.clone(), session.public_key.clone())
-    else {
+    let Some(fingerprint) = session.key_fingerprint.clone() else {
         return Err(anyhow!(
             "session {id} has no enrolled key — it can't be reactivated"
         ));
     };
+    // The public key is on the key's row, which binds it to this session.
+    let public_key = db
+        .get_kiosk_key(&fingerprint)
+        .await?
+        .filter(|row| row.session_id.as_deref() == Some(id))
+        .and_then(|row| row.public_key)
+        .ok_or_else(|| {
+            anyhow!(
+                "key {fingerprint} has no kiosk_key row bound to session {id} — run `cli kiosk-key reconcile` first"
+            )
+        })?;
 
     let now = now_secs();
     // now - 1 rather than now: `key_expired` treats `now >= exp` as expired, but a
     // strictly-past timestamp reads unambiguously as "already expired" in output.
     let key_expires_at = now.saturating_sub(1);
-    let enroll_id = seslogin::session_key::enroll_state_id(&fingerprint);
-    let enroll_expires_at = now + seslogin::session_key::PENDING_ENROLLMENT_TTL_S;
-    let payload = serde_json::to_string(&seslogin::session_key::EnrollPayload {
-        public_key: public_key.clone(),
-        submitted_at: now,
-    })?;
+    let request_expires_at = now + seslogin::session_key::PENDING_ENROLLMENT_TTL_S;
 
     println!(
-        "{} session {} ({}) reactivatable:\n  key_expires_at    {} (was {})\n  pending enrollment {} (fingerprint {}, expires {})",
+        "{} session {} ({}) reactivatable:\n  key_expires_at    {} (was {})\n  set-up request    fingerprint {}, expires {}",
         if dry_run {
             "[dry-run] would make"
         } else {
@@ -2392,9 +2413,8 @@ async fn run_session_edit(
             .key_expires_at
             .map(fmt_ts)
             .unwrap_or_else(|| "never set".to_string()),
-        enroll_id,
         fingerprint,
-        fmt_ts(enroll_expires_at),
+        fmt_ts(request_expires_at),
     );
 
     if dry_run {
@@ -2410,20 +2430,10 @@ async fn run_session_edit(
         },
     )
     .await?;
-    db.put_ephemeral_state(
-        &enroll_id,
-        seslogin::session_key::ENROLL_STATE_KIND,
-        &payload,
-        enroll_expires_at,
-    )
-    .await?;
-    // The `kiosk_key` shadow (plans/kiosk-key-binding.md), as `submitEnrollmentKey` writes it.
-    if let Err(e) = db
-        .record_kiosk_key_request(&fingerprint, &public_key, now, enroll_expires_at)
-        .await
-    {
-        println!("warning: couldn't record the kiosk_key request: {e}");
-    }
+    // The request a kiosk on its QR screen records (`submitEnrollmentKey`), which is
+    // what the set-up page reads to offer bringing the kiosk back.
+    db.record_kiosk_key_request(&fingerprint, &public_key, now, request_expires_at)
+        .await?;
 
     println!("\ndone — session {id} should now show as reactivatable in the admin kiosk list.");
     Ok(())
@@ -3024,6 +3034,9 @@ async fn run(db: &impl Handler, object: Object) -> Result<()> {
             // Handled in `main` before the shared read-only DB is opened.
             SessionCmd::RetireStale { .. } => {
                 unreachable!("retire-stale is handled before the read-only DB is opened")
+            }
+            SessionCmd::RemovePublicKeys => {
+                unreachable!("remove-public-keys is handled before the read-only DB is opened")
             }
         },
 

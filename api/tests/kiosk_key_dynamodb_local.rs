@@ -14,8 +14,7 @@
 //! fresh fingerprints and deletes the sessions it made.
 
 use seslogin::db::{
-    self, EphemeralStateStore as _, Handler as _, KioskKeyStore as _,
-    SessionKeyBindConflict as Conflict, SessionKeyTarget,
+    self, Handler as _, KioskKeyStore as _, SessionKeyBindConflict as Conflict, SessionKeyTarget,
 };
 
 async fn local_handler() -> seslogin::dynamodb::Handler {
@@ -29,14 +28,6 @@ async fn local_handler() -> seslogin::dynamodb::Handler {
 
 async fn ask(h: &seslogin::dynamodb::Handler, fingerprint: &str, now: u64) {
     let expires = now + seslogin::session_key::PENDING_ENROLLMENT_TTL_S;
-    h.put_ephemeral_state(
-        &seslogin::session_key::enroll_state_id(fingerprint),
-        seslogin::session_key::ENROLL_STATE_KIND,
-        "{}",
-        expires,
-    )
-    .await
-    .unwrap();
     h.record_kiosk_key_request(fingerprint, &format!("pk-{fingerprint}"), now, expires)
         .await
         .unwrap();
@@ -100,7 +91,6 @@ async fn kiosk_key_decides_binds_and_unbinds() {
         config: &config,
         healthcheck_url: None,
     };
-    let eid = seslogin::session_key::enroll_state_id;
 
     // A key that never asked can't be bound.
     assert_eq!(
@@ -108,8 +98,8 @@ async fn kiosk_key_decides_binds_and_unbinds() {
         Conflict::Enrollment
     );
 
-    // A request on an unbound key, then a bind: the row is bound, the request used up,
-    // and the old ephemeral_state request deleted.
+    // A request on an unbound key, then a bind: the row is bound and the request used
+    // up.
     ask(&h, &fp_a, now).await;
     let request = h.get_kiosk_key(&fp_a).await.unwrap().unwrap();
     assert_eq!(request.session_id, None);
@@ -122,7 +112,6 @@ async fn kiosk_key_decides_binds_and_unbinds() {
     assert_eq!(bound.session_id.as_deref(), Some(s1.id.as_str()));
     assert_eq!(bound.request_expires_at, None);
     assert_eq!(bound.version, 1);
-    assert_eq!(h.get_ephemeral_state(&eid(&fp_a)).await.unwrap(), None);
 
     // A second page still at the version it read is refused, and the row is untouched.
     assert_eq!(

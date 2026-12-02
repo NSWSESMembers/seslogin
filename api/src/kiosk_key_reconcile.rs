@@ -23,23 +23,17 @@ const SCAN_PAGE_LIMIT: i32 = 500;
 /// Why a key row needs binding to its session.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BindReason {
-    /// There is no row for the key.
-    Missing,
     /// The row exists but is bound to nothing.
     Unbound,
     /// The row names another session.
     OtherSession(String),
-    /// The row names this session, with a different public key.
-    PublicKey,
 }
 
 impl BindReason {
     pub fn describe(&self) -> String {
         match self {
-            Self::Missing => "no row".to_string(),
             Self::Unbound => "row unbound".to_string(),
             Self::OtherSession(id) => format!("row names {id}"),
-            Self::PublicKey => "public key differs".to_string(),
         }
     }
 }
@@ -61,7 +55,9 @@ pub struct Plan {
     pub unbind: Vec<KioskKey>,
     /// Keys more than one live session holds, with those sessions' ids. Not repaired.
     pub duplicates: Vec<(String, Vec<String>)>,
-    /// Sessions holding a fingerprint with no public key. Not repaired.
+    /// Sessions holding a key with no `kiosk_key` row, or a row with no public key, so
+    /// there is nothing to rebuild the binding from: the kiosk has to be set up again.
+    /// Not repaired.
     pub keyless: Vec<String>,
 }
 
@@ -92,20 +88,20 @@ pub fn plan(sessions: &[Session], keys: &[KioskKey]) -> Plan {
             plan.duplicates.push((fingerprint.to_string(), ids));
             continue;
         };
-        let Some(public_key) = session.public_key.clone() else {
+        // The public key to bind with is the key row's: sessions don't keep one. A key
+        // with no row, or a row with no public key, has nothing to rebuild it from.
+        let Some(row) = rows.get(fingerprint).copied() else {
             plan.keyless.push(session.id.clone());
             continue;
         };
-        let reason = match rows.get(fingerprint) {
-            None => BindReason::Missing,
-            Some(row) => match row.session_id.as_deref() {
-                None => BindReason::Unbound,
-                Some(id) if id != session.id => BindReason::OtherSession(id.to_string()),
-                Some(_) if row.public_key.as_deref() != Some(public_key.as_str()) => {
-                    BindReason::PublicKey
-                }
-                Some(_) => continue,
-            },
+        let reason = match row.session_id.as_deref() {
+            Some(id) if id == session.id => continue,
+            Some(id) => BindReason::OtherSession(id.to_string()),
+            None => BindReason::Unbound,
+        };
+        let Some(public_key) = row.public_key.clone() else {
+            plan.keyless.push(session.id.clone());
+            continue;
         };
         plan.bind.push(Bind {
             fingerprint: fingerprint.to_string(),
@@ -218,7 +214,7 @@ impl Summary {
                 .collect(),
         );
         section(
-            "Sessions with a fingerprint but no public key (not repairable)",
+            "Sessions whose key has no kiosk_key row with its public key (not repairable: set the kiosk up again)",
             self.plan.keyless.clone(),
         );
         if self.unreadable > 0 {
@@ -274,7 +270,9 @@ pub async fn run<D: Handler + KioskKeyStore>(
         error!("Kiosk key {fingerprint} is held by more than one live session: {ids:?}");
     }
     for id in &summary.plan.keyless {
-        error!("Kiosk session {id} has a key fingerprint but no public key");
+        error!(
+            "Kiosk session {id} holds a key with no public key on record (no usable kiosk_key row)"
+        );
     }
     if dry_run {
         return Ok(summary);
@@ -336,7 +334,6 @@ mod tests {
             client_info_updated_at: None,
             config: serde_json::Map::new(),
             healthcheck_url: None,
-            public_key: fingerprint.map(|f| format!("pk-{f}")),
             key_fingerprint: fingerprint.map(str::to_string),
             key_expires_at: None,
             key_released_at: None,
@@ -370,41 +367,58 @@ mod tests {
 
     #[test]
     fn each_disagreement_is_planned() {
-        let mut wrong_pk = key("f4", Some("s4"));
-        wrong_pk.public_key = Some("old".to_string());
         let plan = plan(
             &[
-                session("s1", Some("f1"), true),
                 session("s2", Some("f2"), true),
                 session("s3", Some("f3"), true),
-                session("s4", Some("f4"), true),
                 session("deleted", Some("f5"), false),
             ],
             &[
                 key("f2", None),
                 key("f3", Some("other")),
-                wrong_pk,
                 key("f5", Some("deleted")),
                 key("f6", Some("missing-session")),
             ],
         );
-        let reasons: Vec<(&str, BindReason)> = plan
+        let binds: Vec<(&str, &str, BindReason)> = plan
             .bind
             .iter()
-            .map(|b| (b.fingerprint.as_str(), b.reason.clone()))
+            .map(|b| {
+                (
+                    b.fingerprint.as_str(),
+                    b.public_key.as_str(),
+                    b.reason.clone(),
+                )
+            })
             .collect();
         assert_eq!(
-            reasons,
+            binds,
             vec![
-                ("f1", BindReason::Missing),
-                ("f2", BindReason::Unbound),
-                ("f3", BindReason::OtherSession("other".to_string())),
-                ("f4", BindReason::PublicKey),
+                ("f2", "pk-f2", BindReason::Unbound),
+                ("f3", "pk-f3", BindReason::OtherSession("other".to_string())),
             ]
         );
         let unbind: Vec<&str> = plan.unbind.iter().map(|k| k.fingerprint.as_str()).collect();
         assert_eq!(unbind, vec!["f5", "f6"]);
         assert!(plan.duplicates.is_empty());
+        assert!(plan.keyless.is_empty());
+    }
+
+    /// The public key is only on the key row, so a session whose key has no row, or a
+    /// row with no public key, has nothing to rebuild the binding from.
+    #[test]
+    fn a_key_with_no_usable_row_is_reported() {
+        let mut no_pk = key("f2", None);
+        no_pk.public_key = None;
+        let plan = plan(
+            &[
+                session("s1", Some("f1"), true),
+                session("s2", Some("f2"), true),
+            ],
+            &[no_pk],
+        );
+        assert!(plan.bind.is_empty(), "{plan:?}");
+        assert_eq!(plan.keyless, vec!["s1".to_string(), "s2".to_string()]);
     }
 
     #[test]
@@ -428,14 +442,20 @@ mod tests {
                     session("s1", Some("f1"), true),
                     session("s2", Some("f2"), true),
                     session("s3", Some("f2"), true),
+                    session("s4", Some("f4"), true),
                 ],
-                &[key("f9", Some("gone"))],
+                &[key("f9", Some("gone")), key("f1", None)],
             ),
             unreadable: 1,
             ..Summary::default()
         };
         let report = summary.report().expect("a report");
-        assert!(report.contains("f1 → s1 (no row)"), "{report}");
+        assert!(report.contains("f1 → s1 (row unbound)"), "{report}");
+        assert!(
+            report.contains("not repairable: set the kiosk up again"),
+            "{report}"
+        );
+        assert!(report.contains("s4"), "{report}");
         assert!(report.contains("f9 → gone"), "{report}");
         assert!(report.contains("f2: s2, s3"), "{report}");
         assert!(report.contains("1 row(s) couldn't be read"), "{report}");
@@ -453,7 +473,7 @@ mod tests {
         let report = summary.report().unwrap();
         assert!(report.contains("(25):"), "{report}");
         assert!(report.contains("… and 5 more"), "{report}");
-        assert!(!report.contains("f24"), "{report}");
+        assert!(!report.contains("s24"), "{report}");
     }
 
     /// Neither session row says which is right, so the key's row is left alone too.

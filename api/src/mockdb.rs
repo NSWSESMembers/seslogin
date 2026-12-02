@@ -89,13 +89,6 @@ impl db::Handler for Handler {
         Self::unsupported()
     }
 
-    async fn get_session_id_by_key_fingerprint(
-        &self,
-        _fingerprint: &str,
-    ) -> db::Result<Vec<String>> {
-        Self::unsupported()
-    }
-
     async fn list_sessions(&self, _query: ListSessionsQuery) -> db::Result<Vec<Session>> {
         Self::unsupported()
     }

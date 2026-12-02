@@ -1562,10 +1562,11 @@ pub struct ExistingKioskInput {
 
 #[Object]
 impl<A: App + HasDb + HasQueues + HasMail + HasRealtime + Send + Sync + 'static> MutationRoot<A> {
-    /// Publish a kiosk's public key as a pending enrollment (public-key/QR flow). The
-    /// kiosk re-submits every ~10 min while unenrolled; an admin then scans the kiosk's
-    /// QR code to complete enrollment via [`enroll_session`]. Returns the server-computed
-    /// key fingerprint (hex SHA-256 of the SPKI DER) that the QR code carries.
+    /// Publish a kiosk's public key as a request to be set up (public-key/QR flow),
+    /// recorded in the key's `kiosk_key` row. The kiosk re-submits every ~10 min while
+    /// on its QR screen; an admin then scans the kiosk's QR code and binds the device
+    /// with [`bind_kiosk_device`]. Returns the server-computed key fingerprint (hex
+    /// SHA-256 of the SPKI DER) that the QR code carries.
     ///
     /// Intentionally unauthenticated and cheap to serve: the input is strictly validated
     /// (must be a well-formed P-256 SPKI ≤200 bytes) and writes are keyed by fingerprint,
@@ -1574,50 +1575,27 @@ impl<A: App + HasDb + HasQueues + HasMail + HasRealtime + Send + Sync + 'static>
     async fn submit_enrollment_key(&self, public_key: String) -> Result<String> {
         let (_, fingerprint) = crate::session_key::validate_public_key_spki_b64(&public_key)
             .map_err(|e| anyhow!("Invalid public key: {e:#}"))?;
-        let id = crate::session_key::enroll_state_id(&fingerprint);
         let now = crate::clock::now_sec();
 
-        // Write-suppression: if fresh records already exist (written in roughly the last
-        // 10 min, i.e. >20 min TTL remaining), skip the writes. The kiosk polls every
-        // ~10 min, so steady state is about one write per 20 min per kiosk. Both must be
-        // fresh: unbinding a key (deleting or retiring its kiosk) deletes its kiosk_key
-        // row, request and all, while the ephemeral_state record lives on, and the
-        // reads of a request now go to kiosk_key first.
+        // Write-suppression: if a fresh request is already recorded (written in roughly
+        // the last 10 min, i.e. >20 min left of its 30), skip the write. The kiosk
+        // polls every ~10 min, so steady state is about one write per 20 min per kiosk.
         let fresh_threshold = now + crate::session_key::PENDING_ENROLLMENT_TTL_S - 10 * 60;
-        if let Some(existing) = self.app.db().get_ephemeral_state(&id).await?
-            && existing.kind == crate::session_key::ENROLL_STATE_KIND
-            && existing.expires_at > fresh_threshold
-            && self
-                .app
-                .db()
-                .get_kiosk_key(&fingerprint)
-                .await?
-                .and_then(|row| row.request_expires_at)
-                .is_some_and(|t| t > fresh_threshold)
+        if self
+            .app
+            .db()
+            .get_kiosk_key(&fingerprint)
+            .await?
+            .and_then(|row| row.request_expires_at)
+            .is_some_and(|t| t > fresh_threshold)
         {
             return Ok(fingerprint);
         }
 
         let expires_at = now + crate::session_key::PENDING_ENROLLMENT_TTL_S;
-        // The `kiosk_key` row decides enrolment (plans/kiosk-key-binding.md, phase 3), so
-        // this must succeed. The `ephemeral_state` record below is still written for API
-        // versions from before phase 3, which share prod's tables.
         self.app
             .db()
             .record_kiosk_key_request(&fingerprint, &public_key, now, expires_at)
-            .await?;
-        let payload = serde_json::to_string(&crate::session_key::EnrollPayload {
-            public_key,
-            submitted_at: now,
-        })?;
-        self.app
-            .db()
-            .put_ephemeral_state(
-                &id,
-                crate::session_key::ENROLL_STATE_KIND,
-                &payload,
-                expires_at,
-            )
             .await?;
         Ok(fingerprint)
     }
@@ -2772,76 +2750,6 @@ impl<A: App + HasDb + HasQueues + HasMail + HasRealtime + Send + Sync + 'static>
         }
     }
 
-    /// Set the device up as a new kiosk. Superseded by `bindKioskDevice`, and
-    /// kept until the web app has moved to it (plans/kiosk-key-binding.md, phase 4).
-    /// Binds at the key's version as read now, with no check on what the page saw.
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::User)")]
-    async fn enroll_session(
-        &self,
-        ctx: &Context<'_>,
-        name: String,
-        location_id: ID,
-        config: Option<String>,
-        healthcheck_url: Option<String>,
-        key_fingerprint: String,
-    ) -> Result<Session<A>> {
-        require_writable(ctx)?;
-        require_not_oauth_grant(ctx, "Adding a kiosk")?;
-        // Checked before the device's state, so a caller without access learns nothing.
-        require_location_write_access(ctx, &location_id)?;
-        let row = self.requested_kiosk_key(&key_fingerprint).await?;
-        self.bind_as_new_kiosk(
-            ctx,
-            &row,
-            NewKioskInput {
-                location_id,
-                name,
-                config,
-                healthcheck_url,
-            },
-        )
-        .await
-    }
-
-    /// Move an existing kiosk to the device. Superseded by `bindKioskDevice`,
-    /// and kept until the web app has moved to it (plans/kiosk-key-binding.md, phase 4).
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::User)")]
-    async fn replace_session_device(
-        &self,
-        ctx: &Context<'_>,
-        id: ID,
-        key_fingerprint: String,
-        #[graphql(
-            desc = "The kiosk's `version` when the admin chose it. Refused if it has changed since, so the admin \
-                    decides with what is true now (eg that it isn't back online)."
-        )]
-        expected_version: i64,
-    ) -> Result<Session<A>> {
-        require_writable(ctx)?;
-        require_not_oauth_grant(ctx, "Replacing a kiosk's computer")?;
-        let existing = self
-            .app
-            .db()
-            .get_sessions(&[&id])
-            .await?
-            .into_iter()
-            .next()
-            .flatten()
-            .ok_or_else(|| anyhow!("Session with ID {:?} missing", id))?;
-        // Checked before the device's state, so a caller without access learns nothing.
-        require_location_write_access(ctx, &existing.location_id)?;
-        let row = self.requested_kiosk_key(&key_fingerprint).await?;
-        self.bind_as_existing_kiosk(
-            ctx,
-            &row,
-            ExistingKioskInput {
-                id,
-                expected_version,
-            },
-        )
-        .await
-    }
-
     #[graphql(guard = "AuthGuard::new(AuthRequirement::SuperUser)")]
     async fn create_api_token(
         &self,
@@ -3141,81 +3049,6 @@ impl<A: App + HasDb + HasQueues + HasMail + HasRealtime + Send + Sync + 'static>
             self.publish_session_changed(&id, version).await;
         }
         Ok(true)
-    }
-
-    /// Bring back a QR-enrolled kiosk that expired after two weeks offline, without
-    /// deleting and re-enrolling it — it keeps its name, config and healthcheck URL.
-    ///
-    /// Only succeeds while the kiosk is switched on and showing its enrollment QR screen,
-    /// and only grants a short window: the kiosk must come back with one signed request,
-    /// which restores its normal two-week window. Otherwise the grant simply lapses.
-    ///
-    /// Superseded by `bindKioskDevice` with the kiosk as an existing target,
-    /// and kept until the web app has moved to it (plans/kiosk-key-binding.md, phase 4).
-    // Implementation: the "switched on" test is a live request in the key's kiosk_key
-    // row (the kiosk republishes its key every 10 min), and the short window is
-    // session_key::REACTIVATE_GRACE_S, widened back to KEY_LIFETIME_S by
-    // auth::touch_session on the redeeming request.
-    #[graphql(guard = "AuthGuard::new(AuthRequirement::User)")]
-    async fn reactivate_session(&self, ctx: &Context<'_>, id: ID) -> Result<Session<A>> {
-        require_writable(ctx)?;
-        require_not_oauth_grant(ctx, "Reactivating a kiosk")?;
-        let existing = self
-            .app
-            .db()
-            .get_sessions(&[&id])
-            .await?
-            .into_iter()
-            .next()
-            .flatten()
-            .ok_or_else(|| anyhow!("Session with ID {:?} missing", id))?;
-        require_location_write_access(ctx, &existing.location_id)?;
-
-        if !existing.active {
-            return Err(anyhow!("This kiosk has been deleted."));
-        }
-        // A record whose key was released has no key left, so answer it before the
-        // message below, which would be wrong about why.
-        if existing.key_released_at.is_some() {
-            return Err(anyhow!(
-                "This kiosk's computer has since been set up again by scanning its QR code, so this entry can't be brought back. Delete it, or set the computer up again here."
-            ));
-        }
-        // A kiosk with no key at all (one set up with the removed 6-digit code) has
-        // nothing to revive.
-        let (Some(key_fingerprint), Some(_)) = (
-            existing.key_fingerprint.as_deref(),
-            existing.public_key.as_deref(),
-        ) else {
-            return Err(anyhow!(
-                "This kiosk has no enrolled key, so it can't be reactivated — delete it and set it up again."
-            ));
-        };
-
-        // The kiosk republishes its key every 10 minutes while it sits on the enrollment
-        // screen, so a live request means the device is switched on and asking to come
-        // back. Reactivating is binding the kiosk to the device it is already on.
-        let now = crate::clock::now_sec();
-        let row = self
-            .app
-            .db()
-            .get_kiosk_key(key_fingerprint)
-            .await?
-            .filter(|row| row.is_requested(now) && row.public_key.is_some())
-            .ok_or_else(|| {
-                anyhow!(
-                    "The kiosk isn't currently asking to be re-enrolled — switch it on, wait for the QR code screen, then try again."
-                )
-            })?;
-        self.bind_as_existing_kiosk(
-            ctx,
-            &row,
-            ExistingKioskInput {
-                id: ID(existing.id.clone()),
-                expected_version: existing.version as i64,
-            },
-        )
-        .await
     }
 
     #[graphql(guard = "AuthGuard::new(AuthRequirement::SuperUser)")]
