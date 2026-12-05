@@ -307,13 +307,13 @@ enum SessionCmd {
     Edit {
         /// Session ID to edit.
         id: String,
-        /// Put the kiosk into the state `reactivateSession` expects: expire its
-        /// key window (like two weeks offline) and publish a live pending-enrollment
-        /// record for its fingerprint (like the kiosk switched on and showing its
-        /// enrollment QR code). Makes `reactivatable` true and the admin "Reactivate"
-        /// button appear, so a click goes through the real mutation instead of being
-        /// faked. Fails for a code-enrolled, soft-deleted, or already-released session
-        /// — same as a real reactivation attempt would.
+        /// Put the kiosk into the state reactivation expects: expire its key window
+        /// (like two weeks offline) and record a live set-up request for its
+        /// fingerprint (like the kiosk switched on and showing its QR code). Makes
+        /// `reactivatable` true and the set-up page offer to bring the kiosk back, so
+        /// confirming goes through the real `bindKioskDevice` instead of being faked.
+        /// Fails for a keyless, soft-deleted, or already-released session — same as a
+        /// real reactivation attempt would.
         #[arg(long)]
         require_reactivation: bool,
         #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
@@ -2320,8 +2320,8 @@ async fn run_period_create_signin(
     Ok(())
 }
 
-/// Force a key-enrolled session into the state `reactivateSession` expects, for
-/// exercising the admin "Reactivate" flow without waiting two weeks for a real kiosk
+/// Force a key-enrolled session into the state reactivation expects, for exercising
+/// bringing a kiosk back on the set-up page without waiting two weeks for a real kiosk
 /// to lapse. Opens its own DB handler in `read_only = dry_run` mode, so a dry run
 /// cannot write even if a bug tried to; the writes themselves are also skipped while
 /// dry-run.
@@ -2347,8 +2347,8 @@ async fn run_session_edit(
         .flatten()
         .ok_or_else(|| anyhow!("no session with id {id}"))?;
 
-    // Mirror `reactivateSession`'s own preconditions so a failure here reads the same
-    // way it would from the admin UI, rather than surfacing as a raw DynamoDB
+    // Mirror reactivation's own preconditions so a failure here reads the same way it
+    // would from the admin UI, rather than surfacing as a raw DynamoDB
     // conditional-check failure out of `ExtendKey`.
     if !session.active {
         return Err(anyhow!("session {id} has been deleted"));
