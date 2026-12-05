@@ -25,7 +25,6 @@ fn session(id: &str) -> db::Session {
         client_info_updated_at: None,
         config: serde_json::Map::new(),
         healthcheck_url: None,
-        public_key: None,
         key_fingerprint: None,
         key_expires_at: None,
         key_released_at: None,
@@ -38,7 +37,6 @@ fn session(id: &str) -> db::Session {
 
 fn keyed(id: &str, key_expires_at: u64) -> db::Session {
     db::Session {
-        public_key: Some("pk".into()),
         key_fingerprint: Some(format!("fp-{id}")),
         key_expires_at: Some(key_expires_at),
         ..session(id)
@@ -132,7 +130,6 @@ async fn dead_sessions_are_retired_and_everything_else_is_left_alone() {
         assert!(!s.active, "{id} should be retired");
         assert!(s.retired_at.is_some(), "{id} should be stamped");
         assert_eq!(s.key_fingerprint, None, "{id} should hold no key");
-        assert_eq!(s.public_key, None, "{id} should hold no key");
         // Still resolvable to who and where it was.
         assert_eq!(s.name, format!("Kiosk {id}"));
         assert_eq!(s.location_id, "loc-a");

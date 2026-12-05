@@ -372,12 +372,10 @@ pub struct Session {
     pub client_info_updated_at: Option<u64>,
     pub config: serde_json::Map<String, serde_json::Value>,
     pub healthcheck_url: Option<String>,
-    /// Base64 (standard) SPKI DER of the kiosk's enrolled ECDSA P-256 public key.
-    /// Every session is created with one (the QR/public-key flow); it is dropped only
-    /// when the key is released or the session deleted.
-    pub public_key: Option<String>,
-    /// Hex SHA-256 of the SPKI DER above. Backs the `key_fingerprint-index` GSI, so it
-    /// must be omitted (never written as Null) when absent.
+    /// Hex SHA-256 of the SPKI DER of the kiosk's enrolled ECDSA P-256 public key: which
+    /// key this session holds. The key itself is on that key's `kiosk_key` row. Backs
+    /// the `key_fingerprint-index` GSI, so it must be omitted (never written as Null)
+    /// when absent.
     pub key_fingerprint: Option<String>,
     /// Unix seconds after which the enrolled key no longer authenticates; extended on
     /// each verified request. A kiosk offline past this must re-enroll.
@@ -1717,7 +1715,6 @@ mod tests {
             client_info_updated_at: None,
             config: serde_json::Map::new(),
             healthcheck_url: None,
-            public_key: None,
             key_fingerprint: None,
             key_expires_at: None,
             key_released_at,
