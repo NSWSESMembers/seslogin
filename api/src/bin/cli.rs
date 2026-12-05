@@ -11,10 +11,9 @@ use clap::{Parser, Subcommand};
 use seslogin::audit::{self, AuditContext, AuditingHandler};
 use seslogin::badges;
 use seslogin::db::{
-    self, ApiToken, Category, CategoryDisplay, EphemeralStateStore, Handler, KioskKeyStore,
-    ListApiTokensFilter, ListLocationsFilter, ListPeriodsPage, ListSessionsQuery, Location,
-    NitcEvent, NitcGroup, Period, PeriodCursor, Person, PersonUpdateShape, ScanCursor, Session,
-    SessionUpdateShape, User,
+    self, ApiToken, Category, CategoryDisplay, Handler, KioskKeyStore, ListApiTokensFilter,
+    ListLocationsFilter, ListPeriodsPage, ListSessionsQuery, Location, NitcEvent, NitcGroup,
+    Period, PeriodCursor, Person, PersonUpdateShape, ScanCursor, Session, SessionUpdateShape, User,
 };
 use seslogin::dynamodb;
 use seslogin::request_metrics::{self, RequestMetrics};
@@ -2371,15 +2370,10 @@ async fn run_session_edit(
     // now - 1 rather than now: `key_expired` treats `now >= exp` as expired, but a
     // strictly-past timestamp reads unambiguously as "already expired" in output.
     let key_expires_at = now.saturating_sub(1);
-    let enroll_id = seslogin::session_key::enroll_state_id(&fingerprint);
-    let enroll_expires_at = now + seslogin::session_key::PENDING_ENROLLMENT_TTL_S;
-    let payload = serde_json::to_string(&seslogin::session_key::EnrollPayload {
-        public_key: public_key.clone(),
-        submitted_at: now,
-    })?;
+    let request_expires_at = now + seslogin::session_key::PENDING_ENROLLMENT_TTL_S;
 
     println!(
-        "{} session {} ({}) reactivatable:\n  key_expires_at    {} (was {})\n  pending enrollment {} (fingerprint {}, expires {})",
+        "{} session {} ({}) reactivatable:\n  key_expires_at    {} (was {})\n  set-up request    fingerprint {}, expires {}",
         if dry_run {
             "[dry-run] would make"
         } else {
@@ -2392,9 +2386,8 @@ async fn run_session_edit(
             .key_expires_at
             .map(fmt_ts)
             .unwrap_or_else(|| "never set".to_string()),
-        enroll_id,
         fingerprint,
-        fmt_ts(enroll_expires_at),
+        fmt_ts(request_expires_at),
     );
 
     if dry_run {
@@ -2410,20 +2403,10 @@ async fn run_session_edit(
         },
     )
     .await?;
-    db.put_ephemeral_state(
-        &enroll_id,
-        seslogin::session_key::ENROLL_STATE_KIND,
-        &payload,
-        enroll_expires_at,
-    )
-    .await?;
-    // The `kiosk_key` shadow (plans/kiosk-key-binding.md), as `submitEnrollmentKey` writes it.
-    if let Err(e) = db
-        .record_kiosk_key_request(&fingerprint, &public_key, now, enroll_expires_at)
-        .await
-    {
-        println!("warning: couldn't record the kiosk_key request: {e}");
-    }
+    // The request a kiosk on its QR screen records (`submitEnrollmentKey`), which is
+    // what the set-up page reads to offer bringing the kiosk back.
+    db.record_kiosk_key_request(&fingerprint, &public_key, now, request_expires_at)
+        .await?;
 
     println!("\ndone — session {id} should now show as reactivatable in the admin kiosk list.");
     Ok(())

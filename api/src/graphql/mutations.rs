@@ -1562,10 +1562,11 @@ pub struct ExistingKioskInput {
 
 #[Object]
 impl<A: App + HasDb + HasQueues + HasMail + HasRealtime + Send + Sync + 'static> MutationRoot<A> {
-    /// Publish a kiosk's public key as a pending enrollment (public-key/QR flow). The
-    /// kiosk re-submits every ~10 min while unenrolled; an admin then scans the kiosk's
-    /// QR code to complete enrollment via [`enroll_session`]. Returns the server-computed
-    /// key fingerprint (hex SHA-256 of the SPKI DER) that the QR code carries.
+    /// Publish a kiosk's public key as a request to be set up (public-key/QR flow),
+    /// recorded in the key's `kiosk_key` row. The kiosk re-submits every ~10 min while
+    /// on its QR screen; an admin then scans the kiosk's QR code and binds the device
+    /// with [`bind_kiosk_device`]. Returns the server-computed key fingerprint (hex
+    /// SHA-256 of the SPKI DER) that the QR code carries.
     ///
     /// Intentionally unauthenticated and cheap to serve: the input is strictly validated
     /// (must be a well-formed P-256 SPKI ≤200 bytes) and writes are keyed by fingerprint,
@@ -1574,50 +1575,27 @@ impl<A: App + HasDb + HasQueues + HasMail + HasRealtime + Send + Sync + 'static>
     async fn submit_enrollment_key(&self, public_key: String) -> Result<String> {
         let (_, fingerprint) = crate::session_key::validate_public_key_spki_b64(&public_key)
             .map_err(|e| anyhow!("Invalid public key: {e:#}"))?;
-        let id = crate::session_key::enroll_state_id(&fingerprint);
         let now = crate::clock::now_sec();
 
-        // Write-suppression: if fresh records already exist (written in roughly the last
-        // 10 min, i.e. >20 min TTL remaining), skip the writes. The kiosk polls every
-        // ~10 min, so steady state is about one write per 20 min per kiosk. Both must be
-        // fresh: unbinding a key (deleting or retiring its kiosk) deletes its kiosk_key
-        // row, request and all, while the ephemeral_state record lives on, and the
-        // reads of a request now go to kiosk_key first.
+        // Write-suppression: if a fresh request is already recorded (written in roughly
+        // the last 10 min, i.e. >20 min left of its 30), skip the write. The kiosk
+        // polls every ~10 min, so steady state is about one write per 20 min per kiosk.
         let fresh_threshold = now + crate::session_key::PENDING_ENROLLMENT_TTL_S - 10 * 60;
-        if let Some(existing) = self.app.db().get_ephemeral_state(&id).await?
-            && existing.kind == crate::session_key::ENROLL_STATE_KIND
-            && existing.expires_at > fresh_threshold
-            && self
-                .app
-                .db()
-                .get_kiosk_key(&fingerprint)
-                .await?
-                .and_then(|row| row.request_expires_at)
-                .is_some_and(|t| t > fresh_threshold)
+        if self
+            .app
+            .db()
+            .get_kiosk_key(&fingerprint)
+            .await?
+            .and_then(|row| row.request_expires_at)
+            .is_some_and(|t| t > fresh_threshold)
         {
             return Ok(fingerprint);
         }
 
         let expires_at = now + crate::session_key::PENDING_ENROLLMENT_TTL_S;
-        // The `kiosk_key` row decides enrolment (plans/kiosk-key-binding.md, phase 3), so
-        // this must succeed. The `ephemeral_state` record below is still written for API
-        // versions from before phase 3, which share prod's tables.
         self.app
             .db()
             .record_kiosk_key_request(&fingerprint, &public_key, now, expires_at)
-            .await?;
-        let payload = serde_json::to_string(&crate::session_key::EnrollPayload {
-            public_key,
-            submitted_at: now,
-        })?;
-        self.app
-            .db()
-            .put_ephemeral_state(
-                &id,
-                crate::session_key::ENROLL_STATE_KIND,
-                &payload,
-                expires_at,
-            )
             .await?;
         Ok(fingerprint)
     }

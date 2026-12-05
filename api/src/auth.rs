@@ -382,12 +382,6 @@ pub async fn verify_signed_key<A: App + HasDb + HasQueues>(
     })
 }
 
-/// Start of the warning logged whenever something finds a kiosk key's state outside
-/// the `kiosk_key` table. A stable log contract: CloudWatch Logs Insights counts it
-/// (`filter @message like /kiosk_key fallback/`) to decide when the old records can go
-/// (plans/kiosk-key-binding.md).
-pub const KIOSK_KEY_FALLBACK: &str = "kiosk_key fallback";
-
 /// Find the session a signing key is bound to through the `kiosk_key` row, read
 /// strongly consistent, then the session it names, also strongly consistent, and the
 /// public key to check the signature with. The session must point back at the key and

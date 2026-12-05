@@ -3279,7 +3279,7 @@ impl db::Handler for Handler {
         &self,
         bind: db::SessionKeyBind<'_>,
     ) -> db::Result<Result<db::SessionKeyBound, db::SessionKeyBindConflict>> {
-        use aws_sdk_dynamodb::types::{Delete, Put, TransactWriteItem, Update};
+        use aws_sdk_dynamodb::types::{Put, TransactWriteItem, Update};
         use db::KioskKeyStore as _;
         if self.read_only {
             return Err(db::Error::MutationDisabled);
@@ -3426,26 +3426,6 @@ impl db::Handler for Handler {
             }
         };
 
-        // The old `ephemeral_state` request, which API versions from before phase 3
-        // still bind by (prod, preprod and qa share this table). Deleting it here means
-        // they can't bind this device again on the strength of it. Unconditional: it may
-        // be gone already.
-        items.push(
-            TransactWriteItem::builder()
-                .delete(
-                    Delete::builder()
-                        .table_name(self.table_name("ephemeral_state"))
-                        .key(
-                            "id",
-                            AttributeValue::S(crate::session_key::enroll_state_id(
-                                bind.key.fingerprint,
-                            )),
-                        )
-                        .build()
-                        .map_err(build_err)?,
-                )
-                .build(),
-        );
         // A rekeyed kiosk's old key is bound to nothing now. Its row is unbound only if
         // it is this kiosk's; a missing or unbound one has nothing of this kiosk's to
         // remove, and one bound elsewhere means the kiosk isn't as it was read.

@@ -32,17 +32,8 @@ pub(crate) fn unbind_row(
 impl FakeDb {
     /// A device on its QR screen asking to be set up with `fingerprint`, as
     /// `submitEnrollmentKey` leaves it: a request on the key's `kiosk_key` row (a bound
-    /// row keeps its binding), and the `ephemeral_state` record older API versions read.
+    /// row keeps its binding).
     pub(crate) fn device_asking(&self, fingerprint: &str, public_key: &str) {
-        self.ephemeral_state.lock().unwrap().insert(
-            seslogin::session_key::enroll_state_id(fingerprint),
-            db::EphemeralState {
-                id: seslogin::session_key::enroll_state_id(fingerprint),
-                kind: seslogin::session_key::ENROLL_STATE_KIND.to_string(),
-                payload: format!(r#"{{"public_key":"{public_key}","submitted_at":0}}"#),
-                expires_at: u64::MAX,
-            },
-        );
         let mut keys = self.kiosk_keys.lock().unwrap();
         let row = keys
             .entry(fingerprint.to_string())
