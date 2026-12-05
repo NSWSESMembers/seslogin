@@ -29,7 +29,7 @@ pub enum BindReason {
     Unbound,
     /// The row names another session.
     OtherSession(String),
-    /// The row names this session, with a different public key.
+    /// The row names this session, with a different public key from the session's.
     PublicKey,
 }
 
@@ -61,7 +61,8 @@ pub struct Plan {
     pub unbind: Vec<KioskKey>,
     /// Keys more than one live session holds, with those sessions' ids. Not repaired.
     pub duplicates: Vec<(String, Vec<String>)>,
-    /// Sessions holding a fingerprint with no public key. Not repaired.
+    /// Sessions holding a fingerprint with no public key on either row, so there is
+    /// nothing to bind the key row with. Not repaired.
     pub keyless: Vec<String>,
 }
 
@@ -92,11 +93,18 @@ pub fn plan(sessions: &[Session], keys: &[KioskKey]) -> Plan {
             plan.duplicates.push((fingerprint.to_string(), ids));
             continue;
         };
-        let Some(public_key) = session.public_key.clone() else {
+        // The public key to bind with: the session's, on rows from before it stopped
+        // being written there (plans/kiosk-key-binding.md, phase 4), else the key row's.
+        let row = rows.get(fingerprint).copied();
+        let Some(public_key) = session
+            .public_key
+            .clone()
+            .or_else(|| row.and_then(|r| r.public_key.clone()))
+        else {
             plan.keyless.push(session.id.clone());
             continue;
         };
-        let reason = match rows.get(fingerprint) {
+        let reason = match row {
             None => BindReason::Missing,
             Some(row) => match row.session_id.as_deref() {
                 None => BindReason::Unbound,
@@ -405,6 +413,40 @@ mod tests {
         let unbind: Vec<&str> = plan.unbind.iter().map(|k| k.fingerprint.as_str()).collect();
         assert_eq!(unbind, vec!["f5", "f6"]);
         assert!(plan.duplicates.is_empty());
+    }
+
+    /// A session set up after `session.public_key` stopped being written has none: its
+    /// row's public key stands in, so a row that agrees is clean and an unbound one is
+    /// still repaired.
+    #[test]
+    fn a_session_without_its_own_public_key_uses_the_rows() {
+        let without_pk = |id, fingerprint| Session {
+            public_key: None,
+            ..session(id, Some(fingerprint), true)
+        };
+        let plan = plan(
+            &[without_pk("s1", "f1"), without_pk("s2", "f2")],
+            &[key("f1", Some("s1")), key("f2", None)],
+        );
+        assert_eq!(plan.bind.len(), 1, "{plan:?}");
+        assert_eq!(plan.bind[0].fingerprint, "f2");
+        assert_eq!(plan.bind[0].public_key, "pk-f2");
+        assert_eq!(plan.bind[0].reason, BindReason::Unbound);
+        assert!(plan.keyless.is_empty());
+    }
+
+    /// With no public key on either row there is nothing to rebuild the key row from.
+    #[test]
+    fn a_missing_row_for_a_session_without_a_public_key_is_reported() {
+        let plan = plan(
+            &[Session {
+                public_key: None,
+                ..session("s1", Some("f1"), true)
+            }],
+            &[],
+        );
+        assert!(plan.bind.is_empty());
+        assert_eq!(plan.keyless, vec!["s1".to_string()]);
     }
 
     #[test]
