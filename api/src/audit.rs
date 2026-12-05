@@ -1999,15 +1999,6 @@ impl<D: db::Handler> db::Handler for AuditingHandler<D> {
         self.inner.get_session_consistent(id).await
     }
 
-    async fn get_session_id_by_key_fingerprint(
-        &self,
-        fingerprint: &str,
-    ) -> db::Result<Vec<String>> {
-        self.inner
-            .get_session_id_by_key_fingerprint(fingerprint)
-            .await
-    }
-
     async fn list_sessions(&self, query: ListSessionsQuery) -> db::Result<Vec<Session>> {
         self.inner.list_sessions(query).await
     }

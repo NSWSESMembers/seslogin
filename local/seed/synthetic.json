@@ -189,7 +189,7 @@
     ],
     "kiosk_key": [
       {
-        "_comment": "TestAKiosk02's key row, bound to it as a bind leaves it. The kiosk_key row decides which kiosk a key is (plans/kiosk-key-binding.md), so without it the set-up page doesn't recognise the computer and sign-in falls back to key_fingerprint-index.",
+        "_comment": "TestAKiosk02's key row, bound to it as a bind leaves it. The kiosk_key row decides which kiosk a key is (plans/kiosk-key-binding.md), so without it the set-up page doesn't recognise the computer and it can't sign in.",
         "fingerprint": {
           "S": "23d64be11f5c92f98670c4326e88ff12b06ec78ce329145c6c3f3573bbbe5dba"
         },

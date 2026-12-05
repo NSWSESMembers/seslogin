@@ -1986,35 +1986,6 @@ impl db::Handler for Handler {
         }
     }
 
-    async fn get_session_id_by_key_fingerprint(
-        &self,
-        fingerprint: &str,
-    ) -> db::Result<Vec<String>> {
-        let resp = self
-            .client
-            .query()
-            .table_name(self.table_name("session"))
-            .index_name("key_fingerprint-index")
-            .key_condition_expression("key_fingerprint = :fp")
-            .expression_attribute_values(":fp", AttributeValue::S(fingerprint.to_string()))
-            .return_consumed_capacity(ReturnConsumedCapacity::Total)
-            .send()
-            .await
-            .map_err(|e| Error::Infrastructure(sdk_err_msg(e)))?;
-        record_capacity(
-            "get_session_id_by_key_fingerprint",
-            resp.consumed_capacity(),
-            CapKind::Read,
-        );
-
-        Ok(resp
-            .items
-            .unwrap_or_default()
-            .into_iter()
-            .map(|item| Item(item).id())
-            .collect::<HydrationResult<Vec<String>>>()?)
-    }
-
     async fn list_sessions(&self, query: ListSessionsQuery) -> db::Result<Vec<Session>> {
         query_all("list_sessions", || {
             let builder = self

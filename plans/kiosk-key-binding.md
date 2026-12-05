@@ -1,10 +1,12 @@
 # Kiosk key binding: one row per key
 
-Status: **phase 3 in progress**. Phase 1 (#629–#633) deployed to every environment
-2026-11-25, followed by the prod `kiosk-key reconcile` backfill. Phase 2 (#635–#637)
-tested on qa against prod's tables the same day, with no fallbacks and no drift; the
-week's soak was cut short by decision, with every writer exercised by hand instead.
-Phase 3 written as a stack on top of it.
+Status: **phase 4 written, waiting on the phase 3 soak**. Phase 1 (#629–#633)
+deployed to every environment 2026-11-25, followed by the prod `kiosk-key reconcile`
+backfill. Phase 2 (#635–#637) tested on qa against prod's tables the same day; the
+week's soak was cut short by decision, with every writer exercised by hand instead,
+and it reached prod and workers 2026-11-26 with no fallbacks and no drift. Phase 3
+(#639–#642) merged 2026-11-27 and is rolling out. Phase 4 is written as a stack on
+top of it.
 
 This plan replaces the way a kiosk's key is tied to its session. Today that link is
 kept up by application code across several rows. Each new feature that touches it
@@ -246,12 +248,13 @@ today's race profile, no worse.
 
 ### Phase 4: remove the old path
 
-| PR | What |
-| -- | ---- |
-| 4.1 | Remove the sign-in fallback, `get_session_id_by_key_fingerprint`, and the `kiosk_enroll_*` `ephemeral_state` records |
-| 4.2 | Remove `enrollSession`, `reactivateSession` and `replaceSessionDevice` |
-| 4.3 | Stop writing `session.public_key`, and remove it in a backfill |
-| 4.4 | Terraform: drop `key_fingerprint-index` (an online change). `SCHEMA.md` |
+| PR | What | Deploy gate |
+| -- | ---- | ----------- |
+| 4.1 | Remove the sign-in fallback and `get_session_id_by_key_fingerprint` | Phase 3 on every environment and workers, then no `kiosk_key fallback` lines and no drift for a few days |
+| 4.1b | Remove the `kiosk_enroll_*` `ephemeral_state` records: stop writing them, reading them as a fallback, and deleting them in binds | As 4.1. Phase 2's enrolment binds by these records, so no environment may still run it |
+| 4.2 | Remove `enrollSession`, `reactivateSession` and `replaceSessionDevice` | 3.4 on every environment long enough that no admin page from before it is still open |
+| 4.3 | Stop writing `session.public_key`, and remove it in a backfill | 4.1 on every environment: the sign-in fallback was the last reader. The backfill runs after the deploy |
+| 4.4 | Terraform: drop `key_fingerprint-index` (an online change). `SCHEMA.md` | 4.1 on every environment, then a soak |
 
 4.4 is the only step that is slow to undo (re-creating a GSI backfills it). It
 goes last, after a soak.
