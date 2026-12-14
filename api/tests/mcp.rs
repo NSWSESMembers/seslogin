@@ -2406,7 +2406,6 @@ fn seed_kiosks(app: &App) {
         client_info_updated_at: None,
         config: serde_json::Map::new(),
         healthcheck_url: None,
-        public_key: Some("PUBKEY-MUST-NOT-LEAK".into()),
         key_fingerprint: Some(format!("fp-{id}")),
         key_expires_at: Some((NINE + 1_000_000) as u64),
         key_released_at: None,
@@ -2429,13 +2428,23 @@ fn seed_kiosks(app: &App) {
     front.healthcheck_url = Some("https://hc.example.com/ping".into());
     let mut hall = kiosk("k-hall", "Hall", "loc-1");
     hall.key_fingerprint = None;
-    hall.public_key = None;
     hall.key_expires_at = None;
     let other = kiosk("k-other", "Elsewhere", "loc-2");
     let mut sessions = app.db.sessions.lock().unwrap();
     for k in [front, hall, other] {
         sessions.insert(k.id.clone(), k);
     }
+    // The front desk's key row, whose public key no tool may return.
+    app.db.kiosk_keys.lock().unwrap().insert(
+        "fp-k-front".to_string(),
+        seslogin::db::KioskKey {
+            fingerprint: "fp-k-front".to_string(),
+            public_key: Some("PUBKEY-MUST-NOT-LEAK".to_string()),
+            session_id: Some("k-front".to_string()),
+            version: 1,
+            ..seslogin::db::KioskKey::default()
+        },
+    );
 }
 
 fn stored_kiosk(app: &App, id: &str) -> seslogin::db::Session {

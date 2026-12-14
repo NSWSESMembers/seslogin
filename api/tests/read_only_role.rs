@@ -67,7 +67,6 @@ fn app_with_location() -> Arc<TestApp> {
             client_info_updated_at: None,
             config: serde_json::Map::new(),
             healthcheck_url: None,
-            public_key: None,
             key_fingerprint: None,
             key_expires_at: None,
             key_released_at: None,

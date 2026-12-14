@@ -980,9 +980,6 @@
         "config": {
           "S": "{\"signedInStatusInline\":true}"
         },
-        "public_key": {
-          "S": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEBFAoBzsGAxXhhfOgtLaRCbRzo/qvpR1p6SGDqWIKZ9aDOrLzOkLzfANQ09zDUtgtxT2kbByiuNhtnASiivYMgQ=="
-        },
         "key_fingerprint": {
           "S": "916a7adfae8da395f86602997c902a6e6626656f6ecf19571ca25dd97fd7acce"
         },
@@ -1015,9 +1012,6 @@
         },
         "config": {
           "S": "{\"theme\":\"light\"}"
-        },
-        "public_key": {
-          "S": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE3Xvpirr9pC7xUT5RlEFtTiuUeheMRDkzRw/zPG2F879HrER/jqJa5IPjBioHyKqsvguQDs8P6al4jYYcHe0/0Q=="
         },
         "key_fingerprint": {
           "S": "3f58c617148987b6cc1ae6c9ed9d672183e31ba10a9e88f83c25789dcbc67830"
@@ -1074,9 +1068,15 @@
         "public_key": {
           "S": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEBFAoBzsGAxXhhfOgtLaRCbRzo/qvpR1p6SGDqWIKZ9aDOrLzOkLzfANQ09zDUtgtxT2kbByiuNhtnASiivYMgQ=="
         },
-        "session_id": { "S": "TestCKiosk01" },
-        "bound_at": { "N": "1767225600" },
-        "v": { "N": "1" }
+        "session_id": {
+          "S": "TestCKiosk01"
+        },
+        "bound_at": {
+          "N": "1767225600"
+        },
+        "v": {
+          "N": "1"
+        }
       },
       {
         "fingerprint": {
@@ -1085,9 +1085,15 @@
         "public_key": {
           "S": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE3Xvpirr9pC7xUT5RlEFtTiuUeheMRDkzRw/zPG2F879HrER/jqJa5IPjBioHyKqsvguQDs8P6al4jYYcHe0/0Q=="
         },
-        "session_id": { "S": "TestCKiosk02" },
-        "bound_at": { "N": "1767225600" },
-        "v": { "N": "1" }
+        "session_id": {
+          "S": "TestCKiosk02"
+        },
+        "bound_at": {
+          "N": "1767225600"
+        },
+        "v": {
+          "N": "1"
+        }
       }
     ],
     "period": [

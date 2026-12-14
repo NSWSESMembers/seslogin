@@ -87,7 +87,6 @@ fn session(id: &str, fingerprint: &str) -> db::Session {
         client_info_updated_at: None,
         config: serde_json::Map::new(),
         healthcheck_url: None,
-        public_key: Some(format!("pk-{fingerprint}")),
         key_fingerprint: Some(fingerprint.to_string()),
         key_expires_at: Some(u64::MAX),
         key_released_at: None,
@@ -217,12 +216,13 @@ async fn deleting_a_kiosk_leaves_a_key_row_bound_elsewhere() {
 /// `cli kiosk-key reconcile`'s pass: rows the mirroring missed are repaired from the
 /// session rows, a request is kept, and a key two live sessions hold is left alone.
 #[tokio::test]
-async fn reconcile_repairs_the_shadow_from_the_session_rows() {
+async fn reconcile_repairs_kiosk_key_from_the_session_rows() {
     let app = app_at_loc_a();
     {
         let mut sessions = app.db.sessions.lock().unwrap();
         for (id, fp) in [
             ("missing", "f-missing"),
+            ("unbound", "f-unbound"),
             ("wrong", "f-wrong"),
             ("dup1", "f-dup"),
             ("dup2", "f-dup"),
@@ -233,16 +233,17 @@ async fn reconcile_repairs_the_shadow_from_the_session_rows() {
     {
         let mut keys = app.db.kiosk_keys.lock().unwrap();
         for (fp, bound_to, asking) in [
-            ("f-wrong", "someone-else", false),
-            ("f-stale", "gone", false),
-            ("f-stale-asking", "gone", true),
+            ("f-unbound", None, false),
+            ("f-wrong", Some("someone-else"), false),
+            ("f-stale", Some("gone"), false),
+            ("f-stale-asking", Some("gone"), true),
         ] {
             keys.insert(
                 fp.to_string(),
                 db::KioskKey {
                     fingerprint: fp.to_string(),
                     public_key: Some(format!("pk-{fp}")),
-                    session_id: Some(bound_to.to_string()),
+                    session_id: bound_to.map(str::to_string),
                     request_expires_at: asking.then_some(u64::MAX),
                     ..db::KioskKey::default()
                 },
@@ -256,17 +257,27 @@ async fn reconcile_repairs_the_shadow_from_the_session_rows() {
         .unwrap();
     assert_eq!(dry.plan.bind.len(), 2);
     assert_eq!(dry.plan.unbind.len(), 2);
+    // Sessions keep no public key, so a key with no row can't be rebuilt.
+    assert_eq!(dry.plan.keyless, vec!["missing".to_string()]);
     assert_eq!(dry.repaired, 0);
-    assert!(row(&app, "f-missing").is_none(), "a dry run writes nothing");
+    assert_eq!(
+        row(&app, "f-unbound").unwrap().session_id,
+        None,
+        "a dry run writes nothing"
+    );
 
     let summary = seslogin::kiosk_key_reconcile::run(&app.db, now, false)
         .await
         .unwrap();
     assert_eq!(summary.repaired, 4);
-    assert!(summary.needs_attention(), "the duplicate needs a human");
+    assert!(
+        summary.needs_attention(),
+        "the duplicate and the keyless kiosk need a human"
+    );
+    assert_eq!(row(&app, "f-missing"), None);
     assert_eq!(
-        row(&app, "f-missing").unwrap().session_id.as_deref(),
-        Some("missing")
+        row(&app, "f-unbound").unwrap().session_id.as_deref(),
+        Some("unbound")
     );
     assert_eq!(
         row(&app, "f-wrong").unwrap().session_id.as_deref(),

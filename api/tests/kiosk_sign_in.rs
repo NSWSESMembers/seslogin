@@ -44,7 +44,7 @@ fn signed_header(signing: &SigningKey, fingerprint: &str) -> String {
     )
 }
 
-fn session(id: &str, fingerprint: Option<&str>, public_key: &str) -> db::Session {
+fn session(id: &str, fingerprint: Option<&str>) -> db::Session {
     db::Session {
         id: id.to_string(),
         name: "Front desk".to_string(),
@@ -58,7 +58,6 @@ fn session(id: &str, fingerprint: Option<&str>, public_key: &str) -> db::Session
         client_info_updated_at: None,
         config: serde_json::Map::new(),
         healthcheck_url: None,
-        public_key: Some(public_key.to_string()),
         key_fingerprint: fingerprint.map(str::to_string),
         key_expires_at: Some(u64::MAX),
         key_released_at: None,
@@ -117,19 +116,7 @@ fn signed_in_as(result: Result<AuthInfo, AuthError>) -> String {
 async fn a_bound_key_signs_in_as_its_session() {
     let app = fake_app();
     let (signing, spki, fp) = device_key();
-    put_session(&app, session("sess-1", Some(&fp), &spki));
-    put_key_row(&app, &fp, &spki, Some("sess-1"));
-
-    assert_eq!(signed_in_as(sign_in(&app, &signing, &fp).await), "sess-1");
-}
-
-/// The signature is checked against the key row's public key, which phase 4 relies on
-/// when `session.public_key` stops being written.
-#[tokio::test]
-async fn the_signature_is_checked_with_the_key_rows_public_key() {
-    let app = fake_app();
-    let (signing, spki, fp) = device_key();
-    put_session(&app, session("sess-1", Some(&fp), "not-a-key"));
+    put_session(&app, session("sess-1", Some(&fp)));
     put_key_row(&app, &fp, &spki, Some("sess-1"));
 
     assert_eq!(signed_in_as(sign_in(&app, &signing, &fp).await), "sess-1");
@@ -144,8 +131,8 @@ fn refused(result: Result<AuthInfo, AuthError>) -> bool {
 #[tokio::test]
 async fn a_key_with_no_row_is_refused_even_if_a_session_holds_it() {
     let app = fake_app();
-    let (signing, spki, fp) = device_key();
-    put_session(&app, session("sess-1", Some(&fp), &spki));
+    let (signing, _, fp) = device_key();
+    put_session(&app, session("sess-1", Some(&fp)));
 
     assert!(refused(sign_in(&app, &signing, &fp).await));
 }
@@ -154,7 +141,7 @@ async fn a_key_with_no_row_is_refused_even_if_a_session_holds_it() {
 async fn an_unbound_row_is_refused() {
     let app = fake_app();
     let (signing, spki, fp) = device_key();
-    put_session(&app, session("sess-1", Some(&fp), &spki));
+    put_session(&app, session("sess-1", Some(&fp)));
     put_key_row(&app, &fp, &spki, None);
 
     assert!(refused(sign_in(&app, &signing, &fp).await));
@@ -165,7 +152,7 @@ async fn an_unbound_row_is_refused() {
 async fn a_row_naming_a_session_holding_another_key_is_refused() {
     let app = fake_app();
     let (signing, spki, fp) = device_key();
-    put_session(&app, session("stale", Some("other-key"), &spki));
+    put_session(&app, session("stale", Some("other-key")));
     put_key_row(&app, &fp, &spki, Some("stale"));
 
     assert!(refused(sign_in(&app, &signing, &fp).await));
@@ -184,7 +171,7 @@ async fn a_row_naming_a_missing_session_is_refused() {
 async fn a_row_naming_a_deleted_session_is_refused() {
     let app = fake_app();
     let (signing, spki, fp) = device_key();
-    let mut deleted = session("gone", Some(&fp), &spki);
+    let mut deleted = session("gone", Some(&fp));
     deleted.active = false;
     put_session(&app, deleted);
     put_key_row(&app, &fp, &spki, Some("gone"));
@@ -210,7 +197,7 @@ async fn an_unknown_key_is_refused() {
 async fn an_expired_key_is_refused_even_when_bound() {
     let app = fake_app();
     let (signing, spki, fp) = device_key();
-    let mut lapsed = session("sess-1", Some(&fp), &spki);
+    let mut lapsed = session("sess-1", Some(&fp));
     lapsed.key_expires_at = Some(1);
     put_session(&app, lapsed);
     put_key_row(&app, &fp, &spki, Some("sess-1"));
