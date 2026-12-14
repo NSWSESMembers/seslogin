@@ -158,16 +158,12 @@ const TABLES: &[Table] = &[
         name: "session",
         hash: "id",
         range: None,
-        attrs: &[
-            Attr("id", S),
-            Attr("location_id", S),
-            Attr("active", N),
-            Attr("key_fingerprint", S),
-        ],
-        gsis: &[
-            all("active-location_id-index", "active", Some("location_id")),
-            keys_only("key_fingerprint-index", "key_fingerprint"),
-        ],
+        attrs: &[Attr("id", S), Attr("location_id", S), Attr("active", N)],
+        gsis: &[all(
+            "active-location_id-index",
+            "active",
+            Some("location_id"),
+        )],
         ttl: None,
     },
     Table {
