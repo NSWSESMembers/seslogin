@@ -109,9 +109,16 @@ impl db::OAuthGrantStore for Handler {
         if let Some(last_used_at) = grant.last_used_at {
             req = req.item("last_used_at", AttributeValue::N(last_used_at.to_string()));
         }
-        req.send()
+        let resp = req
+            .return_consumed_capacity(ReturnConsumedCapacity::Total)
+            .send()
             .await
             .map_err(|e| Error::Infrastructure(sdk_err_msg(e)))?;
+        record_capacity(
+            "create_oauth_grant",
+            resp.consumed_capacity(),
+            CapKind::Write,
+        );
         Ok(())
     }
 
@@ -148,7 +155,8 @@ impl db::OAuthGrantStore for Handler {
                 refresh_token_hash,
                 refresh_expires_at,
             } => {
-                self.client
+                let resp = self
+                    .client
                     .update_item()
                     .table_name(self.table_name("oauth_grant"))
                     .key("id", AttributeValue::S(id.to_string()))
@@ -181,13 +189,20 @@ impl db::OAuthGrantStore for Handler {
                         ":refresh_expires_at",
                         AttributeValue::N(refresh_expires_at.to_string()),
                     )
+                    .return_consumed_capacity(ReturnConsumedCapacity::Total)
                     .send()
                     .await
                     .map_err(|e| map_update_err(e, format!("OAuthGrant {} not found", id)))?;
+                record_capacity(
+                    "update_oauth_grant",
+                    resp.consumed_capacity(),
+                    CapKind::Write,
+                );
             }
             db::OAuthGrantUpdateShape::TouchLastUsed => {
                 let now = crate::clock::now_sec();
-                self.client
+                let resp = self
+                    .client
                     .update_item()
                     .table_name(self.table_name("oauth_grant"))
                     .key("id", AttributeValue::S(id.to_string()))
@@ -197,9 +212,15 @@ impl db::OAuthGrantStore for Handler {
                         ":last_used_at",
                         AttributeValue::N(now.to_string()),
                     )
+                    .return_consumed_capacity(ReturnConsumedCapacity::Total)
                     .send()
                     .await
                     .map_err(|e| map_update_err(e, format!("OAuthGrant {} not found", id)))?;
+                record_capacity(
+                    "update_oauth_grant",
+                    resp.consumed_capacity(),
+                    CapKind::Write,
+                );
             }
         }
         Ok(())
@@ -209,13 +230,20 @@ impl db::OAuthGrantStore for Handler {
         if self.read_only {
             return Err(db::Error::MutationDisabled);
         }
-        self.client
+        let resp = self
+            .client
             .delete_item()
             .table_name(self.table_name("oauth_grant"))
             .key("id", AttributeValue::S(id.to_string()))
+            .return_consumed_capacity(ReturnConsumedCapacity::Total)
             .send()
             .await
             .map_err(|e| Error::Infrastructure(sdk_err_msg(e)))?;
+        record_capacity(
+            "delete_oauth_grant",
+            resp.consumed_capacity(),
+            CapKind::Write,
+        );
         Ok(())
     }
 

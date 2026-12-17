@@ -69,7 +69,8 @@ impl db::PasskeyStore for Handler {
         }
         let now = crate::clock::now_sec();
         let (owner_attr, owner_id) = passkey_owner_key(owner);
-        self.client
+        let resp = self
+            .client
             .put_item()
             .table_name(self.table_name("webauthn_credential"))
             .item("id", AttributeValue::S(id.to_string()))
@@ -77,9 +78,15 @@ impl db::PasskeyStore for Handler {
             .item("name", AttributeValue::S(name.to_string()))
             .item("passkey_json", AttributeValue::S(passkey_json.to_string()))
             .item("created_at", AttributeValue::N(now.to_string()))
+            .return_consumed_capacity(ReturnConsumedCapacity::Total)
             .send()
             .await
             .map_err(|e| Error::Infrastructure(sdk_err_msg(e)))?;
+        record_capacity(
+            "create_webauthn_credential",
+            resp.consumed_capacity(),
+            CapKind::Write,
+        );
         Ok(WebauthnCredential {
             id: id.to_string(),
             owner: owner.clone(),
@@ -179,7 +186,8 @@ impl db::PasskeyStore for Handler {
         }
         match change {
             db::WebauthnCredentialUpdate::Rename(name) => {
-                self.client
+                let resp = self
+                    .client
                     .update_item()
                     .table_name(self.table_name("webauthn_credential"))
                     .key("id", AttributeValue::S(id.to_string()))
@@ -187,15 +195,22 @@ impl db::PasskeyStore for Handler {
                     .update_expression("SET #n = :name")
                     .expression_attribute_names("#n", "name")
                     .expression_attribute_values(":name", AttributeValue::S(name))
+                    .return_consumed_capacity(ReturnConsumedCapacity::Total)
                     .send()
                     .await
                     .map_err(|e| {
                         map_update_err(e, format!("WebauthnCredential {} not found", id))
                     })?;
+                record_capacity(
+                    "update_webauthn_credential",
+                    resp.consumed_capacity(),
+                    CapKind::Write,
+                );
             }
             db::WebauthnCredentialUpdate::TouchLastUsed { passkey_json } => {
                 let now = crate::clock::now_sec();
-                self.client
+                let resp = self
+                    .client
                     .update_item()
                     .table_name(self.table_name("webauthn_credential"))
                     .key("id", AttributeValue::S(id.to_string()))
@@ -208,11 +223,17 @@ impl db::PasskeyStore for Handler {
                         AttributeValue::N(now.to_string()),
                     )
                     .expression_attribute_values(":passkey_json", AttributeValue::S(passkey_json))
+                    .return_consumed_capacity(ReturnConsumedCapacity::Total)
                     .send()
                     .await
                     .map_err(|e| {
                         map_update_err(e, format!("WebauthnCredential {} not found", id))
                     })?;
+                record_capacity(
+                    "update_webauthn_credential",
+                    resp.consumed_capacity(),
+                    CapKind::Write,
+                );
             }
         }
         Ok(())
@@ -222,13 +243,20 @@ impl db::PasskeyStore for Handler {
         if self.read_only {
             return Err(db::Error::MutationDisabled);
         }
-        self.client
+        let resp = self
+            .client
             .delete_item()
             .table_name(self.table_name("webauthn_credential"))
             .key("id", AttributeValue::S(id.to_string()))
+            .return_consumed_capacity(ReturnConsumedCapacity::Total)
             .send()
             .await
             .map_err(|e| Error::Infrastructure(sdk_err_msg(e)))?;
+        record_capacity(
+            "delete_webauthn_credential",
+            resp.consumed_capacity(),
+            CapKind::Write,
+        );
         Ok(())
     }
 

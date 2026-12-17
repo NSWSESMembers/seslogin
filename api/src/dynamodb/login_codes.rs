@@ -41,7 +41,8 @@ impl db::LoginCodeStore for Handler {
         if self.read_only {
             return Err(db::Error::MutationDisabled);
         }
-        self.client
+        let resp = self
+            .client
             .put_item()
             .table_name(self.table_name("login_code"))
             .item("email", AttributeValue::S(email.to_string()))
@@ -49,9 +50,11 @@ impl db::LoginCodeStore for Handler {
             .item("expires_at", AttributeValue::N(expires_at.to_string()))
             .item("attempts", AttributeValue::N("0".to_string()))
             .item("last_sent_at", AttributeValue::N(last_sent_at.to_string()))
+            .return_consumed_capacity(ReturnConsumedCapacity::Total)
             .send()
             .await
             .map_err(|e| Error::Infrastructure(sdk_err_msg(e)))?;
+        record_capacity("put_login_code", resp.consumed_capacity(), CapKind::Write);
         Ok(())
     }
 
@@ -76,13 +79,20 @@ impl db::LoginCodeStore for Handler {
         if self.read_only {
             return Err(db::Error::MutationDisabled);
         }
-        self.client
+        let resp = self
+            .client
             .delete_item()
             .table_name(self.table_name("login_code"))
             .key("email", AttributeValue::S(email.to_string()))
+            .return_consumed_capacity(ReturnConsumedCapacity::Total)
             .send()
             .await
             .map_err(|e| Error::Infrastructure(sdk_err_msg(e)))?;
+        record_capacity(
+            "delete_login_code",
+            resp.consumed_capacity(),
+            CapKind::Write,
+        );
         Ok(())
     }
 
@@ -90,15 +100,22 @@ impl db::LoginCodeStore for Handler {
         if self.read_only {
             return Err(db::Error::MutationDisabled);
         }
-        self.client
+        let resp = self
+            .client
             .update_item()
             .table_name(self.table_name("login_code"))
             .key("email", AttributeValue::S(email.to_string()))
             .update_expression("ADD attempts :one")
             .expression_attribute_values(":one", AttributeValue::N("1".to_string()))
+            .return_consumed_capacity(ReturnConsumedCapacity::Total)
             .send()
             .await
             .map_err(|e| Error::Infrastructure(sdk_err_msg(e)))?;
+        record_capacity(
+            "increment_login_code_attempts",
+            resp.consumed_capacity(),
+            CapKind::Write,
+        );
         Ok(())
     }
 }

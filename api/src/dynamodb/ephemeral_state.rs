@@ -38,16 +38,23 @@ impl db::EphemeralStateStore for Handler {
         if self.read_only {
             return Err(db::Error::MutationDisabled);
         }
-        self.client
+        let resp = self
+            .client
             .put_item()
             .table_name(self.table_name("ephemeral_state"))
             .item("id", AttributeValue::S(id.to_string()))
             .item("kind", AttributeValue::S(kind.to_string()))
             .item("payload", AttributeValue::S(payload.to_string()))
             .item("expires_at", AttributeValue::N(expires_at.to_string()))
+            .return_consumed_capacity(ReturnConsumedCapacity::Total)
             .send()
             .await
             .map_err(|e| Error::Infrastructure(sdk_err_msg(e)))?;
+        record_capacity(
+            "put_ephemeral_state",
+            resp.consumed_capacity(),
+            CapKind::Write,
+        );
         Ok(())
     }
 
@@ -70,10 +77,18 @@ impl db::EphemeralStateStore for Handler {
             .item("payload", AttributeValue::S(payload.to_string()))
             .item("expires_at", AttributeValue::N(expires_at.to_string()))
             .condition_expression("attribute_not_exists(id)")
+            .return_consumed_capacity(ReturnConsumedCapacity::Total)
             .send()
             .await;
         match result {
-            Ok(_) => Ok(true),
+            Ok(resp) => {
+                record_capacity(
+                    "create_ephemeral_state_if_absent",
+                    resp.consumed_capacity(),
+                    CapKind::Write,
+                );
+                Ok(true)
+            }
             Err(SdkError::ServiceError(se)) if se.err().is_conditional_check_failed_exception() => {
                 Ok(false)
             }
@@ -106,13 +121,20 @@ impl db::EphemeralStateStore for Handler {
         if self.read_only {
             return Err(db::Error::MutationDisabled);
         }
-        self.client
+        let resp = self
+            .client
             .delete_item()
             .table_name(self.table_name("ephemeral_state"))
             .key("id", AttributeValue::S(id.to_string()))
+            .return_consumed_capacity(ReturnConsumedCapacity::Total)
             .send()
             .await
             .map_err(|e| Error::Infrastructure(sdk_err_msg(e)))?;
+        record_capacity(
+            "delete_ephemeral_state",
+            resp.consumed_capacity(),
+            CapKind::Write,
+        );
         Ok(())
     }
 

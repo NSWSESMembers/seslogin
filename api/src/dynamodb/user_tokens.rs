@@ -43,7 +43,8 @@ impl db::UserTokenStore for Handler {
             return Err(db::Error::MutationDisabled);
         }
         let now = crate::clock::now_sec();
-        self.client
+        let resp = self
+            .client
             .put_item()
             .table_name(self.table_name("user_token"))
             .item("id", AttributeValue::S(id.to_string()))
@@ -53,9 +54,15 @@ impl db::UserTokenStore for Handler {
             .item("expires_at", AttributeValue::N(expires_at.to_string()))
             // The id is caller-supplied now; never let a collision overwrite a token.
             .condition_expression("attribute_not_exists(id)")
+            .return_consumed_capacity(ReturnConsumedCapacity::Total)
             .send()
             .await
             .map_err(|e| Error::Infrastructure(sdk_err_msg(e)))?;
+        record_capacity(
+            "create_user_token",
+            resp.consumed_capacity(),
+            CapKind::Write,
+        );
         Ok(UserToken {
             id: id.to_string(),
             token_hash: token_hash.to_string(),
@@ -96,7 +103,8 @@ impl db::UserTokenStore for Handler {
             db::UserTokenUpdateShape::TouchLastUsed => {
                 let now = crate::clock::now_sec();
                 let new_expires = now + crate::expire::DEFAULT_USER_EXPIRE_S;
-                self.client
+                let resp = self
+                    .client
                     .update_item()
                     .table_name(self.table_name("user_token"))
                     .key("id", AttributeValue::S(id.to_string()))
@@ -110,9 +118,15 @@ impl db::UserTokenStore for Handler {
                         ":expires_at",
                         AttributeValue::N(new_expires.to_string()),
                     )
+                    .return_consumed_capacity(ReturnConsumedCapacity::Total)
                     .send()
                     .await
                     .map_err(|e| map_update_err(e, format!("UserToken {}", id)))?;
+                record_capacity(
+                    "update_user_token",
+                    resp.consumed_capacity(),
+                    CapKind::Write,
+                );
             }
         }
         Ok(())
@@ -122,13 +136,20 @@ impl db::UserTokenStore for Handler {
         if self.read_only {
             return Err(db::Error::MutationDisabled);
         }
-        self.client
+        let resp = self
+            .client
             .delete_item()
             .table_name(self.table_name("user_token"))
             .key("id", AttributeValue::S(id.to_string()))
+            .return_consumed_capacity(ReturnConsumedCapacity::Total)
             .send()
             .await
             .map_err(|e| Error::Infrastructure(sdk_err_msg(e)))?;
+        record_capacity(
+            "delete_user_token",
+            resp.consumed_capacity(),
+            CapKind::Write,
+        );
         Ok(())
     }
 }
