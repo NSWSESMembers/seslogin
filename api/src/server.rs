@@ -194,7 +194,7 @@ where
                     .into_response();
             }
         }
-    } else if let Some(res) = auth::verify_authorization_header(
+    } else if let Some(res) = telemetry::time_auth(auth::verify_authorization_header(
         &***app,
         headers
             .get("Authorization")
@@ -202,7 +202,7 @@ where
         &body_hash,
         &client,
         host_header(headers),
-    )
+    ))
     .await
     {
         if let Err(e) = &res {
@@ -254,13 +254,13 @@ where
         .data(graphql::get_dataloader(app.clone()));
 
     telemetry::note_operation(telemetry::extract_operation_context(&mut req));
-    let gql_response = crate::audit::scope_for_request(
+    let gql_response = telemetry::time_execute(crate::audit::scope_for_request(
         audit_auth.as_ref(),
         audit_ip.as_deref(),
         schema.execute(req),
-    )
+    ))
     .await;
-    telemetry::note_graphql_errors(gql_response.errors.len());
+    telemetry::note_graphql_errors(&gql_response.errors);
     GraphQLResponse(gql_response).into_response()
 }
 

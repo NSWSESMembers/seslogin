@@ -261,8 +261,10 @@ where
             .data(self.app.clone())
             .data(self.client_ip.clone())
             .data(graphql::get_dataloader(self.app.clone()));
-        let response = crate::audit::scope(audit_ctx, self.schema.execute(request)).await;
-        telemetry::note_graphql_errors(response.errors.len());
+        let response =
+            telemetry::time_execute(crate::audit::scope(audit_ctx, self.schema.execute(request)))
+                .await;
+        telemetry::note_graphql_errors(&response.errors);
         if !response.errors.is_empty() {
             return Err(response.errors.iter().map(|e| e.message.clone()).collect());
         }
@@ -411,26 +413,27 @@ where
         return unauthorized(&api_base, false);
     };
 
-    let auth_info = match oauth::verify_access_token(&**app, token, &resource).await {
-        // A Tally member's grant is never for `/mcp`, so this can't happen; refuse it
-        // rather than hand a member to tools written for users.
-        Ok(AuthInfo::Member { .. }) => {
-            tracing::info!("mcp: auth rejected: a member grant");
-            return unauthorized(&api_base, true);
-        }
-        Ok(info) => info,
-        // ClockSkew is only for kiosk signatures, which never reach here.
-        Err(e @ (AuthError::Permanent(_) | AuthError::ClockSkew { .. })) => {
-            tracing::info!("mcp: auth rejected: {e}");
-            telemetry::note_auth_error(&e);
-            return unauthorized(&api_base, true);
-        }
-        Err(ref e @ AuthError::Transient(ref msg)) => {
-            tracing::error!("mcp: transient auth error: {msg}");
-            telemetry::note_auth_error(e);
-            return service_unavailable();
-        }
-    };
+    let auth_info =
+        match telemetry::time_auth(oauth::verify_access_token(&**app, token, &resource)).await {
+            // A Tally member's grant is never for `/mcp`, so this can't happen; refuse it
+            // rather than hand a member to tools written for users.
+            Ok(AuthInfo::Member { .. }) => {
+                tracing::info!("mcp: auth rejected: a member grant");
+                return unauthorized(&api_base, true);
+            }
+            Ok(info) => info,
+            // ClockSkew is only for kiosk signatures, which never reach here.
+            Err(e @ (AuthError::Permanent(_) | AuthError::ClockSkew { .. })) => {
+                tracing::info!("mcp: auth rejected: {e}");
+                telemetry::note_auth_error(&e);
+                return unauthorized(&api_base, true);
+            }
+            Err(ref e @ AuthError::Transient(ref msg)) => {
+                tracing::error!("mcp: transient auth error: {msg}");
+                telemetry::note_auth_error(e);
+                return service_unavailable();
+            }
+        };
 
     telemetry::note_caller(&auth_info);
 

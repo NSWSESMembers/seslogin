@@ -6,12 +6,20 @@ use tokio::task::JoinHandle;
 use crate::audit::AUDIT_CONTEXT;
 use crate::telemetry::RequestLabels;
 
+/// Whether a DynamoDB call reads or writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DdbCallKind {
+    Read,
+    Write,
+}
+
 #[derive(Debug, Default)]
 pub struct RequestMetrics {
     read_units: Mutex<f64>,
     write_units: Mutex<f64>,
-    /// Number of DynamoDB API calls made during the request.
-    ddb_calls: Mutex<u64>,
+    /// Number of successful DynamoDB API calls made during the request.
+    ddb_read_calls: Mutex<u64>,
+    ddb_write_calls: Mutex<u64>,
     /// Top-level query/mutation field errors observed by the GraphQL metrics extension.
     query_failures: Mutex<u64>,
     mutation_failures: Mutex<u64>,
@@ -20,9 +28,13 @@ pub struct RequestMetrics {
 }
 
 impl RequestMetrics {
-    pub fn record(&self, description: &str, read_units: f64, write_units: f64) {
+    pub fn record(&self, description: &str, kind: DdbCallKind, read_units: f64, write_units: f64) {
         // Count every DynamoDB call, including zero-capacity ones.
-        *self.ddb_calls.lock().unwrap() += 1;
+        let calls = match kind {
+            DdbCallKind::Read => &self.ddb_read_calls,
+            DdbCallKind::Write => &self.ddb_write_calls,
+        };
+        *calls.lock().unwrap() += 1;
         if read_units > 0.0 || write_units > 0.0 {
             tracing::debug!(
                 "capacity {}: rcu={:.1} wcu={:.1}",
@@ -43,8 +55,17 @@ impl RequestMetrics {
         *self.write_units.lock().unwrap()
     }
 
+    pub fn ddb_read_calls(&self) -> u64 {
+        *self.ddb_read_calls.lock().unwrap()
+    }
+
+    pub fn ddb_write_calls(&self) -> u64 {
+        *self.ddb_write_calls.lock().unwrap()
+    }
+
+    /// Reads and writes together.
     pub fn ddb_calls(&self) -> u64 {
-        *self.ddb_calls.lock().unwrap()
+        self.ddb_read_calls() + self.ddb_write_calls()
     }
 
     pub fn incr_query_failure(&self) {

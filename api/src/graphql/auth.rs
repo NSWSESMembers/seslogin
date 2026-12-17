@@ -170,6 +170,11 @@ impl Guard for AuthGuard {
 /// arm and is rejected here — location-scoped access is not something an edit link
 /// ever has. Use [`require_period_write_access`] on paths it may reach.
 pub(crate) fn require_location_access(ctx: &Context<'_>, location_id: &str) -> Result<()> {
+    check_location_access(ctx, location_id)
+        .inspect(|()| crate::telemetry::note_location(location_id))
+}
+
+fn check_location_access(ctx: &Context<'_>, location_id: &str) -> Result<()> {
     match ctx.data_opt::<AuthInfo>() {
         Some(AuthInfo::User { is_super: true, .. }) => Ok(()),
         Some(AuthInfo::User {
@@ -216,6 +221,11 @@ pub(crate) fn require_person_access(ctx: &Context<'_>, person: &db::Person) -> R
 ///
 /// Read-only API tokens are rejected separately by [`require_writable`].
 pub(crate) fn require_location_write_access(ctx: &Context<'_>, location_id: &str) -> Result<()> {
+    check_location_write_access(ctx, location_id)
+        .inspect(|()| crate::telemetry::note_location(location_id))
+}
+
+fn check_location_write_access(ctx: &Context<'_>, location_id: &str) -> Result<()> {
     match ctx.data_opt::<AuthInfo>() {
         Some(AuthInfo::User { is_super: true, .. }) => Ok(()),
         Some(AuthInfo::User {
@@ -258,6 +268,7 @@ pub(crate) fn require_member_location(
                 || member_location_ids.iter().any(|l| l == location_id)
                 || user_location_ids.iter().any(|l| l == location_id)
             {
+                crate::telemetry::note_location(location_id);
                 Ok(())
             } else {
                 Err(ApiError::forbidden("Not authorized for this location").into())
@@ -269,9 +280,11 @@ pub(crate) fn require_member_location(
 
 /// Whether the caller may make changes at the location — the boolean form of
 /// [`require_location_write_access`] plus [`require_writable`], for resolvers that
-/// report capability (e.g. `Location.viewerCanEdit`) rather than enforce it.
+/// report capability (e.g. `Location.viewerCanEdit`) rather than enforce it. Such a field
+/// is often read for a whole list of locations, so it doesn't count as using one in
+/// telemetry.
 pub(crate) fn can_write_location(ctx: &Context<'_>, location_id: &str) -> bool {
-    require_writable(ctx).is_ok() && require_location_write_access(ctx, location_id).is_ok()
+    require_writable(ctx).is_ok() && check_location_write_access(ctx, location_id).is_ok()
 }
 
 /// Check the caller is allowed to change one specific period.
@@ -283,6 +296,7 @@ pub(crate) fn require_period_write_access(ctx: &Context<'_>, period: &db::Period
     match ctx.data_opt::<AuthInfo>() {
         Some(AuthInfo::PeriodLink { period_id }) => {
             if *period_id == period.id {
+                crate::telemetry::note_location(&period.location_id);
                 Ok(())
             } else {
                 Err(ApiError::forbidden("Not authorized for this period").into())

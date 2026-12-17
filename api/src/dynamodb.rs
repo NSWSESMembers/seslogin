@@ -3,7 +3,7 @@ use crate::db::{
     ApiToken, Category, Error, ListSessionsQuery, Location, Period, Person, Session, User,
     UserToken,
 };
-use crate::request_metrics::METRICS;
+use crate::request_metrics::{DdbCallKind as CapKind, METRICS};
 use anyhow::anyhow;
 use aws_config::meta::region::RegionProviderChain;
 use aws_sdk_dynamodb::error::{ProvideErrorMetadata, SdkError};
@@ -1487,11 +1487,6 @@ fn audit_query_plan(query: &db::ListAuditEntriesQuery) -> db::Result<AuditQueryP
     })
 }
 
-enum CapKind {
-    Read,
-    Write,
-}
-
 fn record_capacity(desc: &str, cap: Option<&ConsumedCapacity>, kind: CapKind) {
     let rcu = cap.and_then(|c| c.read_capacity_units());
     let wcu = cap.and_then(|c| c.write_capacity_units());
@@ -1504,7 +1499,7 @@ fn record_capacity(desc: &str, cap: Option<&ConsumedCapacity>, kind: CapKind) {
             CapKind::Write => (0.0, total),
         }
     };
-    let _ = METRICS.try_with(|m| m.record(desc, rcu, wcu));
+    let _ = METRICS.try_with(|m| m.record(desc, kind, rcu, wcu));
 }
 
 fn batch_record_capacity(desc: &str, caps: &[ConsumedCapacity], kind: CapKind) {
@@ -1519,7 +1514,7 @@ fn batch_record_capacity(desc: &str, caps: &[ConsumedCapacity], kind: CapKind) {
             CapKind::Write => (0.0, total),
         }
     };
-    let _ = METRICS.try_with(|m| m.record(desc, rcu, wcu));
+    let _ = METRICS.try_with(|m| m.record(desc, kind, rcu, wcu));
 }
 
 /// Returns `(scan_forward, reverse_output)` for a DynamoDB cursor-paginated GSI query.

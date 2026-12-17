@@ -20,6 +20,7 @@ use seslogin::graphql;
 use seslogin::mockmail;
 use seslogin::mockqueue;
 use seslogin::mockrealtime;
+use seslogin::request_metrics::{METRICS, RequestMetrics};
 
 type TestApp = MyApp<FakeDb, mockqueue::Handler, mockmail::Handler, mockrealtime::Handler>;
 
@@ -137,6 +138,34 @@ fn person_query(id: &str) -> String {
 
 fn by_number_query(number: &str) -> String {
     format!(r#"{{ personByRegistrationNumber(memberNumber: "{number}") {{ id }} }}"#)
+}
+
+/// The location that request telemetry gives for a query.
+async fn telemetry_location(auth: AuthInfo, query: &str) -> Option<String> {
+    let metrics = Arc::new(RequestMetrics::default());
+    METRICS
+        .scope(metrics.clone(), run(&app(), auth, query))
+        .await;
+    metrics.labels().location_id()
+}
+
+#[tokio::test]
+async fn telemetry_names_the_location_a_caller_was_allowed_to_use() {
+    let admin = || user(&["loc-a"], &[]);
+    let a = Some("loc-a".to_string());
+    assert_eq!(telemetry_location(admin(), &people_query("loc-a")).await, a);
+    assert_eq!(telemetry_location(admin(), &person_query("alice")).await, a);
+    assert_eq!(
+        telemetry_location(super_user(), &people_query("loc-a")).await,
+        a
+    );
+    // Asking for a location isn't using it.
+    assert_eq!(
+        telemetry_location(admin(), &people_query("loc-b")).await,
+        None
+    );
+    let both = r#"{ a: location(id: "loc-a") { people { id } } b: location(id: "loc-b") { people { id } } }"#;
+    assert_eq!(telemetry_location(super_user(), both).await, None);
 }
 
 #[tokio::test]

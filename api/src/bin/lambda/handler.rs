@@ -166,7 +166,7 @@ impl<
             Ok(q) => q,
         };
 
-        let auth_result = self.try_auth(&headers, &body_hash).await;
+        let auth_result = telemetry::time_auth(self.try_auth(&headers, &body_hash)).await;
         match &auth_result {
             Ok(Some(auth)) => telemetry::note_caller(auth),
             Ok(None) => {}
@@ -211,8 +211,12 @@ impl<
             .data(graphql::get_dataloader(self.app.clone()));
 
         telemetry::note_operation(telemetry::extract_operation_context(&mut query));
-        let gql_response = seslogin::audit::scope(audit_ctx, self.schema.execute(query)).await;
-        telemetry::note_graphql_errors(gql_response.errors.len());
+        let gql_response = telemetry::time_execute(seslogin::audit::scope(
+            audit_ctx,
+            self.schema.execute(query),
+        ))
+        .await;
+        telemetry::note_graphql_errors(&gql_response.errors);
 
         match serde_json::to_string(&gql_response) {
             Ok(response_body) => Response::builder()

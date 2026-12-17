@@ -1,8 +1,9 @@
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use async_graphql::Request;
 use async_graphql::parser::types::{DocumentOperations, OperationType};
+use async_graphql::{Request, ServerError, Value};
 use serde::Serialize;
 
 use crate::auth::{self, AuthError, AuthInfo, CallerType};
@@ -161,7 +162,26 @@ pub struct RequestLabels {
     caller_type: CallerType,
     caller_id: Option<String>,
     auth_outcome: AuthOutcome,
+    /// The caller's own unit, when the kind of caller has one.
+    home_location: Option<String>,
+    /// Locations the caller was allowed to read or change during the request.
+    locations: BTreeSet<String>,
+    auth_time: Duration,
+    execute_time: Duration,
     graphql_error_count: usize,
+    graphql_error_codes: BTreeSet<String>,
+}
+
+impl RequestLabels {
+    /// The one location the request was about: the only one it used, or the caller's own
+    /// unit if it used none. `None` when it used several; see `location_count`.
+    pub fn location_id(&self) -> Option<String> {
+        match self.locations.len() {
+            0 => self.home_location.clone(),
+            1 => self.locations.first().cloned(),
+            _ => None,
+        }
+    }
 }
 
 /// Note which GraphQL operation the request is executing.
@@ -180,7 +200,13 @@ pub fn note_operation_name(name: &str) {
 /// Note who made the request, once authenticated.
 pub fn note_caller(auth: &AuthInfo) {
     let (caller_type, caller_id) = auth::caller_info(Some(auth));
+    let home_location = match auth {
+        AuthInfo::Session { location, .. } => Some(location.clone()),
+        AuthInfo::Member { location_id, .. } => Some(location_id.clone()),
+        AuthInfo::User { .. } | AuthInfo::ApiToken { .. } | AuthInfo::PeriodLink { .. } => None,
+    };
     request_metrics::with_labels(|l| {
+        l.home_location = home_location;
         l.caller_type = caller_type;
         l.caller_id = Some(caller_id);
         l.auth_outcome = AuthOutcome::Ok;
@@ -193,10 +219,50 @@ pub fn note_auth_error(error: &AuthError) {
     request_metrics::with_labels(|l| l.auth_outcome = error.into());
 }
 
-/// Add to the request's count of GraphQL errors, at any depth. An MCP tool may execute several
-/// documents, so this accumulates.
-pub fn note_graphql_errors(count: usize) {
-    request_metrics::with_labels(|l| l.graphql_error_count += count);
+/// Note a location the caller was found to have access to. The access checks in
+/// `graphql::auth` call this, so resolvers don't need to.
+pub fn note_location(location_id: &str) {
+    request_metrics::with_labels(|l| {
+        if !l.locations.contains(location_id) {
+            l.locations.insert(location_id.to_owned());
+        }
+    });
+}
+
+/// Note a response's GraphQL errors, at any depth. An MCP tool may execute several documents,
+/// so this accumulates.
+pub fn note_graphql_errors(errors: &[ServerError]) {
+    if errors.is_empty() {
+        return;
+    }
+    request_metrics::with_labels(|l| {
+        l.graphql_error_count += errors.len();
+        for error in errors {
+            let code = match error.extensions.as_ref().and_then(|e| e.get("code")) {
+                Some(Value::String(code)) => code.as_str(),
+                // Resolver errors always carry a code, so this one is the document's:
+                // it didn't parse or validate.
+                _ => "INVALID_DOCUMENT",
+            };
+            l.graphql_error_codes.insert(code.to_owned());
+        }
+    });
+}
+
+/// Await `auth`, counting its time as the request's authentication time.
+pub async fn time_auth<T>(auth: impl Future<Output = T>) -> T {
+    let start = Instant::now();
+    let output = auth.await;
+    request_metrics::with_labels(|l| l.auth_time += start.elapsed());
+    output
+}
+
+/// Await `execute`, counting its time as GraphQL execution time.
+pub async fn time_execute<T>(execute: impl Future<Output = T>) -> T {
+    let start = Instant::now();
+    let output = execute.await;
+    request_metrics::with_labels(|l| l.execute_time += start.elapsed());
+    output
 }
 
 /// The parts of an HTTP request that go on its event. Never the query string, client IP or any
@@ -273,13 +339,28 @@ pub struct RequestEvent {
     caller_type: &'static str,
     caller_id: String,
     auth_outcome: AuthOutcome,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    location_id: Option<String>,
+    location_count: usize,
     latency_ms: f64,
+    auth_ms: f64,
+    execute_ms: f64,
     graphql_error_count: usize,
+    /// Distinct error codes, comma-separated: the event stays flat.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    graphql_error_codes: String,
     query_failures: u64,
     mutation_failures: u64,
     rru: f64,
     wru: f64,
+    /// Successful calls only; one that fails consumes no capacity and isn't counted.
     ddb_calls: u64,
+    ddb_read_calls: u64,
+    ddb_write_calls: u64,
+}
+
+fn millis(duration: Duration) -> f64 {
+    duration.as_secs_f64() * 1000.0
 }
 
 impl RequestEvent {
@@ -305,18 +386,25 @@ impl RequestEvent {
             request_bytes: http.request_bytes,
             response_bytes: response.response_bytes,
             client_version: http.client_version.as_deref().map(capped),
+            location_id: labels.location_id(),
+            location_count: labels.locations.len(),
             operation_type: labels.operation_type.as_str(),
             operation_name: or_unknown(labels.operation_name),
             caller_type: labels.caller_type.as_str(),
             caller_id: or_unknown(labels.caller_id),
             auth_outcome: labels.auth_outcome,
-            latency_ms: latency.as_secs_f64() * 1000.0,
+            latency_ms: millis(latency),
+            auth_ms: millis(labels.auth_time),
+            execute_ms: millis(labels.execute_time),
             graphql_error_count: labels.graphql_error_count,
+            graphql_error_codes: Vec::from_iter(labels.graphql_error_codes).join(","),
             query_failures: metrics.query_failures(),
             mutation_failures: metrics.mutation_failures(),
             rru: metrics.read_units(),
             wru: metrics.write_units(),
             ddb_calls: metrics.ddb_calls(),
+            ddb_read_calls: metrics.ddb_read_calls(),
+            ddb_write_calls: metrics.ddb_write_calls(),
         }
     }
 
@@ -447,6 +535,7 @@ impl GraphQlFieldError<'_> {
 mod tests {
     use super::*;
 
+    use crate::request_metrics::DdbCallKind;
     use OperationKind::{Mutation, Query, Subscription, Unknown};
 
     type Identified = (OperationKind, Option<String>);
@@ -653,11 +742,18 @@ mod tests {
                 note_caller(&AuthInfo::PeriodLink {
                     period_id: "p1".into(),
                 });
-                note_graphql_errors(1);
-                note_graphql_errors(2);
+                let mut coded = ServerError::new("secret detail", None);
+                coded
+                    .extensions
+                    .get_or_insert_with(Default::default)
+                    .set("code", "FORBIDDEN");
+                note_graphql_errors(&[coded.clone(), ServerError::new("secret detail", None)]);
+                note_graphql_errors(&[coded]);
             })
             .await;
-        metrics.record("get", 2.5, 1.5);
+        metrics.record("get", DdbCallKind::Read, 2.5, 0.0);
+        metrics.record("get", DdbCallKind::Read, 0.0, 0.0);
+        metrics.record("put", DdbCallKind::Write, 0.0, 1.5);
 
         let json = event_json(&metrics);
         assert_eq!(json["operation_type"], "mutation");
@@ -666,9 +762,65 @@ mod tests {
         assert_eq!(json["caller_id"], "p1");
         assert_eq!(json["auth_outcome"], "ok");
         assert_eq!(json["graphql_error_count"], 3);
+        assert_eq!(json["graphql_error_codes"], "FORBIDDEN,INVALID_DOCUMENT");
+        assert!(!json.to_string().contains("secret detail"));
         assert_eq!(json["rru"], 2.5);
         assert_eq!(json["wru"], 1.5);
-        assert_eq!(json["ddb_calls"], 1);
+        assert_eq!(json["ddb_calls"], 3);
+        assert_eq!(json["ddb_read_calls"], 2);
+        assert_eq!(json["ddb_write_calls"], 1);
+    }
+
+    async fn event_after(handler: impl Future<Output = ()>) -> serde_json::Value {
+        let metrics = Arc::new(RequestMetrics::default());
+        request_metrics::METRICS
+            .scope(metrics.clone(), handler)
+            .await;
+        event_json(&metrics)
+    }
+
+    #[tokio::test]
+    async fn the_location_is_the_one_used_else_the_callers_own() {
+        let kiosk = AuthInfo::Session {
+            id: "s1".into(),
+            location: "home".into(),
+        };
+
+        let json = event_after(async { note_caller(&kiosk) }).await;
+        assert_eq!(json["location_id"], "home");
+        assert_eq!(json["location_count"], 0);
+
+        let json = event_after(async {
+            note_caller(&kiosk);
+            note_location("a");
+            note_location("a");
+        })
+        .await;
+        assert_eq!(json["location_id"], "a");
+        assert_eq!(json["location_count"], 1);
+
+        // Naming one of several would be a guess.
+        let json = event_after(async {
+            note_caller(&kiosk);
+            note_location("a");
+            note_location("b");
+        })
+        .await;
+        assert_eq!(json.get("location_id"), None);
+        assert_eq!(json["location_count"], 2);
+    }
+
+    #[tokio::test]
+    async fn phases_are_timed_separately_and_accumulate() {
+        let json = event_after(async {
+            time_auth(async {}).await;
+            for _ in 0..2 {
+                time_execute(async { std::thread::sleep(Duration::from_millis(2)) }).await;
+            }
+        })
+        .await;
+        assert!(json["execute_ms"].as_f64().unwrap() >= 4.0);
+        assert!(json["auth_ms"].as_f64().unwrap() < json["execute_ms"].as_f64().unwrap());
     }
 
     /// Error text can quote database contents, so only the kind of failure is recorded.
