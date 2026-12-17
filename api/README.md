@@ -783,6 +783,8 @@ Nothing in it may be unfit to send to a third party: IDs only, never a name, ema
 
 The events are sent on to Honeycomb (US region, dataset `seslogin-api`) from the CloudWatch log groups by a subscription filter and Firehose, about a minute behind; the API itself sends nothing. `infra/honeycomb.tf` lists which environments are included, and `service` (the Lambda's function name) tells them apart. Batches Honeycomb refuses are kept for 14 days in the `seslogin-honeycomb-failed-*` bucket with the error it gave.
 
+Every request is logged to CloudWatch, but only the lines with `sampled` true go to Honeycomb: one in four ordinary GraphQL queries, and every request that had an auth error, any 4xx/5xx or GraphQL error, took over a second, used DynamoDB heavily (20 calls or 50 units), or wasn't a query at all (mutations, MCP, OAuth). `sample_reason` says which applied. `SampleRate` (1 or 4) is how many requests the event stands for; Honeycomb weights its counts, sums and percentiles by that attribute. The rules are `telemetry::SampleReason`.
+
 In Logs Insights: `filter log_type = "api_request" | stats count(*), pct(latency_ms, 95) by operation_name`.
 
 ## Audit log

@@ -143,6 +143,15 @@ pub enum AuthOutcome {
     Unavailable,
 }
 
+impl AuthOutcome {
+    fn is_error(self) -> bool {
+        match self {
+            Self::None | Self::Ok => false,
+            Self::Rejected | Self::ClockSkew | Self::Unavailable => true,
+        }
+    }
+}
+
 impl From<&AuthError> for AuthOutcome {
     fn from(e: &AuthError) -> Self {
         match e {
@@ -310,7 +319,47 @@ pub async fn observe<T>(
     output
 }
 
+/// One in this many ordinary requests is sent to Honeycomb.
+const ORDINARY_SAMPLE_RATE: u32 = 4;
+
+/// A request slower than this is always sent.
+const SLOW_MS: f64 = 1000.0;
+
+/// A request that makes this many DynamoDB calls, or consumes this many read and write units,
+/// is always sent. About 1 in 70 requests did when these were chosen.
+const HEAVY_DDB_CALLS: u64 = 20;
+const HEAVY_DDB_UNITS: f64 = 50.0;
+
+/// Why a request is, or isn't, always sent to Honeycomb: the first of these that applies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum SampleReason {
+    /// The credential was refused or couldn't be checked.
+    AuthError,
+    /// A 4xx or 5xx status, or any GraphQL error.
+    Error,
+    Slow,
+    HeavyDynamodb,
+    /// Anything but a GraphQL query: mutations, MCP, OAuth.
+    NotAQuery,
+    /// None of the above, so only a sample is sent.
+    Ordinary,
+}
+
+impl SampleReason {
+    /// The event stands for this many requests like it.
+    fn rate(self) -> u32 {
+        match self {
+            Self::Ordinary => ORDINARY_SAMPLE_RATE,
+            _ => 1,
+        }
+    }
+}
+
 /// The `api_request` event: one flat JSON line per request.
+///
+/// Every request is logged, but only those with `sampled` true go on to Honeycomb: the
+/// subscription filter in `infra/honeycomb.tf` matches on it.
 ///
 /// Written straight to stdout rather than through `tracing`, whose JSON format nests the fields
 /// and repeats the Lambda span twice per line. Field names are a stable contract: the CloudWatch
@@ -364,6 +413,11 @@ pub struct RequestEvent {
     #[serde(skip_serializing_if = "Option::is_none")]
     slowest_resolver: Option<String>,
     slowest_resolver_ms: f64,
+    sampled: bool,
+    sample_reason: SampleReason,
+    /// Spelled as Honeycomb spells it: it multiplies counts by this to allow for sampling.
+    #[serde(rename = "SampleRate")]
+    sample_rate: u32,
 }
 
 fn millis(duration: Duration) -> f64 {
@@ -380,7 +434,7 @@ impl RequestEvent {
         let labels = metrics.labels();
         let resolvers = metrics.resolvers();
         let or_unknown = |v: Option<String>| v.unwrap_or_else(|| UNKNOWN.to_owned());
-        Self {
+        let mut event = Self {
             timestamp: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
             level: "INFO",
             log_type: "api_request",
@@ -416,6 +470,29 @@ impl RequestEvent {
             resolver_count: resolvers.count,
             slowest_resolver: resolvers.slowest,
             slowest_resolver_ms: millis(resolvers.slowest_time),
+            sampled: true,
+            sample_reason: SampleReason::Ordinary,
+            sample_rate: 1,
+        };
+        event.sample_reason = event.reason_to_sample();
+        event.sample_rate = event.sample_reason.rate();
+        event.sampled = rand::random_ratio(1, event.sample_rate);
+        event
+    }
+
+    fn reason_to_sample(&self) -> SampleReason {
+        if self.auth_outcome.is_error() {
+            SampleReason::AuthError
+        } else if self.status >= 400 || self.graphql_error_count > 0 {
+            SampleReason::Error
+        } else if self.latency_ms > SLOW_MS {
+            SampleReason::Slow
+        } else if self.ddb_calls >= HEAVY_DDB_CALLS || self.rru + self.wru >= HEAVY_DDB_UNITS {
+            SampleReason::HeavyDynamodb
+        } else if self.operation_type != OperationKind::Query.as_str() {
+            SampleReason::NotAQuery
+        } else {
+            SampleReason::Ordinary
         }
     }
 
@@ -846,6 +923,70 @@ mod tests {
         let json = event_json(&metrics);
         assert_eq!(json["auth_outcome"], "unavailable");
         assert!(!json.to_string().contains("secret detail"));
+    }
+
+    /// The reason an otherwise ordinary query gets once `change` is made to its event.
+    fn reason_after(change: impl FnOnce(&mut RequestEvent)) -> SampleReason {
+        let mut event = event(200, &RequestMetrics::default());
+        event.operation_type = Query.as_str();
+        change(&mut event);
+        event.reason_to_sample()
+    }
+
+    #[test]
+    fn only_ordinary_queries_are_sampled() {
+        use SampleReason::*;
+        assert_eq!(reason_after(|_| ()), Ordinary);
+        assert_eq!(reason_after(|e| e.latency_ms = 1000.0), Ordinary);
+        assert_eq!(reason_after(|e| e.latency_ms = 1000.1), Slow);
+        assert_eq!(reason_after(|e| e.status = 500), Error);
+        assert_eq!(reason_after(|e| e.status = 400), Error);
+        assert_eq!(reason_after(|e| e.graphql_error_count = 1), Error);
+        for outcome in [
+            AuthOutcome::Rejected,
+            AuthOutcome::ClockSkew,
+            AuthOutcome::Unavailable,
+        ] {
+            assert_eq!(reason_after(|e| e.auth_outcome = outcome), AuthError);
+        }
+        assert_eq!(reason_after(|e| e.auth_outcome = AuthOutcome::Ok), Ordinary);
+        assert_eq!(reason_after(|e| e.ddb_calls = 20), HeavyDynamodb);
+        assert_eq!(reason_after(|e| e.rru = 50.0), HeavyDynamodb);
+        for kind in [Mutation, Unknown] {
+            assert_eq!(
+                reason_after(|e| e.operation_type = kind.as_str()),
+                NotAQuery
+            );
+        }
+    }
+
+    /// Each sent event's rate has to match how often its kind is sent, or Honeycomb's counts
+    /// are wrong.
+    #[test]
+    fn events_are_sent_as_often_as_their_rate_says() {
+        let metrics = Arc::new(RequestMetrics::default());
+        request_metrics::METRICS.sync_scope(metrics.clone(), || {
+            note_operation(OperationContext {
+                operation_type: Query,
+                operation_name: None,
+            })
+        });
+        let events = Vec::from_iter((0..4000).map(|_| event(200, &metrics)));
+        assert!(events.iter().all(|e| e.sample_rate == 4));
+        let sent = events.iter().filter(|e| e.sampled).count();
+        assert!((800..1200).contains(&sent), "sent {sent} of 4000");
+
+        let failed = Vec::from_iter((0..100).map(|_| event(500, &metrics)));
+        assert!(failed.iter().all(|e| e.sampled && e.sample_rate == 1));
+    }
+
+    /// The subscription filter (`infra/honeycomb.tf`) and Honeycomb read these.
+    #[test]
+    fn sampling_fields_keep_their_names() {
+        let json = event_json(&RequestMetrics::default());
+        assert_eq!(json["sampled"], true);
+        assert_eq!(json["SampleRate"], 1);
+        assert_eq!(json["sample_reason"], "not_a_query");
     }
 
     #[tokio::test]

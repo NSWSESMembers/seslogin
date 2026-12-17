@@ -5,8 +5,9 @@
 # Nothing is sent from the API itself, so requests never wait on it: if Honeycomb is
 # down, Firehose retries for a few minutes and then writes the batch to S3.
 #
-# Only `api_request` lines match the filter. They carry no names, emails, IP addresses
-# or credentials; other log lines can, so never widen the pattern.
+# Only `api_request` lines the API marked `sampled` match the filter: a quarter of ordinary
+# queries, and everything else (`telemetry::SampleReason`). They carry no names, emails, IP
+# addresses or credentials; other log lines can, so never widen the pattern.
 
 locals {
   # Blank key: no stream and no filters, so Terraform still applies without one.
@@ -151,7 +152,7 @@ resource "aws_cloudwatch_log_subscription_filter" "honeycomb" {
 
   name            = "honeycomb-api-requests"
   log_group_name  = "/aws/lambda/${each.key}"
-  filter_pattern  = "{ $.log_type = \"api_request\" }"
+  filter_pattern  = "{ ($.log_type = \"api_request\") && ($.sampled IS TRUE) }"
   destination_arn = aws_kinesis_firehose_delivery_stream.honeycomb[0].arn
   role_arn        = aws_iam_role.honeycomb_logs.arn
 
