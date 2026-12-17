@@ -420,6 +420,13 @@ impl db::Handler for Handler {
         Self::unsupported()
     }
 
+    async fn get_nitc_groups<T: AsRef<str> + Sync>(
+        &self,
+        _ids: &[T],
+    ) -> db::Result<Vec<Option<db::NitcGroup>>> {
+        Self::unsupported()
+    }
+
     async fn list_nitc_groups(&self) -> db::Result<Vec<db::NitcGroup>> {
         Self::unsupported()
     }

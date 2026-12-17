@@ -37,7 +37,9 @@ use super::auth::{
 use super::dataloader::DatabaseLoader;
 use super::self_sign_in::{self, SelfSignInStatus};
 use super::tally;
-use super::{CategoryId, LocationId, NitcEventId, PersonId, SessionId, UserId};
+use super::{
+    CategoryId, LocationId, NitcEventId, NitcGroupId, NitcTagId, PersonId, SessionId, UserId,
+};
 
 /// Names of the locations in `state`, for badges named after a unit. Goes through the
 /// DataLoader because `badges` is resolved once per member of a list: a direct read here
@@ -635,8 +637,12 @@ impl<A: App + HasDb + Send + Sync + 'static> Category<A> {
         let Some(ref gid) = self.rec.nitc_group_id else {
             return Ok(None);
         };
-        let app = ctx.data_unchecked::<Arc<A>>();
-        Ok(app.db().get_nitc_group(gid).await?.map(NitcGroup::new))
+        let loader = ctx.data_unchecked::<DataLoader<DatabaseLoader<A>>>();
+        Ok(loader
+            .load_one(NitcGroupId(gid.clone()))
+            .await
+            .map_err(|e| anyhow!("Failed to load NITC group via DataLoader: {}", e))?
+            .map(NitcGroup::new))
     }
 
     async fn created_at(&self) -> i64 {
@@ -3844,13 +3850,16 @@ impl<A: App + HasDb + Send + Sync + 'static> NitcGroup<A> {
     }
 
     async fn ses_tags(&self, ctx: &Context<'_>) -> Result<Vec<SesNonIncidentTag>> {
-        let app = ctx.data_unchecked::<Arc<A>>();
-        let tag_ids: std::collections::HashSet<i32> =
-            self.rec.nitc_tag_ids.iter().copied().collect();
-        let all_tags = app.db().list_nitc_tags().await?;
-        let mut tags: Vec<SesNonIncidentTag> = all_tags
-            .into_iter()
-            .filter(|t| tag_ids.contains(&t.id))
+        if self.rec.nitc_tag_ids.is_empty() {
+            return Ok(vec![]);
+        }
+        let loader = ctx.data_unchecked::<DataLoader<DatabaseLoader<A>>>();
+        let found = loader
+            .load_many(self.rec.nitc_tag_ids.iter().copied().map(NitcTagId))
+            .await
+            .map_err(|e| anyhow!("Failed to load NITC tags via DataLoader: {}", e))?;
+        let mut tags: Vec<SesNonIncidentTag> = found
+            .into_values()
             .map(|t| SesNonIncidentTag {
                 id: t.id,
                 name: t.name,

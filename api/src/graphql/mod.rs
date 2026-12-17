@@ -103,6 +103,12 @@ pub struct ApiTokenNameId(pub String);
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct NitcEventId(pub String);
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct NitcGroupId(pub String);
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct NitcTagId(pub i32);
+
 /// Always-on extension that records top-level query/mutation field failures. On each error it bumps
 /// the per-request failure counter (consumed by the slim EMF metrics) and emits a structured
 /// `graphql_error` log line for CloudWatch Logs Insights. It never alters resolver behaviour.
