@@ -19,6 +19,7 @@ locals {
   honeycomb_api_functions = [
     aws_lambda_function.test_api.function_name,
     aws_lambda_function.qa_api.function_name,
+    aws_lambda_function.preprod_api.function_name,
   ]
 }
 
