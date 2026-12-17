@@ -83,6 +83,10 @@ path = "src/bin/badge-congrats.rs"
 name = "badge-congrats-lambda"
 path = "src/bin/badge-congrats-lambda.rs"
 
+[[bin]]
+name = "honeycomb-lambda"
+path = "src/bin/honeycomb-lambda.rs"
+
 [dependencies]
 anyhow = "1.0.99"
 async-graphql = { version = "7.0.17", features = ["dataloader"] }
@@ -101,6 +105,7 @@ base64 = "0.22.1"
 chrono = "0.4.42"
 chrono-tz = { version = "0.10", features = ["serde"] }
 clap = { version = "4.5.47", features = ["derive"] }
+flate2 = "1"
 form_urlencoded = "1"
 hex = "0.4.3"
 hmac = "0.12"

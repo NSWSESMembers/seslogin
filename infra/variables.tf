@@ -93,7 +93,7 @@ variable "toolbox_api_token" {
 }
 
 variable "honeycomb_api_key" {
-  description = "Honeycomb API key (US region) that Firehose sends API request events with (honeycomb.tf). All API environments share one Honeycomb environment; events say which they came from in `service`. It needs permission to send events and create datasets, and nothing else. Empty creates no stream and sends nothing."
+  description = "Honeycomb API key (US region) that seslogin-honeycomb sends API request events with (honeycomb.tf). All API environments share one Honeycomb environment; events say which they came from in `service`. It needs permission to send events and create datasets, and nothing else. Empty subscribes it to no logs, so nothing is sent."
   type        = string
   sensitive   = true
   default     = ""

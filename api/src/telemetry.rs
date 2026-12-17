@@ -415,7 +415,8 @@ pub struct RequestEvent {
     slowest_resolver_ms: f64,
     sampled: bool,
     sample_reason: SampleReason,
-    /// Spelled as Honeycomb spells it: it multiplies counts by this to allow for sampling.
+    /// How many requests the event stands for. `crate::honeycomb` passes it on as the sample
+    /// rate, which Honeycomb multiplies counts by.
     #[serde(rename = "SampleRate")]
     sample_rate: u32,
 }
@@ -617,6 +618,22 @@ impl GraphQlFieldError<'_> {
             "graphql field error",
         );
     }
+}
+
+/// An event as it is logged, for testing what reads the log.
+#[cfg(test)]
+pub(crate) fn example_event_json() -> String {
+    let response = HttpResponseInfo {
+        status: 200,
+        response_bytes: Some(20),
+    };
+    let event = RequestEvent::new(
+        &HttpRequestInfo::default(),
+        response,
+        &RequestMetrics::default(),
+        Duration::from_millis(12),
+    );
+    serde_json::to_string(&event).unwrap()
 }
 
 #[cfg(test)]
