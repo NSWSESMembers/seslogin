@@ -92,6 +92,13 @@ variable "toolbox_api_token" {
   default     = ""
 }
 
+variable "honeycomb_api_key" {
+  description = "Honeycomb API key (US region) that Firehose sends API request events with (honeycomb.tf). All API environments share one Honeycomb environment; events say which they came from in `service`. It needs permission to send events and create datasets, and nothing else. Empty creates no stream and sends nothing."
+  type        = string
+  sensitive   = true
+  default     = ""
+}
+
 variable "tally_review_sign_in" {
   description = "The App Store review account's fixed Tally sign-in code on the prod and test APIs, as `<email>:<6 digits>` (see api/README.md, \"Tally sign-in\"). Set only in the git-ignored terraform.tfvars, never committed: the repository is public. Empty means every code is random."
   type        = string

@@ -266,7 +266,7 @@ pub async fn time_execute<T>(execute: impl Future<Output = T>) -> T {
 }
 
 /// The parts of an HTTP request that go on its event. Never the query string, client IP or any
-/// credential: the event must stay fit to send to a third party.
+/// credential: the event is sent to a third party, Honeycomb (`infra/honeycomb.tf`).
 #[derive(Debug, Clone, Default)]
 pub struct HttpRequestInfo {
     pub method: String,
@@ -295,7 +295,7 @@ pub struct HttpResponseInfo {
 ///      counters (request success/failure + query/mutation failures). On Lambda the log agent
 ///      extracts these as real CloudWatch metrics, kept minimal to control metric cost.
 ///   2. An `api_request` event ([`RequestEvent`]) with the detailed, high-cardinality fields,
-///      for CloudWatch Logs Insights.
+///      for CloudWatch Logs Insights and Honeycomb.
 pub async fn observe<T>(
     http: HttpRequestInfo,
     handler: impl Future<Output = T>,
@@ -314,7 +314,7 @@ pub async fn observe<T>(
 ///
 /// Written straight to stdout rather than through `tracing`, whose JSON format nests the fields
 /// and repeats the Lambda span twice per line. Field names are a stable contract: the CloudWatch
-/// dashboard (`infra/monitoring.tf`) queries them.
+/// dashboard (`infra/monitoring.tf`) and Honeycomb query them.
 #[derive(Debug, Serialize)]
 pub struct RequestEvent {
     timestamp: String,

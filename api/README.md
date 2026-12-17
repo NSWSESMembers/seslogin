@@ -781,6 +781,8 @@ Every API request writes one flat JSON `api_request` line to stdout (`telemetry:
 
 Nothing in it may be unfit to send to a third party: IDs only, never a name, email, IP address, credential, query string, GraphQL variable or error message. Reasons for failures go in ordinary log lines, found by `request_id` (the Lambda request ID).
 
+The events are sent on to Honeycomb (US region, dataset `seslogin-api`) from the CloudWatch log groups by a subscription filter and Firehose, about a minute behind; the API itself sends nothing. `infra/honeycomb.tf` lists which environments are included, and `service` (the Lambda's function name) tells them apart. Batches Honeycomb refuses are kept for 14 days in the `seslogin-honeycomb-failed-*` bucket with the error it gave.
+
 In Logs Insights: `filter log_type = "api_request" | stats count(*), pct(latency_ms, 95) by operation_name`.
 
 ## Audit log
