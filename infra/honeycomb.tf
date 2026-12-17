@@ -18,6 +18,7 @@ locals {
   # Never add seslogin-honeycomb itself: it would be invoked by its own logs.
   honeycomb_api_functions = [
     aws_lambda_function.test_api.function_name,
+    aws_lambda_function.qa_api.function_name,
   ]
 }
 
