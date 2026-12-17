@@ -11,16 +11,16 @@ use async_graphql::ServerError;
 use async_graphql::{EmptySubscription, http::GraphiQLSource};
 use async_graphql_poem::*;
 use clap::Parser;
-use poem::EndpointExt;
 use poem::endpoint::BoxEndpoint;
 use poem::http::{HeaderMap, StatusCode};
 use poem::middleware::Cors;
 use poem::web::Data;
+use poem::{Endpoint, EndpointExt};
 use poem::{IntoResponse, Route, Server, get, handler, listener::TcpListener, post, web::Html};
 use std::env;
 use std::error::Error;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tracing::info;
 
 use crate::app::{self, MyApp};
@@ -30,7 +30,6 @@ use crate::graphql;
 use crate::mail;
 use crate::queue;
 use crate::realtime;
-use crate::request_metrics::{self, RequestMetrics};
 use crate::server_secret::ServerSecret;
 use crate::telemetry;
 
@@ -175,15 +174,13 @@ where
         header("User-Agent"),
         crate::clock::now_ms(),
     );
-    let mut caller_type = auth::CallerType::Unauthenticated;
-    let mut caller_id = String::from("unknown");
     // Who the audit log attributes this request's writes to; see `crate::audit`.
     let mut audit_auth: Option<auth::AuthInfo> = None;
     if let Some(cfg) = (***dev_auth).as_ref() {
         // Dev-only override: skip token verification and act as the configured caller.
         match auth::resolve_dev_auth(&***app, cfg).await {
             Ok(auth_info) => {
-                (caller_type, caller_id) = auth::caller_info(Some(&auth_info));
+                telemetry::note_caller(&auth_info);
                 audit_auth = Some(auth_info.clone());
                 req = req.data(auth_info);
             }
@@ -208,6 +205,9 @@ where
     )
     .await
     {
+        if let Err(e) = &res {
+            telemetry::note_auth_error(e);
+        }
         let auth_info = match res {
             Err(auth::AuthError::Permanent(ref msg)) => {
                 info!("Auth permanent failure: {}", msg);
@@ -238,7 +238,7 @@ where
             }
             Ok(v) => v,
         };
-        (caller_type, caller_id) = auth::caller_info(Some(&auth_info));
+        telemetry::note_caller(&auth_info);
         audit_auth = Some(auth_info.clone());
         req = req.data(auth_info);
     }
@@ -253,35 +253,41 @@ where
         .data(client_ip)
         .data(graphql::get_dataloader(app.clone()));
 
-    let operation_context = telemetry::extract_operation_context(&mut req);
-    let request_start = Instant::now();
-    let metrics = Arc::new(RequestMetrics::default());
-    let gql_response = request_metrics::METRICS
-        .scope(
-            metrics.clone(),
-            crate::audit::scope_for_request(
-                audit_auth.as_ref(),
-                audit_ip.as_deref(),
-                schema.execute(req),
-            ),
-        )
-        .await;
-    let gql_error_count = gql_response.errors.len();
-    let response = GraphQLResponse(gql_response).into_response();
+    telemetry::note_operation(telemetry::extract_operation_context(&mut req));
+    let gql_response = crate::audit::scope_for_request(
+        audit_auth.as_ref(),
+        audit_ip.as_deref(),
+        schema.execute(req),
+    )
+    .await;
+    telemetry::note_graphql_errors(gql_response.errors.len());
+    GraphQLResponse(gql_response).into_response()
+}
 
-    telemetry::RequestTelemetry {
-        status: response.status().as_u16(),
-        operation_type: operation_context.operation_type,
-        operation_name: operation_context.operation_name(),
-        caller_type,
-        caller_id: &caller_id,
-        latency_ms: request_start.elapsed().as_secs_f64() * 1000.0,
-        graphql_error_count: gql_error_count,
+/// Log each request's `api_request` event, as the API Lambda does; see [`telemetry::observe`].
+async fn observe_request<E: Endpoint>(
+    endpoint: Arc<E>,
+    req: poem::Request,
+) -> poem::Result<poem::Response> {
+    let http = telemetry::HttpRequestInfo {
+        method: req.method().to_string(),
+        path: req.uri().path().to_owned(),
+        request_bytes: req
+            .header("content-length")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0),
+        client_version: req.header(auth::CLIENT_VERSION_HEADER).map(str::to_owned),
         ..Default::default()
-    }
-    .with_metrics(&metrics)
-    .emit();
-    response
+    };
+    let response = telemetry::observe(http, endpoint.get_response(req), |response| {
+        telemetry::HttpResponseInfo {
+            status: response.status().as_u16(),
+            // Only known by consuming the body, which isn't worth it for a dev server.
+            response_bytes: None,
+        }
+    })
+    .await;
+    Ok(response)
 }
 
 #[handler]
@@ -357,16 +363,7 @@ where
     M: mail::Handler + Send + Sync + 'static,
     R: realtime::Handler + Send + Sync + 'static,
 {
-    let request_start = Instant::now();
-    let reply = crate::oauth_http::token(&***app, host_header(headers), &body).await;
-    telemetry::RequestTelemetry {
-        status: reply.status,
-        operation_name: "oauth:token",
-        latency_ms: request_start.elapsed().as_secs_f64() * 1000.0,
-        ..Default::default()
-    }
-    .emit();
-    oauth_response(reply)
+    oauth_response(crate::oauth_http::token(&***app, host_header(headers), &body).await)
 }
 
 #[handler]
@@ -478,6 +475,7 @@ where
         routes = routes.nest("/dev", dev);
     }
     let routes = routes
+        .around(observe_request)
         .with(allow_cross_origin)
         .data(schema)
         .data(app)

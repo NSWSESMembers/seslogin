@@ -4,6 +4,7 @@ use async_graphql::futures_util::future::BoxFuture;
 use tokio::task::JoinHandle;
 
 use crate::audit::AUDIT_CONTEXT;
+use crate::telemetry::RequestLabels;
 
 #[derive(Debug, Default)]
 pub struct RequestMetrics {
@@ -14,6 +15,8 @@ pub struct RequestMetrics {
     /// Top-level query/mutation field errors observed by the GraphQL metrics extension.
     query_failures: Mutex<u64>,
     mutation_failures: Mutex<u64>,
+    /// Who and what the request is, for the API's `api_request` event.
+    labels: Mutex<RequestLabels>,
 }
 
 impl RequestMetrics {
@@ -59,10 +62,19 @@ impl RequestMetrics {
     pub fn mutation_failures(&self) -> u64 {
         *self.mutation_failures.lock().unwrap()
     }
+
+    pub fn labels(&self) -> RequestLabels {
+        self.labels.lock().unwrap().clone()
+    }
 }
 
 tokio::task_local! {
     pub static METRICS: Arc<RequestMetrics>;
+}
+
+/// Update the current request's labels, if there is one.
+pub(crate) fn with_labels(f: impl FnOnce(&mut RequestLabels)) {
+    let _ = METRICS.try_with(|m| f(&mut m.labels.lock().unwrap()));
 }
 
 /// Custom spawner for DataLoader. Propagates the request's task-locals into each spawned

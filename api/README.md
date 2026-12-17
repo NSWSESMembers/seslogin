@@ -775,6 +775,14 @@ mutation {
 }
 ```
 
+## Request telemetry
+
+Every API request writes one flat JSON `api_request` line to stdout (`telemetry::RequestEvent`), whatever it was and however it ended: GraphQL, `/mcp`, the OAuth routes, a refused credential, a malformed body. It carries the method, path, status, sizes, latency, GraphQL operation, caller type and ID, how authentication went, error counts and DynamoDB usage. `telemetry::observe` wraps the whole request, in the Lambda and in `poem`; code that learns something about the request adds it with a `telemetry::note_*` function rather than logging an event of its own.
+
+Nothing in it may be unfit to send to a third party: IDs only, never a name, email, IP address, credential, query string, GraphQL variable or error message. Reasons for failures go in ordinary log lines, found by `request_id` (the Lambda request ID).
+
+In Logs Insights: `filter log_type = "api_request" | stats count(*), pct(latency_ms, 95) by operation_name`.
+
 ## Audit log
 
 Every business write (people, periods, kiosk sessions, users, locations, categories, API tokens, passkeys, OAuth grants, …) is recorded in the `{DB_PREFIX}_audit_log` DynamoDB table: who did it, which location(s) it touched, and which fields changed from what to what. The table is defined in `infra/dynamodb*.tf` and documented in `SCHEMA.md`; it must exist (`terraform apply`) for entries to land. It is read through GraphQL (below); there is no UI for it yet.

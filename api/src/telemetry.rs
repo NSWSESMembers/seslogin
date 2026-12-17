@@ -1,11 +1,12 @@
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use async_graphql::Request;
 use async_graphql::parser::types::{DocumentOperations, OperationType};
 use serde::Serialize;
 
-use crate::auth::CallerType;
-use crate::request_metrics::RequestMetrics;
+use crate::auth::{self, AuthError, AuthInfo, CallerType};
+use crate::request_metrics::{self, RequestMetrics};
 
 /// Placeholder used for telemetry dimensions with no known value.
 const UNKNOWN: &str = "unknown";
@@ -60,12 +61,6 @@ pub struct OperationContext {
 }
 
 impl OperationContext {
-    /// The operation name for telemetry, substituting a placeholder for anonymous and
-    /// unidentifiable operations so the dimension is never empty.
-    pub fn operation_name(&self) -> &str {
-        self.operation_name.as_deref().unwrap_or(UNKNOWN)
-    }
-
     fn unidentified(operation_name: Option<String>) -> Self {
         Self {
             operation_type: OperationKind::Unknown,
@@ -124,93 +119,221 @@ pub fn extract_operation_context(req: &mut Request) -> OperationContext {
     }
 }
 
-/// Per-request telemetry. `emit()` produces two log lines:
-///   1. A slim CloudWatch Embedded Metrics Format (EMF) line carrying just four dimensionless
-///      counters (request success/failure + query/mutation failures). On Lambda the log agent
-///      extracts these as real CloudWatch metrics — kept minimal to control metric cardinality/cost.
-///   2. A structured `api_request` tracing event carrying the detailed, high-cardinality fields
-///      (operation, caller, latency, DynamoDB usage) for CloudWatch Logs Insights instead of metrics.
-pub struct RequestTelemetry<'a> {
-    /// Final HTTP status code; `>= 500` counts as a request failure.
-    pub status: u16,
-    pub operation_type: OperationKind,
-    pub operation_name: &'a str,
-    pub caller_type: CallerType,
-    pub caller_id: &'a str,
-    pub latency_ms: f64,
-    pub graphql_error_count: usize,
-    pub query_failures: u64,
-    pub mutation_failures: u64,
-    pub rru: f64,
-    pub wru: f64,
-    pub ddb_calls: u64,
-    /// For 401 responses, the reason auth failed; empty otherwise.
-    pub auth_error: &'a str,
+/// Longest client-supplied string (path, operation name, client version) kept on an event.
+const MAX_LABEL_CHARS: usize = 128;
+
+fn capped(value: &str) -> String {
+    value.chars().take(MAX_LABEL_CHARS).collect()
 }
 
-impl Default for RequestTelemetry<'_> {
-    fn default() -> Self {
-        Self {
-            // A line built without an explicit status is a bug. Default to a failure so it
-            // surfaces in the metric rather than silently inflating the success count.
-            status: 500,
-            operation_type: OperationKind::Unknown,
-            operation_name: UNKNOWN,
-            caller_type: CallerType::Unauthenticated,
-            caller_id: UNKNOWN,
-            latency_ms: 0.0,
-            graphql_error_count: 0,
-            query_failures: 0,
-            mutation_failures: 0,
-            rru: 0.0,
-            wru: 0.0,
-            ddb_calls: 0,
-            auth_error: "",
+/// How authentication went, used as a telemetry dimension.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AuthOutcome {
+    /// No credential was presented, or the route doesn't take one.
+    #[default]
+    None,
+    Ok,
+    /// The credential was refused.
+    Rejected,
+    /// A kiosk signature was refused because the device's clock is wrong.
+    ClockSkew,
+    /// The credential couldn't be checked (a backend error).
+    Unavailable,
+}
+
+impl From<&AuthError> for AuthOutcome {
+    fn from(e: &AuthError) -> Self {
+        match e {
+            AuthError::Permanent(_) => Self::Rejected,
+            AuthError::ClockSkew { .. } => Self::ClockSkew,
+            AuthError::Transient(_) => Self::Unavailable,
         }
     }
 }
 
-impl RequestTelemetry<'_> {
-    /// Records the DynamoDB usage and per-operation failure counts gathered during execution.
-    /// These five always travel together, so they're filled in as a group.
-    #[must_use]
-    pub fn with_metrics(mut self, metrics: &RequestMetrics) -> Self {
-        self.query_failures = metrics.query_failures();
-        self.mutation_failures = metrics.mutation_failures();
-        self.rru = metrics.read_units();
-        self.wru = metrics.write_units();
-        self.ddb_calls = metrics.ddb_calls();
-        self
+/// What is learned about a request while it is being handled, noted on its
+/// [`RequestMetrics`] by the functions below. Each is a no-op outside [`observe`].
+#[derive(Debug, Clone, Default)]
+pub struct RequestLabels {
+    operation_type: OperationKind,
+    operation_name: Option<String>,
+    caller_type: CallerType,
+    caller_id: Option<String>,
+    auth_outcome: AuthOutcome,
+    graphql_error_count: usize,
+}
+
+/// Note which GraphQL operation the request is executing.
+pub fn note_operation(context: OperationContext) {
+    request_metrics::with_labels(|l| {
+        l.operation_type = context.operation_type;
+        l.operation_name = context.operation_name.as_deref().map(capped);
+    });
+}
+
+/// Note a name for a request that isn't one GraphQL operation, e.g. `oauth:token`.
+pub fn note_operation_name(name: &str) {
+    request_metrics::with_labels(|l| l.operation_name = Some(capped(name)));
+}
+
+/// Note who made the request, once authenticated.
+pub fn note_caller(auth: &AuthInfo) {
+    let (caller_type, caller_id) = auth::caller_info(Some(auth));
+    request_metrics::with_labels(|l| {
+        l.caller_type = caller_type;
+        l.caller_id = Some(caller_id);
+        l.auth_outcome = AuthOutcome::Ok;
+    });
+}
+
+/// Note that authentication failed. Only the kind of failure goes on the event; callers log
+/// the reason themselves.
+pub fn note_auth_error(error: &AuthError) {
+    request_metrics::with_labels(|l| l.auth_outcome = error.into());
+}
+
+/// Add to the request's count of GraphQL errors, at any depth. An MCP tool may execute several
+/// documents, so this accumulates.
+pub fn note_graphql_errors(count: usize) {
+    request_metrics::with_labels(|l| l.graphql_error_count += count);
+}
+
+/// The parts of an HTTP request that go on its event. Never the query string, client IP or any
+/// credential: the event must stay fit to send to a third party.
+#[derive(Debug, Clone, Default)]
+pub struct HttpRequestInfo {
+    pub method: String,
+    pub path: String,
+    pub request_bytes: usize,
+    pub client_version: Option<String>,
+    /// The Lambda request ID, which finds the request's other log lines.
+    pub request_id: Option<String>,
+    /// Whether this is the first request this process has handled.
+    pub cold_start: bool,
+}
+
+/// The parts of an HTTP response that go on its event.
+#[derive(Debug, Clone, Copy)]
+pub struct HttpResponseInfo {
+    pub status: u16,
+    /// `None` where the server can't tell without consuming the body.
+    pub response_bytes: Option<usize>,
+}
+
+/// Run `handler` for one HTTP request, then log what it did.
+///
+/// Everything the handler awaits runs inside one [`METRICS`](request_metrics::METRICS) scope,
+/// authentication included, so every DynamoDB call is counted. Two lines are written:
+///   1. A slim CloudWatch Embedded Metrics Format (EMF) line carrying just four dimensionless
+///      counters (request success/failure + query/mutation failures). On Lambda the log agent
+///      extracts these as real CloudWatch metrics, kept minimal to control metric cost.
+///   2. An `api_request` event ([`RequestEvent`]) with the detailed, high-cardinality fields,
+///      for CloudWatch Logs Insights.
+pub async fn observe<T>(
+    http: HttpRequestInfo,
+    handler: impl Future<Output = T>,
+    describe: impl FnOnce(&T) -> HttpResponseInfo,
+) -> T {
+    let start = Instant::now();
+    let metrics = Arc::new(RequestMetrics::default());
+    let output = request_metrics::METRICS
+        .scope(metrics.clone(), handler)
+        .await;
+    RequestEvent::new(&http, describe(&output), &metrics, start.elapsed()).emit();
+    output
+}
+
+/// The `api_request` event: one flat JSON line per request.
+///
+/// Written straight to stdout rather than through `tracing`, whose JSON format nests the fields
+/// and repeats the Lambda span twice per line. Field names are a stable contract: the CloudWatch
+/// dashboard (`infra/monitoring.tf`) queries them.
+#[derive(Debug, Serialize)]
+pub struct RequestEvent {
+    timestamp: String,
+    level: &'static str,
+    log_type: &'static str,
+    /// The Lambda function serving the request, which tells the environments apart.
+    service: String,
+    version: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    request_id: Option<String>,
+    cold_start: bool,
+    method: String,
+    path: String,
+    status: u16,
+    request_bytes: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    response_bytes: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    client_version: Option<String>,
+    operation_type: &'static str,
+    operation_name: String,
+    caller_type: &'static str,
+    caller_id: String,
+    auth_outcome: AuthOutcome,
+    latency_ms: f64,
+    graphql_error_count: usize,
+    query_failures: u64,
+    mutation_failures: u64,
+    rru: f64,
+    wru: f64,
+    ddb_calls: u64,
+}
+
+impl RequestEvent {
+    fn new(
+        http: &HttpRequestInfo,
+        response: HttpResponseInfo,
+        metrics: &RequestMetrics,
+        latency: Duration,
+    ) -> Self {
+        let labels = metrics.labels();
+        let or_unknown = |v: Option<String>| v.unwrap_or_else(|| UNKNOWN.to_owned());
+        Self {
+            timestamp: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            level: "INFO",
+            log_type: "api_request",
+            service: std::env::var("AWS_LAMBDA_FUNCTION_NAME").unwrap_or_else(|_| "local".into()),
+            version: crate::environment::GIT_REV,
+            request_id: http.request_id.clone(),
+            cold_start: http.cold_start,
+            method: http.method.clone(),
+            path: capped(&http.path),
+            status: response.status,
+            request_bytes: http.request_bytes,
+            response_bytes: response.response_bytes,
+            client_version: http.client_version.as_deref().map(capped),
+            operation_type: labels.operation_type.as_str(),
+            operation_name: or_unknown(labels.operation_name),
+            caller_type: labels.caller_type.as_str(),
+            caller_id: or_unknown(labels.caller_id),
+            auth_outcome: labels.auth_outcome,
+            latency_ms: latency.as_secs_f64() * 1000.0,
+            graphql_error_count: labels.graphql_error_count,
+            query_failures: metrics.query_failures(),
+            mutation_failures: metrics.mutation_failures(),
+            rru: metrics.read_units(),
+            wru: metrics.write_units(),
+            ddb_calls: metrics.ddb_calls(),
+        }
     }
 
-    pub fn emit(&self) {
+    fn emit(&self) {
         let ts = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis();
-        // EMF metric line: four dimensionless Count metrics, namespace Seslogin/API.
         println!(
             "{}",
             serde_json::to_string(&self.emf_line(ts))
                 .expect("EMF line is plain integers and static strings; cannot fail to serialize")
         );
-        // Detailed structured log for Logs Insights (queryable fields under Lambda JSON log format).
-        tracing::info!(
-            log_type = "api_request",
-            operation_type = self.operation_type.as_str(),
-            operation_name = self.operation_name,
-            caller_type = self.caller_type.as_str(),
-            caller_id = self.caller_id,
-            status = self.status,
-            latency_ms = self.latency_ms,
-            graphql_error_count = self.graphql_error_count,
-            query_failures = self.query_failures,
-            mutation_failures = self.mutation_failures,
-            rru = self.rru,
-            wru = self.wru,
-            ddb_calls = self.ddb_calls,
-            auth_error = self.auth_error,
-            "api request",
+        println!(
+            "{}",
+            serde_json::to_string(self)
+                .expect("event is plain strings and numbers; cannot fail to serialize")
         );
     }
 
@@ -461,21 +584,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn operation_name_falls_back_to_a_placeholder() {
-        let mut req = Request::new("{ viewer { id } }");
-        assert_eq!(
-            extract_operation_context(&mut req).operation_name(),
-            "unknown"
-        );
-
-        let mut req = Request::new("query Viewer { viewer { id } }");
-        assert_eq!(
-            extract_operation_context(&mut req).operation_name(),
-            "Viewer"
-        );
-    }
-
     /// The parse is cached on the request, so the executor doesn't repeat it.
     #[test]
     fn parsing_is_cached_on_the_request() {
@@ -484,73 +592,111 @@ mod tests {
         assert!(req.parsed_query().is_ok());
     }
 
-    fn telemetry(
-        status: u16,
-        query_failures: u64,
-        mutation_failures: u64,
-    ) -> RequestTelemetry<'static> {
-        RequestTelemetry {
+    fn event(status: u16, metrics: &RequestMetrics) -> RequestEvent {
+        let http = HttpRequestInfo {
+            method: "POST".into(),
+            path: "/graphql".into(),
+            request_bytes: 10,
+            ..Default::default()
+        };
+        let response = HttpResponseInfo {
             status,
-            operation_type: Query,
-            operation_name: "Viewer",
-            caller_type: CallerType::User,
-            caller_id: "u1",
-            latency_ms: 12.5,
-            graphql_error_count: 0,
-            query_failures,
-            mutation_failures,
-            rru: 1.0,
-            wru: 0.0,
-            ddb_calls: 1,
-            auth_error: "",
-        }
+            response_bytes: Some(20),
+        };
+        RequestEvent::new(&http, response, metrics, Duration::from_millis(12))
     }
 
     fn emf_json(status: u16, query_failures: u64, mutation_failures: u64) -> String {
-        let telemetry = telemetry(status, query_failures, mutation_failures);
-        serde_json::to_string(&telemetry.emf_line(1_700_000_000_000)).unwrap()
-    }
-
-    /// The auth-failure path relies on `Default` for every field it doesn't set, so these
-    /// defaults are what that log line actually reports.
-    #[test]
-    fn defaults_describe_an_unidentified_unauthenticated_caller() {
-        let default = RequestTelemetry::default();
-        assert_eq!(default.operation_type, Unknown);
-        assert_eq!(default.operation_name, "unknown");
-        assert_eq!(default.caller_type, CallerType::Unauthenticated);
-        assert_eq!(default.caller_id, "unknown");
-        assert_eq!(default.graphql_error_count, 0);
-        assert_eq!(default.auth_error, "");
-        assert_eq!((default.query_failures, default.mutation_failures), (0, 0));
-        assert_eq!((default.rru, default.wru, default.ddb_calls), (0.0, 0.0, 0));
-    }
-
-    /// A telemetry line whose status was never set is a bug; it must not read as a success.
-    #[test]
-    fn default_status_is_a_failure() {
-        let line: serde_json::Value = serde_json::from_str(
-            &serde_json::to_string(&RequestTelemetry::default().emf_line(0)).unwrap(),
-        )
-        .unwrap();
-        assert_eq!(line["RequestSuccess"], 0);
-        assert_eq!(line["RequestFailure"], 1);
-    }
-
-    #[test]
-    fn with_metrics_copies_every_execution_counter() {
         let metrics = RequestMetrics::default();
-        metrics.record("get", 2.5, 1.5);
-        metrics.incr_query_failure();
-        metrics.incr_mutation_failure();
-        metrics.incr_mutation_failure();
+        (0..query_failures).for_each(|_| metrics.incr_query_failure());
+        (0..mutation_failures).for_each(|_| metrics.incr_mutation_failure());
+        serde_json::to_string(&event(status, &metrics).emf_line(1_700_000_000_000)).unwrap()
+    }
 
-        let telemetry = RequestTelemetry::default().with_metrics(&metrics);
-        assert_eq!(telemetry.query_failures, 1);
-        assert_eq!(telemetry.mutation_failures, 2);
-        assert_eq!(telemetry.rru, 2.5);
-        assert_eq!(telemetry.wru, 1.5);
-        assert_eq!(telemetry.ddb_calls, 1);
+    fn event_json(metrics: &RequestMetrics) -> serde_json::Value {
+        serde_json::to_value(event(200, metrics)).unwrap()
+    }
+
+    /// A request that returns before authenticating or parsing anything still gets an event.
+    #[test]
+    fn an_unlabelled_request_is_unidentified_and_unauthenticated() {
+        let json = event_json(&RequestMetrics::default());
+        assert_eq!(json["log_type"], "api_request");
+        assert_eq!(json["path"], "/graphql");
+        assert_eq!(json["response_bytes"], 20);
+        assert_eq!(json["operation_type"], "unknown");
+        assert_eq!(json["operation_name"], "unknown");
+        assert_eq!(json["caller_type"], "unauthenticated");
+        assert_eq!(json["caller_id"], "unknown");
+        assert_eq!(json["auth_outcome"], "none");
+        assert_eq!(json["ddb_calls"], 0);
+        assert_eq!(json["latency_ms"], 12.0);
+    }
+
+    /// CloudWatch filters and Honeycomb columns both want top-level scalars.
+    #[test]
+    fn the_event_is_flat() {
+        for (key, value) in event_json(&RequestMetrics::default()).as_object().unwrap() {
+            assert!(!value.is_object() && !value.is_array(), "{key} is nested");
+        }
+    }
+
+    #[tokio::test]
+    async fn labels_noted_while_handling_reach_the_event() {
+        let metrics = Arc::new(RequestMetrics::default());
+        request_metrics::METRICS
+            .scope(metrics.clone(), async {
+                note_operation(OperationContext {
+                    operation_type: Mutation,
+                    operation_name: Some("x".repeat(1000)),
+                });
+                note_caller(&AuthInfo::PeriodLink {
+                    period_id: "p1".into(),
+                });
+                note_graphql_errors(1);
+                note_graphql_errors(2);
+            })
+            .await;
+        metrics.record("get", 2.5, 1.5);
+
+        let json = event_json(&metrics);
+        assert_eq!(json["operation_type"], "mutation");
+        assert_eq!(json["operation_name"], "x".repeat(MAX_LABEL_CHARS));
+        assert_eq!(json["caller_type"], "period_link");
+        assert_eq!(json["caller_id"], "p1");
+        assert_eq!(json["auth_outcome"], "ok");
+        assert_eq!(json["graphql_error_count"], 3);
+        assert_eq!(json["rru"], 2.5);
+        assert_eq!(json["wru"], 1.5);
+        assert_eq!(json["ddb_calls"], 1);
+    }
+
+    /// Error text can quote database contents, so only the kind of failure is recorded.
+    #[tokio::test]
+    async fn an_auth_failure_records_its_kind_but_not_its_message() {
+        let metrics = Arc::new(RequestMetrics::default());
+        request_metrics::METRICS
+            .scope(metrics.clone(), async {
+                note_auth_error(&AuthError::Transient("secret detail".into()));
+            })
+            .await;
+        let json = event_json(&metrics);
+        assert_eq!(json["auth_outcome"], "unavailable");
+        assert!(!json.to_string().contains("secret detail"));
+    }
+
+    #[tokio::test]
+    async fn observe_returns_the_handlers_output_and_scopes_metrics() {
+        let seen = observe(
+            HttpRequestInfo::default(),
+            async { request_metrics::METRICS.try_with(|_| ()).is_ok() },
+            |_| HttpResponseInfo {
+                status: 200,
+                response_bytes: None,
+            },
+        )
+        .await;
+        assert!(seen);
     }
 
     /// Pins the exact wire format the CloudWatch log agent parses. Byte-for-byte identical to

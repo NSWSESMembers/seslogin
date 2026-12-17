@@ -85,18 +85,17 @@ mod args;
 mod tools;
 
 use std::sync::Arc;
-use std::time::Instant;
 
 use async_graphql::{EmptySubscription, Variables};
 use serde_json::{Value, json};
 
 use crate::app::{App, HasDb, HasMail, HasQueues, HasRealtime};
-use crate::auth::{self, AuthError, AuthInfo};
+use crate::auth::{AuthError, AuthInfo};
 use crate::base_url::{MCP_RESOURCE_PATH, api_base_url, api_resource};
 use crate::graphql::{self, ClientIp};
 use crate::oauth;
 use crate::oauth_http::HttpReply;
-use crate::telemetry::RequestTelemetry;
+use crate::telemetry;
 use args::ToolError;
 
 /// The schema type every MCP tool executes against — identical to
@@ -263,6 +262,7 @@ where
             .data(self.client_ip.clone())
             .data(graphql::get_dataloader(self.app.clone()));
         let response = crate::audit::scope(audit_ctx, self.schema.execute(request)).await;
+        telemetry::note_graphql_errors(response.errors.len());
         if !response.errors.is_empty() {
             return Err(response.errors.iter().map(|e| e.message.clone()).collect());
         }
@@ -389,12 +389,8 @@ where
 // ── HTTP entry point ────────────────────────────────────────────────────────
 
 /// `POST /mcp`. Handles bearer auth (RFC 9728 challenge on failure) and the
-/// whole JSON-RPC 2.0 dispatch, then emits [`RequestTelemetry`] for the
-/// request — this endpoint owns its own telemetry (unlike `/oauth/token`,
-/// which the two binaries emit around) since almost every branch here
-/// (auth, parse errors, tool errors) needs a status/latency recorded, and
-/// duplicating that dispatch in both `server.rs` and `bin/lambda/handler.rs`
-/// would be all downside.
+/// whole JSON-RPC 2.0 dispatch, naming each outcome (`mcp:auth`,
+/// `mcp:tools/call:<tool>`, ...) on the request's telemetry event.
 pub async fn handle_post<A>(
     app: &Arc<A>,
     schema: &McpSchema<A>,
@@ -406,27 +402,13 @@ pub async fn handle_post<A>(
 where
     A: App + HasDb + HasQueues + HasMail + HasRealtime + Send + Sync + 'static,
 {
-    let request_start = Instant::now();
     let api_base = api_base_url(host);
     let resource = api_resource(host, MCP_RESOURCE_PATH);
 
-    let emit = |status: u16, operation_name: &str, auth_info: Option<&AuthInfo>| {
-        let (caller_type, caller_id) = auth::caller_info(auth_info);
-        RequestTelemetry {
-            status,
-            operation_name,
-            caller_type,
-            caller_id: &caller_id,
-            latency_ms: request_start.elapsed().as_secs_f64() * 1000.0,
-            ..Default::default()
-        }
-        .emit();
-    };
+    telemetry::note_operation_name("mcp:auth");
 
     let Some(token) = authorization.and_then(|h| h.strip_prefix("Bearer ")) else {
-        let reply = unauthorized(&api_base, false);
-        emit(reply.status, "mcp:auth", None);
-        return reply;
+        return unauthorized(&api_base, false);
     };
 
     let auth_info = match oauth::verify_access_token(&**app, token, &resource).await {
@@ -434,40 +416,38 @@ where
         // rather than hand a member to tools written for users.
         Ok(AuthInfo::Member { .. }) => {
             tracing::info!("mcp: auth rejected: a member grant");
-            let reply = unauthorized(&api_base, true);
-            emit(reply.status, "mcp:auth", None);
-            return reply;
+            return unauthorized(&api_base, true);
         }
         Ok(info) => info,
         // ClockSkew is only for kiosk signatures, which never reach here.
         Err(e @ (AuthError::Permanent(_) | AuthError::ClockSkew { .. })) => {
             tracing::info!("mcp: auth rejected: {e}");
-            let reply = unauthorized(&api_base, true);
-            emit(reply.status, "mcp:auth", None);
-            return reply;
+            telemetry::note_auth_error(&e);
+            return unauthorized(&api_base, true);
         }
-        Err(AuthError::Transient(msg)) => {
+        Err(ref e @ AuthError::Transient(ref msg)) => {
             tracing::error!("mcp: transient auth error: {msg}");
-            let reply = service_unavailable();
-            emit(reply.status, "mcp:auth", None);
-            return reply;
+            telemetry::note_auth_error(e);
+            return service_unavailable();
         }
     };
+
+    telemetry::note_caller(&auth_info);
 
     let raw: Value = match serde_json::from_slice(body) {
         Ok(v) => v,
         Err(_) => {
-            let reply = json_reply(
+            telemetry::note_operation_name("mcp:parse_error");
+            return json_reply(
                 400,
                 &rpc_error(Value::Null, JSONRPC_PARSE_ERROR, "Parse error"),
             );
-            emit(reply.status, "mcp:parse_error", Some(&auth_info));
-            return reply;
         }
     };
 
     if raw.is_array() {
-        let reply = json_reply(
+        telemetry::note_operation_name("mcp:batch_rejected");
+        return json_reply(
             400,
             &rpc_error(
                 Value::Null,
@@ -475,22 +455,20 @@ where
                 "Batch requests are not supported",
             ),
         );
-        emit(reply.status, "mcp:batch_rejected", Some(&auth_info));
-        return reply;
     }
 
     let Some(obj) = raw.as_object() else {
-        let reply = json_reply(
+        telemetry::note_operation_name("mcp:invalid_request");
+        return json_reply(
             400,
             &rpc_error(Value::Null, JSONRPC_INVALID_REQUEST, "Invalid Request"),
         );
-        emit(reply.status, "mcp:invalid_request", Some(&auth_info));
-        return reply;
     };
 
     let id = obj.get("id").cloned();
     let Some(method) = obj.get("method").and_then(Value::as_str) else {
-        let reply = json_reply(
+        telemetry::note_operation_name("mcp:invalid_request");
+        return json_reply(
             400,
             &rpc_error(
                 id.unwrap_or(Value::Null),
@@ -498,15 +476,13 @@ where
                 "Invalid Request: missing \"method\"",
             ),
         );
-        emit(reply.status, "mcp:invalid_request", Some(&auth_info));
-        return reply;
     };
     let params = obj.get("params").cloned().unwrap_or_else(|| json!({}));
 
     // A JSON-RPC *notification* (no "id", or the MCP convention of a
     // `notifications/...` method name) gets no response at all.
     if id.is_none() || method.starts_with("notifications/") {
-        emit(202, "mcp:notification", Some(&auth_info));
+        telemetry::note_operation_name("mcp:notification");
         return HttpReply {
             status: 202,
             headers: vec![],
@@ -553,7 +529,6 @@ where
         ),
     };
 
-    let reply = json_reply(200, &result);
-    emit(reply.status, &operation_name, Some(&auth_info));
-    reply
+    telemetry::note_operation_name(&operation_name);
+    json_reply(200, &result)
 }

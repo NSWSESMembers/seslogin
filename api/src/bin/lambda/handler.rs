@@ -1,6 +1,6 @@
 use std::fmt::Display;
 use std::sync::Arc;
-use std::time::Instant;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_graphql::{
     Request as GraphQlRequest, Response as GraphQlResponse, ServerError as GraphQlError,
@@ -9,8 +9,7 @@ use http::{Method, StatusCode};
 use lambda_http::request::RequestContext;
 use lambda_http::{Body, Error, Request, RequestExt, Response};
 use poem::web::headers;
-use seslogin::request_metrics::{self, RequestMetrics};
-use seslogin::telemetry::{self, RequestTelemetry};
+use seslogin::telemetry::{self, HttpRequestInfo, HttpResponseInfo};
 
 use crate::app;
 use crate::auth::{self, AuthInfo};
@@ -20,6 +19,9 @@ use crate::graphql;
 use crate::mail;
 use crate::queue;
 use crate::realtime;
+
+/// Whether this process has handled a request yet.
+static WARM: AtomicBool = AtomicBool::new(false);
 
 type GraphQlSchema<H, Q, M, R> = async_graphql::Schema<
     graphql::QueryRoot<app::MyApp<H, Q, M, R>>,
@@ -48,8 +50,37 @@ impl<
         Self { app, schema }
     }
 
+    /// Handle one request and log its `api_request` event; see [`telemetry::observe`].
     pub async fn handle_request(&self, request: Request) -> Result<Response<Body>, Error> {
-        let request_start = Instant::now();
+        let http = HttpRequestInfo {
+            method: request.method().to_string(),
+            path: request.uri().path().to_owned(),
+            request_bytes: request.body().len(),
+            client_version: request
+                .headers()
+                .get(auth::CLIENT_VERSION_HEADER)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned),
+            request_id: request
+                .lambda_context_ref()
+                .map(|context| context.request_id.clone()),
+            cold_start: !WARM.swap(true, Ordering::Relaxed),
+        };
+        telemetry::observe(http, self.respond(request), |result| match result {
+            Ok(response) => HttpResponseInfo {
+                status: response.status().as_u16(),
+                response_bytes: Some(response.body().len()),
+            },
+            // The runtime reports this as a function error, which the caller sees as a 5xx.
+            Err(_) => HttpResponseInfo {
+                status: 500,
+                response_bytes: None,
+            },
+        })
+        .await
+    }
+
+    async fn respond(&self, request: Request) -> Result<Response<Body>, Error> {
         let headers = request.headers().clone();
 
         // Client IP, forwarded to Cloudflare as `remoteip` during Turnstile
@@ -99,15 +130,9 @@ impl<
             }
             (Method::POST, "/oauth/token") => {
                 let body = body_bytes(request);
-                let reply = seslogin::oauth_http::token(&*self.app, host, &body).await;
-                RequestTelemetry {
-                    status: reply.status,
-                    operation_name: "oauth:token",
-                    latency_ms: request_start.elapsed().as_secs_f64() * 1000.0,
-                    ..Default::default()
-                }
-                .emit();
-                return oauth_reply_response(reply);
+                return oauth_reply_response(
+                    seslogin::oauth_http::token(&*self.app, host, &body).await,
+                );
             }
             (Method::GET, "/mcp") | (Method::DELETE, "/mcp") => {
                 return oauth_reply_response(seslogin::mcp::method_not_allowed());
@@ -141,16 +166,23 @@ impl<
             Ok(q) => q,
         };
 
-        let auth_opt = match self.try_auth(&headers, &body_hash).await {
+        let auth_result = self.try_auth(&headers, &body_hash).await;
+        match &auth_result {
+            Ok(Some(auth)) => telemetry::note_caller(auth),
+            Ok(None) => {}
+            Err(e) => {
+                telemetry::note_auth_error(e);
+                tracing::info!(log_type = "auth_failure", auth_error = %e, "auth failed");
+            }
+        }
+        let auth_opt = match auth_result {
             Err(auth::AuthError::Permanent(ref msg)) => {
-                emit_auth_failure_telemetry(401, request_start, msg);
                 return error_response(
                     StatusCode::UNAUTHORIZED,
                     graphql_error(format!("Authentication error: {}", msg)),
                 );
             }
-            Err(ref e @ auth::AuthError::ClockSkew { server_time, .. }) => {
-                emit_auth_failure_telemetry(401, request_start, &e.to_string());
+            Err(auth::AuthError::ClockSkew { server_time, .. }) => {
                 let body = serde_json::to_string(&GraphQlResponse::from_errors(vec![
                     auth::clock_skew_error(server_time),
                 ]))
@@ -159,7 +191,6 @@ impl<
             }
             Err(auth::AuthError::Transient(ref msg)) => {
                 tracing::error!("Transient auth error: {}", msg);
-                emit_auth_failure_telemetry(503, request_start, msg);
                 return error_response(
                     StatusCode::SERVICE_UNAVAILABLE,
                     graphql_error("Service temporarily unavailable"),
@@ -167,7 +198,6 @@ impl<
             }
             Ok(opt) => opt,
         };
-        let (caller_type, caller_id) = auth::caller_info(auth_opt.as_ref());
         // Who the audit log attributes this request's writes to; see `seslogin::audit`.
         let audit_ctx =
             seslogin::audit::AuditContext::for_request(auth_opt.as_ref(), client_ip.0.as_deref());
@@ -180,34 +210,11 @@ impl<
             .data(client_ip)
             .data(graphql::get_dataloader(self.app.clone()));
 
-        let operation_context = telemetry::extract_operation_context(&mut query);
-        let metrics = Arc::new(RequestMetrics::default());
-        let gql_response = request_metrics::METRICS
-            .scope(
-                metrics.clone(),
-                seslogin::audit::scope(audit_ctx, self.schema.execute(query)),
-            )
-            .await;
-        let gql_error_count = gql_response.errors.len();
+        telemetry::note_operation(telemetry::extract_operation_context(&mut query));
+        let gql_response = seslogin::audit::scope(audit_ctx, self.schema.execute(query)).await;
+        telemetry::note_graphql_errors(gql_response.errors.len());
 
-        // Serialize first so the emitted telemetry carries the real final HTTP status.
-        let result = serde_json::to_string(&gql_response);
-        let status: u16 = if result.is_ok() { 200 } else { 500 };
-
-        RequestTelemetry {
-            status,
-            operation_type: operation_context.operation_type,
-            operation_name: operation_context.operation_name(),
-            caller_type,
-            caller_id: &caller_id,
-            latency_ms: request_start.elapsed().as_secs_f64() * 1000.0,
-            graphql_error_count: gql_error_count,
-            ..Default::default()
-        }
-        .with_metrics(&metrics)
-        .emit();
-
-        match result {
+        match serde_json::to_string(&gql_response) {
             Ok(response_body) => Response::builder()
                 .status(200)
                 .body(Body::Text(response_body))
@@ -267,19 +274,6 @@ impl<
             None => Ok(None),
         }
     }
-}
-
-/// Emits request telemetry for an auth failure that short-circuits before GraphQL execution.
-/// `status` is 401 (permanent / unauthenticated) or 503 (transient backend error).
-/// `auth_error` is the reason auth failed, recorded in the `api_request` log.
-fn emit_auth_failure_telemetry(status: u16, request_start: Instant, auth_error: &str) {
-    RequestTelemetry {
-        status,
-        latency_ms: request_start.elapsed().as_secs_f64() * 1000.0,
-        auth_error,
-        ..Default::default()
-    }
-    .emit();
 }
 
 fn graphql_error(message: impl Display) -> String {

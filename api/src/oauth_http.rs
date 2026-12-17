@@ -370,6 +370,7 @@ fn token_response_no_refresh(access_token: &str, scope: &str) -> HttpReply {
 /// `grant_type` so a later `client_credentials` grant (see CLAUDE.md/plan) is
 /// just another arm here.
 pub async fn token<A: App + HasDb>(app: &A, host: Option<&str>, body: &[u8]) -> HttpReply {
+    crate::telemetry::note_operation_name("oauth:token");
     let params: HashMap<String, String> = form_urlencoded::parse(body).into_owned().collect();
     match params.get("grant_type").map(String::as_str) {
         Some("authorization_code") => token_authorization_code(app, host, &params).await,
