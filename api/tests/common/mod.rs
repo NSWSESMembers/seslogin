@@ -12,7 +12,7 @@
 
 use std::collections::HashMap;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use seslogin::app::{self, MyApp};
 use seslogin::db::{self, EphemeralState, Location, OAuthGrant, User};
@@ -44,6 +44,8 @@ pub(crate) struct FakeDb {
     pub(crate) webauthn_states: Mutex<HashMap<String, db::WebauthnState>>,
     pub(crate) oauth_grants: Mutex<HashMap<String, OAuthGrant>>,
     pub(crate) locations: Mutex<HashMap<String, Location>>,
+    /// How many times `get_locations` was called, for tests that a list's lookups are batched.
+    pub(crate) get_locations_calls: AtomicUsize,
     pub(crate) sessions: Mutex<HashMap<String, db::Session>>,
     pub(crate) kiosk_keys: Mutex<HashMap<String, db::KioskKey>>,
     pub(crate) persons: Mutex<HashMap<String, db::Person>>,
@@ -933,6 +935,7 @@ impl db::Handler for FakeDb {
         &self,
         ids: &[T],
     ) -> db::Result<Vec<Option<db::Location>>> {
+        self.get_locations_calls.fetch_add(1, Ordering::Relaxed);
         let locations = self.locations.lock().unwrap();
         Ok(ids
             .iter()

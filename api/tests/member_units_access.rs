@@ -361,3 +361,53 @@ async fn the_dashboard_and_leaderboard_count_a_secondary_member() {
     assert_eq!(data["location"]["badgeLeaderboard"][0]["personId"], "dana");
     assert_eq!(data["location"]["badgeLeaderboard"][0]["badgeCount"], 1);
 }
+
+/// The admin member list asks for every member's badges at once. Badges named after a unit
+/// need that unit's name, and the lookup must be batched, not one database call per member.
+#[tokio::test]
+async fn listing_members_badges_looks_locations_up_in_one_batch() {
+    const MEMBERS: usize = 30;
+    let app = fake_app();
+    seed_location(&app, "loc-a", "Unit A");
+    for i in 0..MEMBERS {
+        let (person, visited) = (format!("p{i}"), format!("visited-{i}"));
+        seed_location(&app, &visited, &format!("Visited Unit {i}"));
+        seed_person(&app, &person, "loc-a", "Pat", "Member", &person, None);
+        let mut state = seslogin::badges::BadgeState::default();
+        let progress = state.locations.entry(visited.clone()).or_default();
+        let badge_id = format!("first-signin-location-{visited}");
+        progress.awarded_badge_ids.push(badge_id.clone());
+        progress.awarded_badge_times.insert(badge_id, 1_760_000_000);
+        app.db
+            .persons
+            .lock()
+            .unwrap()
+            .get_mut(&person)
+            .unwrap()
+            .badge_state = seslogin::badges::write_state(&state);
+    }
+    let app = Arc::new(app);
+
+    let data = json(
+        &run(
+            &app,
+            user(&["loc-a"], &[]),
+            r#"{ location(id: "loc-a") { people { id badges(locationId: "loc-a") { name } } } }"#,
+        )
+        .await,
+    );
+
+    let people = data["location"]["people"].as_array().unwrap();
+    assert_eq!(people.len(), MEMBERS);
+    for person in people {
+        let i = person["id"].as_str().unwrap().trim_start_matches('p');
+        assert_eq!(person["badges"][0]["name"], format!("Visited Unit {i}"));
+    }
+    // One for `location(id:)` itself and one for the badges; a little slack in case the
+    // DataLoader splits a batch, but nowhere near one per member.
+    let calls = app
+        .db
+        .get_locations_calls
+        .load(std::sync::atomic::Ordering::Relaxed);
+    assert!(calls <= 4, "{calls} location lookups for {MEMBERS} members");
+}

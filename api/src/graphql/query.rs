@@ -39,20 +39,31 @@ use super::self_sign_in::{self, SelfSignInStatus};
 use super::tally;
 use super::{CategoryId, LocationId, NitcEventId, PersonId, SessionId, UserId};
 
-async fn location_name_by_id_for_badges<A: App + HasDb + Send + Sync>(
-    app: &Arc<A>,
+/// Names of the locations in `state`, for badges named after a unit. Goes through the
+/// DataLoader because `badges` is resolved once per member of a list: a direct read here
+/// is one DynamoDB call per member.
+async fn location_name_by_id_for_badges<A: App + HasDb + Send + Sync + 'static>(
+    ctx: &Context<'_>,
     state: &badges::BadgeState,
 ) -> Result<HashMap<String, String>> {
-    let location_ids: Vec<&str> = state.locations.keys().map(String::as_str).collect();
+    let location_ids: Vec<LocationId> = state
+        .locations
+        .keys()
+        .map(|id| LocationId(ID(id.clone())))
+        .collect();
     if location_ids.is_empty() {
         return Ok(HashMap::new());
     }
 
-    let locations = app.db().get_locations(&location_ids).await?;
+    let loader = ctx.data_unchecked::<DataLoader<DatabaseLoader<A>>>();
+    let locations = loader
+        .load_many(location_ids)
+        .await
+        .map_err(|e| anyhow!("Failed to load locations via DataLoader: {}", e))?;
     Ok(locations
-        .into_iter()
+        .into_values()
         .flatten()
-        .map(|location| (location.id, location.name))
+        .map(|location| (location.rec.id, location.rec.name))
         .collect())
 }
 
@@ -951,11 +962,10 @@ impl<A: App + HasDb + Send + Sync> Person<A> {
     /// `location_id` is used only for access control.
     async fn badges(&self, ctx: &Context<'_>, location_id: ID) -> Result<Vec<PersonBadge>> {
         require_location_access(ctx, &location_id)?;
-        let app = ctx.data_unchecked::<Arc<A>>();
         let Some(state) = badges::read_state(&self.rec.id, self.rec.badge_state.as_deref()) else {
             return Ok(vec![]);
         };
-        let location_name_by_id = location_name_by_id_for_badges(app, &state).await?;
+        let location_name_by_id = location_name_by_id_for_badges::<A>(ctx, &state).await?;
         let awards = badges::awards_all_locations(&state);
         Ok(awards
             .into_iter()
@@ -996,12 +1006,11 @@ impl<A: App + HasDb + Send + Sync> Person<A> {
         location_id: ID,
     ) -> Result<Vec<PersonBadgeProgress>> {
         require_location_access(ctx, &location_id)?;
-        let app = ctx.data_unchecked::<Arc<A>>();
         // Not the progress of a fresh state, which would claim nothing has been earned.
         let Some(state) = badges::read_state(&self.rec.id, self.rec.badge_state.as_deref()) else {
             return Ok(vec![]);
         };
-        let location_name_by_id = location_name_by_id_for_badges(app, &state).await?;
+        let location_name_by_id = location_name_by_id_for_badges::<A>(ctx, &state).await?;
         Ok(badges::progress_all_locations(&state)
             .into_iter()
             .map(|progress| {
