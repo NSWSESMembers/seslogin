@@ -2227,6 +2227,13 @@ impl<D: db::Handler> db::Handler for AuditingHandler<D> {
         self.inner.get_nitc_group(id).await
     }
 
+    async fn get_nitc_groups<T: AsRef<str> + Sync>(
+        &self,
+        ids: &[T],
+    ) -> db::Result<Vec<Option<db::NitcGroup>>> {
+        self.inner.get_nitc_groups(ids).await
+    }
+
     async fn list_nitc_groups(&self) -> db::Result<Vec<db::NitcGroup>> {
         self.inner.list_nitc_groups().await
     }

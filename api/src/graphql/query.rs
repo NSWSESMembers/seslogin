@@ -37,22 +37,35 @@ use super::auth::{
 use super::dataloader::DatabaseLoader;
 use super::self_sign_in::{self, SelfSignInStatus};
 use super::tally;
-use super::{CategoryId, LocationId, NitcEventId, PersonId, SessionId, UserId};
+use super::{
+    CategoryId, LocationId, NitcEventId, NitcGroupId, NitcTagId, PersonId, SessionId, UserId,
+};
 
-async fn location_name_by_id_for_badges<A: App + HasDb + Send + Sync>(
-    app: &Arc<A>,
+/// Names of the locations in `state`, for badges named after a unit. Goes through the
+/// DataLoader because `badges` is resolved once per member of a list: a direct read here
+/// is one DynamoDB call per member.
+async fn location_name_by_id_for_badges<A: App + HasDb + Send + Sync + 'static>(
+    ctx: &Context<'_>,
     state: &badges::BadgeState,
 ) -> Result<HashMap<String, String>> {
-    let location_ids: Vec<&str> = state.locations.keys().map(String::as_str).collect();
+    let location_ids: Vec<LocationId> = state
+        .locations
+        .keys()
+        .map(|id| LocationId(ID(id.clone())))
+        .collect();
     if location_ids.is_empty() {
         return Ok(HashMap::new());
     }
 
-    let locations = app.db().get_locations(&location_ids).await?;
+    let loader = ctx.data_unchecked::<DataLoader<DatabaseLoader<A>>>();
+    let locations = loader
+        .load_many(location_ids)
+        .await
+        .map_err(|e| anyhow!("Failed to load locations via DataLoader: {}", e))?;
     Ok(locations
-        .into_iter()
+        .into_values()
         .flatten()
-        .map(|location| (location.id, location.name))
+        .map(|location| (location.rec.id, location.rec.name))
         .collect())
 }
 
@@ -624,8 +637,12 @@ impl<A: App + HasDb + Send + Sync + 'static> Category<A> {
         let Some(ref gid) = self.rec.nitc_group_id else {
             return Ok(None);
         };
-        let app = ctx.data_unchecked::<Arc<A>>();
-        Ok(app.db().get_nitc_group(gid).await?.map(NitcGroup::new))
+        let loader = ctx.data_unchecked::<DataLoader<DatabaseLoader<A>>>();
+        Ok(loader
+            .load_one(NitcGroupId(gid.clone()))
+            .await
+            .map_err(|e| anyhow!("Failed to load NITC group via DataLoader: {}", e))?
+            .map(NitcGroup::new))
     }
 
     async fn created_at(&self) -> i64 {
@@ -951,11 +968,10 @@ impl<A: App + HasDb + Send + Sync> Person<A> {
     /// `location_id` is used only for access control.
     async fn badges(&self, ctx: &Context<'_>, location_id: ID) -> Result<Vec<PersonBadge>> {
         require_location_access(ctx, &location_id)?;
-        let app = ctx.data_unchecked::<Arc<A>>();
         let Some(state) = badges::read_state(&self.rec.id, self.rec.badge_state.as_deref()) else {
             return Ok(vec![]);
         };
-        let location_name_by_id = location_name_by_id_for_badges(app, &state).await?;
+        let location_name_by_id = location_name_by_id_for_badges::<A>(ctx, &state).await?;
         let awards = badges::awards_all_locations(&state);
         Ok(awards
             .into_iter()
@@ -996,12 +1012,11 @@ impl<A: App + HasDb + Send + Sync> Person<A> {
         location_id: ID,
     ) -> Result<Vec<PersonBadgeProgress>> {
         require_location_access(ctx, &location_id)?;
-        let app = ctx.data_unchecked::<Arc<A>>();
         // Not the progress of a fresh state, which would claim nothing has been earned.
         let Some(state) = badges::read_state(&self.rec.id, self.rec.badge_state.as_deref()) else {
             return Ok(vec![]);
         };
-        let location_name_by_id = location_name_by_id_for_badges(app, &state).await?;
+        let location_name_by_id = location_name_by_id_for_badges::<A>(ctx, &state).await?;
         Ok(badges::progress_all_locations(&state)
             .into_iter()
             .map(|progress| {
@@ -3835,13 +3850,16 @@ impl<A: App + HasDb + Send + Sync + 'static> NitcGroup<A> {
     }
 
     async fn ses_tags(&self, ctx: &Context<'_>) -> Result<Vec<SesNonIncidentTag>> {
-        let app = ctx.data_unchecked::<Arc<A>>();
-        let tag_ids: std::collections::HashSet<i32> =
-            self.rec.nitc_tag_ids.iter().copied().collect();
-        let all_tags = app.db().list_nitc_tags().await?;
-        let mut tags: Vec<SesNonIncidentTag> = all_tags
-            .into_iter()
-            .filter(|t| tag_ids.contains(&t.id))
+        if self.rec.nitc_tag_ids.is_empty() {
+            return Ok(vec![]);
+        }
+        let loader = ctx.data_unchecked::<DataLoader<DatabaseLoader<A>>>();
+        let found = loader
+            .load_many(self.rec.nitc_tag_ids.iter().copied().map(NitcTagId))
+            .await
+            .map_err(|e| anyhow!("Failed to load NITC tags via DataLoader: {}", e))?;
+        let mut tags: Vec<SesNonIncidentTag> = found
+            .into_values()
             .map(|t| SesNonIncidentTag {
                 id: t.id,
                 name: t.name,

@@ -12,7 +12,7 @@
 
 use std::collections::HashMap;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use seslogin::app::{self, MyApp};
 use seslogin::db::{self, EphemeralState, Location, OAuthGrant, User};
@@ -44,6 +44,8 @@ pub(crate) struct FakeDb {
     pub(crate) webauthn_states: Mutex<HashMap<String, db::WebauthnState>>,
     pub(crate) oauth_grants: Mutex<HashMap<String, OAuthGrant>>,
     pub(crate) locations: Mutex<HashMap<String, Location>>,
+    /// How many times `get_locations` was called, for tests that a list's lookups are batched.
+    pub(crate) get_locations_calls: AtomicUsize,
     pub(crate) sessions: Mutex<HashMap<String, db::Session>>,
     pub(crate) kiosk_keys: Mutex<HashMap<String, db::KioskKey>>,
     pub(crate) persons: Mutex<HashMap<String, db::Person>>,
@@ -52,6 +54,10 @@ pub(crate) struct FakeDb {
     pub(crate) api_tokens: Mutex<HashMap<String, db::ApiToken>>,
     pub(crate) nitc_groups: Mutex<HashMap<String, db::NitcGroup>>,
     pub(crate) nitc_tags: Mutex<Vec<db::NitcTag>>,
+    /// How many times NITC groups were fetched by id, singly or in a batch.
+    pub(crate) get_nitc_group_calls: AtomicUsize,
+    /// How many times `list_nitc_tags` was called.
+    pub(crate) list_nitc_tags_calls: AtomicUsize,
     /// Every entry `put_audit_entry` was given, in order. See [`FakeDb::audit_entries`].
     pub(crate) audit_log: Mutex<Vec<db::AuditEntry>>,
     /// Makes `put_audit_entry` fail, like the audit table not existing yet.
@@ -933,6 +939,7 @@ impl db::Handler for FakeDb {
         &self,
         ids: &[T],
     ) -> db::Result<Vec<Option<db::Location>>> {
+        self.get_locations_calls.fetch_add(1, Ordering::Relaxed);
         let locations = self.locations.lock().unwrap();
         Ok(ids
             .iter()
@@ -1149,7 +1156,19 @@ impl db::Handler for FakeDb {
         unsupported()
     }
     async fn get_nitc_group(&self, id: &str) -> db::Result<Option<db::NitcGroup>> {
+        self.get_nitc_group_calls.fetch_add(1, Ordering::Relaxed);
         Ok(self.nitc_groups.lock().unwrap().get(id).cloned())
+    }
+    async fn get_nitc_groups<T: AsRef<str> + Sync>(
+        &self,
+        ids: &[T],
+    ) -> db::Result<Vec<Option<db::NitcGroup>>> {
+        self.get_nitc_group_calls.fetch_add(1, Ordering::Relaxed);
+        let groups = self.nitc_groups.lock().unwrap();
+        Ok(ids
+            .iter()
+            .map(|id| groups.get(id.as_ref()).cloned())
+            .collect())
     }
     async fn list_nitc_groups(&self) -> db::Result<Vec<db::NitcGroup>> {
         Ok(self.nitc_groups.lock().unwrap().values().cloned().collect())
@@ -1192,6 +1211,7 @@ impl db::Handler for FakeDb {
         Ok(())
     }
     async fn list_nitc_tags(&self) -> db::Result<Vec<db::NitcTag>> {
+        self.list_nitc_tags_calls.fetch_add(1, Ordering::Relaxed);
         Ok(self.nitc_tags.lock().unwrap().clone())
     }
     async fn put_nitc_tag(&self, _tag: &db::NitcTag) -> db::Result<()> {

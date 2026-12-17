@@ -4731,6 +4731,13 @@ impl db::Handler for Handler {
             .map_err(db::Error::from)
     }
 
+    async fn get_nitc_groups<T: AsRef<str> + Sync>(
+        &self,
+        ids: &[T],
+    ) -> db::Result<Vec<Option<db::NitcGroup>>> {
+        self.get_records("nitc_group", ids).await
+    }
+
     async fn list_nitc_groups(&self) -> db::Result<Vec<db::NitcGroup>> {
         scan_all("list_nitc_groups", || {
             self.client.scan().table_name(self.table_name("nitc_group"))
