@@ -357,6 +357,13 @@ pub struct RequestEvent {
     ddb_calls: u64,
     ddb_read_calls: u64,
     ddb_write_calls: u64,
+    /// GraphQL fields resolved, plain struct fields included: async-graphql doesn't tell them
+    /// apart from resolvers that do work.
+    resolver_count: u64,
+    /// `ParentType.field` of the field whose own resolver, without its sub-fields, took longest.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    slowest_resolver: Option<String>,
+    slowest_resolver_ms: f64,
 }
 
 fn millis(duration: Duration) -> f64 {
@@ -371,6 +378,7 @@ impl RequestEvent {
         latency: Duration,
     ) -> Self {
         let labels = metrics.labels();
+        let resolvers = metrics.resolvers();
         let or_unknown = |v: Option<String>| v.unwrap_or_else(|| UNKNOWN.to_owned());
         Self {
             timestamp: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
@@ -405,6 +413,9 @@ impl RequestEvent {
             ddb_calls: metrics.ddb_calls(),
             ddb_read_calls: metrics.ddb_read_calls(),
             ddb_write_calls: metrics.ddb_write_calls(),
+            resolver_count: resolvers.count,
+            slowest_resolver: resolvers.slowest,
+            slowest_resolver_ms: millis(resolvers.slowest_time),
         }
     }
 

@@ -1,4 +1,5 @@
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use async_graphql::futures_util::future::BoxFuture;
 use tokio::task::JoinHandle;
@@ -13,6 +14,15 @@ pub enum DdbCallKind {
     Write,
 }
 
+/// How many GraphQL fields a request resolved, and which took the longest itself.
+#[derive(Debug, Clone, Default)]
+pub struct ResolverStats {
+    pub count: u64,
+    /// `ParentType.field`; `None` until something is resolved.
+    pub slowest: Option<String>,
+    pub slowest_time: Duration,
+}
+
 #[derive(Debug, Default)]
 pub struct RequestMetrics {
     read_units: Mutex<f64>,
@@ -25,6 +35,7 @@ pub struct RequestMetrics {
     mutation_failures: Mutex<u64>,
     /// Who and what the request is, for the API's `api_request` event.
     labels: Mutex<RequestLabels>,
+    resolvers: Mutex<ResolverStats>,
 }
 
 impl RequestMetrics {
@@ -86,6 +97,21 @@ impl RequestMetrics {
 
     pub fn labels(&self) -> RequestLabels {
         self.labels.lock().unwrap().clone()
+    }
+
+    /// Count one resolved field that took `own_time` itself, not counting its sub-fields.
+    /// Called for every field of every response, so it allocates only for a new slowest.
+    pub fn record_resolver(&self, parent_type: &str, field: &str, own_time: Duration) {
+        let mut stats = self.resolvers.lock().unwrap();
+        stats.count += 1;
+        if stats.slowest.is_none() || own_time > stats.slowest_time {
+            stats.slowest = Some(format!("{parent_type}.{field}"));
+            stats.slowest_time = own_time;
+        }
+    }
+
+    pub fn resolvers(&self) -> ResolverStats {
+        self.resolvers.lock().unwrap().clone()
     }
 }
 

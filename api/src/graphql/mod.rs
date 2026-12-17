@@ -3,8 +3,11 @@ use async_graphql::dataloader::DataLoader;
 use async_graphql::extensions::{
     Extension, ExtensionContext, ExtensionFactory, NextResolve, ResolveInfo,
 };
-use async_graphql::{EmptySubscription, Schema, ServerError, ServerResult, Value};
-use std::sync::Arc;
+use async_graphql::{
+    EmptySubscription, QueryPathSegment, Schema, ServerError, ServerResult, Value,
+};
+use std::sync::{Arc, OnceLock};
+use std::time::Instant;
 
 use crate::app::App;
 use crate::app::HasDb;
@@ -103,7 +106,54 @@ pub struct ApiTokenNameId(pub String);
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct NitcEventId(pub String);
 
-/// Always-on extension that records top-level query/mutation field failures. On each error it bumps
+/// When a field's first sub-field started resolving, which is when its own resolver was done.
+type FirstChildStart = OnceLock<Instant>;
+
+tokio::task_local! {
+    /// The [`FirstChildStart`] of the field whose sub-fields are being resolved.
+    static PARENT_FIELD: Arc<FirstChildStart>;
+}
+
+/// Resolve a field, recording how long its own resolver took in the request's metrics.
+///
+/// async-graphql resolves a field's sub-fields inside the field's own future, so timing that
+/// would make the root field the slowest of every request. A field's own time instead ends when
+/// its first sub-field starts. It is wall time, so it includes any wait for the DataLoader.
+async fn resolve_timed(
+    ctx: &ExtensionContext<'_>,
+    info: ResolveInfo<'_>,
+    next: NextResolve<'_>,
+) -> ServerResult<Option<Value>> {
+    // async-graphql also calls this for each element of a list, which isn't a field.
+    if matches!(info.path_node.segment, QueryPathSegment::Index(_)) {
+        return next.run(ctx, info).await;
+    }
+    let Ok(metrics) = request_metrics::METRICS.try_with(Arc::clone) else {
+        return next.run(ctx, info).await;
+    };
+    let (parent_type, field) = (info.parent_type, info.name);
+    let has_sub_fields = !info.field.selection_set.node.items.is_empty();
+
+    let start = Instant::now();
+    let _ = PARENT_FIELD.try_with(|first_child| first_child.set(start));
+    let (res, own_time) = if has_sub_fields {
+        let first_child = Arc::new(FirstChildStart::new());
+        let res = PARENT_FIELD
+            .scope(first_child.clone(), next.run(ctx, info))
+            .await;
+        let end = first_child.get().copied().unwrap_or_else(Instant::now);
+        (res, end - start)
+    } else {
+        // Most fields are scalars; they don't need anything allocated.
+        let res = next.run(ctx, info).await;
+        (res, start.elapsed())
+    };
+    metrics.record_resolver(parent_type, field, own_time);
+    res
+}
+
+/// Always-on extension that counts and times resolvers and records top-level query/mutation
+/// field failures. On each error it bumps
 /// the per-request failure counter (consumed by the slim EMF metrics) and emits a structured
 /// `graphql_error` log line for CloudWatch Logs Insights. It never alters resolver behaviour.
 struct RequestMetricsExt;
@@ -140,7 +190,7 @@ impl Extension for RequestMetricsExtImpl {
             _ => None,
         };
         let field = info.name;
-        let mut res = next.run(ctx, info).await;
+        let mut res = resolve_timed(ctx, info, next).await;
 
         let Err(err) = &mut res else {
             return res;
@@ -216,7 +266,59 @@ pub fn get_dataloader<A: App + HasDb + HasQueues + HasMail + Send + Sync + 'stat
 
 #[cfg(test)]
 mod tests {
-    use super::ClientIp;
+    use super::*;
+    use std::time::Duration;
+
+    /// A tree whose slow resolvers are known: `Root.items` (a little) and `Item.slow` (more).
+    struct Root;
+    struct Item;
+
+    #[async_graphql::Object]
+    impl Root {
+        async fn items(&self) -> Vec<Item> {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            vec![Item, Item]
+        }
+    }
+
+    #[async_graphql::Object]
+    impl Item {
+        async fn fast(&self) -> i32 {
+            1
+        }
+        async fn slow(&self) -> i32 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            2
+        }
+    }
+
+    async fn resolver_stats(query: &str) -> request_metrics::ResolverStats {
+        let schema = Schema::build(Root, async_graphql::EmptyMutation, EmptySubscription)
+            .extension(RequestMetricsExt)
+            .finish();
+        let metrics = Arc::new(request_metrics::RequestMetrics::default());
+        let response = request_metrics::METRICS
+            .scope(metrics.clone(), schema.execute(query))
+            .await;
+        assert!(response.errors.is_empty(), "{:?}", response.errors);
+        metrics.resolvers()
+    }
+
+    #[tokio::test]
+    async fn the_slowest_resolver_is_not_merely_an_ancestor_of_it() {
+        let stats = resolver_stats("{ items { fast slow } }").await;
+        assert_eq!(stats.count, 5);
+        assert_eq!(stats.slowest.as_deref(), Some("Item.slow"));
+        assert!(stats.slowest_time >= Duration::from_millis(50));
+    }
+
+    #[tokio::test]
+    async fn a_fields_own_time_stops_when_its_sub_fields_start() {
+        let stats = resolver_stats("{ items { fast } }").await;
+        assert_eq!(stats.count, 3);
+        assert_eq!(stats.slowest.as_deref(), Some("Root.items"));
+        assert!(stats.slowest_time >= Duration::from_millis(5));
+    }
 
     fn viewer(value: Option<&str>) -> Option<String> {
         ClientIp::from_cloudfront_viewer_address(value).0
