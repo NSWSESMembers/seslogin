@@ -33,7 +33,7 @@ path = "src/bin/checker-lambda.rs"
 
 [[bin]]
 name = "cli"
-path = "src/bin/cli.rs"
+path = "src/bin/cli/main.rs"
 
 [[bin]]
 name = "nitc-export"
