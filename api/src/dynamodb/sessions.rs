@@ -65,6 +65,17 @@ impl TryInto<Session> for Item {
             // (`ADD v` creates the attribute at 1) must read as newer than what a kiosk
             // already holds for it.
             version: self.i64_field("v")?.unwrap_or(0) as u64,
+            offline_alert: db::OfflineAlert {
+                enabled: self.bool_field("offline_alert_enabled")?.unwrap_or(false),
+                after_secs: self
+                    .i64_field("offline_alert_after_secs")?
+                    .map(|i| i as u64),
+                user_ids: {
+                    let mut ids = self.string_set_field("offline_alert_user_ids")?;
+                    ids.sort();
+                    ids
+                },
+            },
             created_at: self.i64_field("created_at")?.map(|i| i as u64),
             updated_at: self.i64_field("updated_at")?.map(|i| i as u64),
         })
@@ -132,6 +143,7 @@ fn new_session_item(
         key_released_at: None,
         retired_at: None,
         version: 1,
+        offline_alert: db::OfflineAlert::default(),
         created_at: Some(now),
         updated_at: Some(now),
     };
@@ -661,6 +673,63 @@ impl db::SessionStore for Handler {
                     )
                     .await?;
                 Ok(Some(version))
+            }
+            db::SessionUpdateShape::OfflineAlert {
+                enabled,
+                after_secs,
+                user_ids,
+            } => {
+                // Every attribute omitted rather than written empty or Null, so a
+                // kiosk turned back to the defaults reads exactly like one never set.
+                let mut set = vec!["updated_at = :updated_at"];
+                let mut remove = Vec::new();
+                let mut request = self
+                    .client
+                    .update_item()
+                    .table_name(self.table_name("session"))
+                    .key("id", AttributeValue::S(id.to_string()))
+                    .condition_expression("attribute_exists(active)")
+                    .expression_attribute_values(
+                        ":updated_at",
+                        AttributeValue::N(crate::clock::now_sec().to_string()),
+                    );
+                if enabled {
+                    set.push("offline_alert_enabled = :enabled");
+                    request =
+                        request.expression_attribute_values(":enabled", AttributeValue::Bool(true));
+                } else {
+                    remove.push("offline_alert_enabled");
+                }
+                if let Some(after_secs) = after_secs {
+                    set.push("offline_alert_after_secs = :after_secs");
+                    request = request.expression_attribute_values(
+                        ":after_secs",
+                        AttributeValue::N(after_secs.to_string()),
+                    );
+                } else {
+                    remove.push("offline_alert_after_secs");
+                }
+                if user_ids.is_empty() {
+                    remove.push("offline_alert_user_ids");
+                } else {
+                    set.push("offline_alert_user_ids = :user_ids");
+                    request = request.expression_attribute_values(
+                        ":user_ids",
+                        AttributeValue::Ss(user_ids.to_vec()),
+                    );
+                }
+                let mut expression = format!("SET {}", set.join(", "));
+                if !remove.is_empty() {
+                    expression.push_str(&format!(" REMOVE {}", remove.join(", ")));
+                }
+                let resp = request
+                    .update_expression(expression)
+                    .return_consumed_capacity(ReturnConsumedCapacity::Total)
+                    .send()
+                    .await
+                    .map_err(|e| map_update_err(e, format!("Session {id} not found")))?;
+                record_capacity("update_session", resp.consumed_capacity(), CapKind::Write);
+                Ok(None)
             }
             db::SessionUpdateShape::Retire {
                 reason,

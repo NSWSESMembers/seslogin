@@ -111,6 +111,7 @@ async fn show_sessions(db: &impl Handler, sessions: &[Session]) {
             key_released_at,
             retired_at,
             version,
+            offline_alert,
             created_at,
             updated_at,
         } = s;
@@ -146,6 +147,19 @@ async fn show_sessions(db: &impl Handler, sessions: &[Session]) {
             ("key_released_at", opt_ts(*key_released_at)),
             ("retired_at", opt_ts(*retired_at)),
             ("config", serde_json::to_string(config).unwrap_or_default()),
+            ("offline_alert_enabled", bool_str(offline_alert.enabled)),
+            (
+                "offline_alert_after_secs",
+                opt_num(offline_alert.after_secs),
+            ),
+            (
+                "offline_alert_user_ids",
+                if offline_alert.user_ids.is_empty() {
+                    "-".to_string()
+                } else {
+                    offline_alert.user_ids.join(", ")
+                },
+            ),
             ("version", version.to_string()),
             ("created_at", opt_ts(*created_at)),
             ("updated_at", opt_ts(*updated_at)),

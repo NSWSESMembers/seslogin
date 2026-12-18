@@ -814,6 +814,7 @@ mod test_support {
             key_released_at: None,
             retired_at: None,
             version: 1,
+            offline_alert: Default::default(),
             created_at: Some(1),
             updated_at: Some(1),
         }

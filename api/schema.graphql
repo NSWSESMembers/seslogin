@@ -456,6 +456,13 @@ type Location {
 	trophies: [Trophy!]!
 	updatedAt: Int!
 	"""
+	The enabled users with an Admin or Read only role at this unit, by email: the
+	people who can be chosen to hear about its kiosks going offline. Super users
+	without a role here are not listed. For the unit's Admins (and super users)
+	only, since it shows everyone's email address.
+	"""
+	usersWithAccess: [LocationUser!]!
+	"""
 	Whether the current caller may make changes at this location. False for Read
 	only users, so a client can hide edit controls rather than let them fail.
 	"""
@@ -517,6 +524,29 @@ type LocationRecentCategory {
 	most-recent first.
 	"""
 	recentPeople: [Person!]!
+}
+
+"""
+An enabled user with a role at a unit, as `Location.usersWithAccess` lists them.
+"""
+type LocationUser {
+	email: String!
+	id: ID!
+	role: LocationUserRole!
+}
+
+"""
+A user's role at one unit.
+"""
+enum LocationUserRole {
+	"""
+	Can view and change the unit.
+	"""
+	ADMIN
+	"""
+	Can view the unit but not change it.
+	"""
+	READ_ONLY
 }
 
 type MemberCategoryPeriodSummary {
@@ -909,6 +939,14 @@ type MutationRoot {
 	updatePeriodTimeCategory(id: ID!, startTime: Int!, endTime: Int!, categoryId: ID!, comment: String): Period!
 	updatePerson(id: ID!, firstName: String!, lastName: String!, memberNumber: String!): Person!
 	updateSession(id: ID!, name: String!, config: String, healthcheckUrl: String): Session!
+	"""
+	Set who is emailed when this kiosk goes offline, and after how long. Admins of
+	the kiosk's unit only. `afterSeconds` must be one of the kiosk's
+	`offlineAlert.thresholdOptions`, or null for the default. Each of `userIds` must
+	be an enabled user with an Admin or Read only role at the unit, except people
+	already chosen, who are kept (and skipped when an alert goes out) until removed.
+	"""
+	updateSessionOfflineAlert(id: ID!, enabled: Boolean!, afterSeconds: Int, userIds: [ID!]!): Session!
 	updateUser(		id: ID!,		email: String!,		isSuper: Boolean!,		isDev: Boolean!,		enabled: Boolean!,
 		"""
 		Locations where the user is an Admin (read and write).
@@ -1009,6 +1047,23 @@ type OauthGrant {
 	"""
 	refreshExpiresAt: Int!
 	scope: String!
+}
+
+"""
+Someone a kiosk's offline alerts go to.
+"""
+type OfflineAlertRecipient {
+	"""
+	Null if the user no longer exists.
+	"""
+	email: String
+	"""
+	Whether they would be emailed now: enabled, with an Admin or Read only role at
+	the kiosk's unit. One who no longer qualifies stays listed, so an Admin can see
+	why they get nothing and remove them, but is skipped when an alert goes out.
+	"""
+	qualifies: Boolean!
+	userId: ID!
 }
 
 """
@@ -1637,6 +1692,12 @@ type Session {
 	locationId: ID!
 	name: String!
 	"""
+	Who is emailed when this kiosk goes offline, and after how long. Null unless the
+	caller is a user who is an Admin at the kiosk's unit (or a super user): it names
+	other users, so neither the kiosk itself nor Read only users see it.
+	"""
+	offlineAlert: SessionOfflineAlert
+	"""
 	Whether scanning the kiosk's QR code would bring it back right now: a QR-enrolled
 	kiosk that has expired *and* is currently switched on showing its QR screen, so
 	`bindKioskDevice` with it as the existing target would reactivate it.
@@ -1714,6 +1775,32 @@ type SessionClientInfo {
 	Browser and OS, taken from the request's `User-Agent` rather than self-reported.
 	"""
 	userAgent: String
+}
+
+type SessionOfflineAlert {
+	"""
+	The threshold an Admin chose, in seconds, or null for the default.
+	"""
+	afterSeconds: Int
+	"""
+	How long since its last contact before this kiosk counts as offline, as alerts
+	apply it now: the chosen threshold, or the default, raised to the minimum for
+	the environment the kiosk last said it runs on.
+	"""
+	effectiveAfterSeconds: Int!
+	"""
+	Off by default: some kiosks are switched off between uses.
+	"""
+	enabled: Boolean!
+	"""
+	Who is emailed, ordered by user id.
+	"""
+	recipients: [OfflineAlertRecipient!]!
+	"""
+	The thresholds this kiosk may be given, in seconds, shortest (the default)
+	first. Shorter on preprod, from the kiosk's own last report.
+	"""
+	thresholdOptions: [Int!]!
 }
 
 """

@@ -16,7 +16,8 @@ use super::events::{publish_session_changed, publish_session_updated};
 use super::locations::Location;
 use crate::app::{App, HasDb, HasRealtime};
 use crate::auth::AuthInfo;
-use crate::db::{self, SessionStore};
+use crate::db::{self, SessionStore, UserStore};
+use crate::offline_alert;
 use crate::realtime::{self, Handler as _};
 
 /// An Ably `TokenRequest`, signed server-side, that a kiosk can hand straight
@@ -66,6 +67,99 @@ pub struct KioskRealtimeToken {
     /// `session.changed` (refetch the session). Null for `enrollmentRealtimeToken`.
     pub session_channel: Option<String>,
     pub token_request: AblyTokenRequest,
+}
+
+/// Check the caller is a signed-in user (not a kiosk, API token or edit link) who is an
+/// Admin at `location_id`, or a super user. Offline alert settings name other users and
+/// show their email addresses, so they are only for the people who manage the unit:
+/// [`require_location_write_access`] alone would also admit the unit's own kiosks.
+pub(super) fn require_unit_admin_user(ctx: &Context<'_>, location_id: &str) -> Result<()> {
+    match ctx.data_opt::<AuthInfo>() {
+        Some(AuthInfo::User { .. }) => require_location_write_access(ctx, location_id),
+        _ => Err(super::error::ApiError::forbidden(
+            "Only a unit's Admins can see who is emailed about its kiosks",
+        )
+        .into()),
+    }
+}
+
+/// Someone a kiosk's offline alerts go to.
+#[derive(SimpleObject, Clone, Debug)]
+pub struct OfflineAlertRecipient {
+    pub user_id: ID,
+    /// Null if the user no longer exists.
+    pub email: Option<String>,
+    /// Whether they would be emailed now: enabled, with an Admin or Read only role at
+    /// the kiosk's unit. One who no longer qualifies stays listed, so an Admin can see
+    /// why they get nothing and remove them, but is skipped when an alert goes out.
+    pub qualifies: bool,
+}
+
+/// A kiosk's offline alert settings: who is emailed when it stops checking in, and
+/// after how long.
+pub struct SessionOfflineAlert {
+    session: db::Session,
+    recipients: Vec<OfflineAlertRecipient>,
+}
+
+#[Object]
+impl SessionOfflineAlert {
+    /// Off by default: some kiosks are switched off between uses.
+    async fn enabled(&self) -> bool {
+        self.session.offline_alert.enabled
+    }
+
+    /// The threshold an Admin chose, in seconds, or null for the default.
+    async fn after_seconds(&self) -> Option<i64> {
+        self.session.offline_alert.after_secs.map(|s| s as i64)
+    }
+
+    /// How long since its last contact before this kiosk counts as offline, as alerts
+    /// apply it now: the chosen threshold, or the default, raised to the minimum for
+    /// the environment the kiosk last said it runs on.
+    async fn effective_after_seconds(&self) -> i64 {
+        offline_alert::effective_after_secs(&self.session) as i64
+    }
+
+    /// The thresholds this kiosk may be given, in seconds, shortest (the default)
+    /// first. Shorter on preprod, from the kiosk's own last report.
+    async fn threshold_options(&self) -> Vec<i64> {
+        offline_alert::thresholds(&self.session)
+            .iter()
+            .map(|&s| s as i64)
+            .collect()
+    }
+
+    /// Who is emailed, ordered by user id.
+    async fn recipients(&self) -> &[OfflineAlertRecipient] {
+        &self.recipients
+    }
+}
+
+impl SessionOfflineAlert {
+    async fn load<A: App + HasDb>(app: &A, session: db::Session) -> Result<Self> {
+        let ids = &session.offline_alert.user_ids;
+        let users = if ids.is_empty() {
+            vec![]
+        } else {
+            app.db().get_users(ids).await?
+        };
+        let recipients = ids
+            .iter()
+            .zip(users)
+            .map(|(id, user)| OfflineAlertRecipient {
+                user_id: ID(id.clone()),
+                qualifies: user
+                    .as_ref()
+                    .is_some_and(|u| offline_alert::user_qualifies(u, &session.location_id)),
+                email: user.map(|u| u.email),
+            })
+            .collect();
+        Ok(Self {
+            session,
+            recipients,
+        })
+    }
 }
 
 /// A kiosk whose `last_contact` is newer than this counts as online. A kiosk with
@@ -244,6 +338,19 @@ impl<A: App + HasDb + Send + Sync + 'static> Session<A> {
 
     async fn config(&self) -> Json<serde_json::Map<String, serde_json::Value>> {
         Json(self.rec.config.clone())
+    }
+
+    /// Who is emailed when this kiosk goes offline, and after how long. Null unless the
+    /// caller is a user who is an Admin at the kiosk's unit (or a super user): it names
+    /// other users, so neither the kiosk itself nor Read only users see it.
+    async fn offline_alert(&self, ctx: &Context<'_>) -> Result<Option<SessionOfflineAlert>> {
+        if require_unit_admin_user(ctx, &self.rec.location_id).is_err() {
+            return Ok(None);
+        }
+        let app = ctx.data_unchecked::<Arc<A>>();
+        Ok(Some(
+            SessionOfflineAlert::load(app.as_ref(), self.rec.clone()).await?,
+        ))
     }
 
     /// Whether this kiosk holds an enrolled key. False only for a leftover whose key was
@@ -462,6 +569,101 @@ impl<A: App + HasDb + HasRealtime + Send + Sync + 'static> SessionsMutation<A> {
         Ok(Session::new(rec.into_iter().next().flatten().ok_or_else(
             || anyhow!("Session with ID {:?} missing", id),
         )?))
+    }
+
+    /// Set who is emailed when this kiosk goes offline, and after how long. Admins of
+    /// the kiosk's unit only. `afterSeconds` must be one of the kiosk's
+    /// `offlineAlert.thresholdOptions`, or null for the default. Each of `userIds` must
+    /// be an enabled user with an Admin or Read only role at the unit, except people
+    /// already chosen, who are kept (and skipped when an alert goes out) until removed.
+    #[graphql(guard = "AuthGuard::new(AuthRequirement::User)")]
+    async fn update_session_offline_alert(
+        &self,
+        ctx: &Context<'_>,
+        id: ID,
+        enabled: bool,
+        after_seconds: Option<i64>,
+        user_ids: Vec<ID>,
+    ) -> Result<Session<A>> {
+        require_writable(ctx)?;
+        let existing = self
+            .app
+            .db()
+            .get_session_consistent(&id)
+            .await?
+            .ok_or_else(|| anyhow!("Session with ID {:?} missing", id))?;
+        require_unit_admin_user(ctx, &existing.location_id)?;
+        if !existing.is_live() {
+            return Err(anyhow!("This kiosk is no longer in use"));
+        }
+
+        let after_secs = match after_seconds {
+            None => None,
+            Some(secs) => {
+                let options = offline_alert::thresholds(&existing);
+                match u64::try_from(secs).ok().filter(|s| options.contains(s)) {
+                    Some(secs) => Some(secs),
+                    None => {
+                        let named: Vec<String> = options
+                            .iter()
+                            .map(|&s| offline_alert::describe_secs(s))
+                            .collect();
+                        return Err(anyhow!(
+                            "Offline for must be one of {} for this kiosk",
+                            named.join(", ")
+                        ));
+                    }
+                }
+            }
+        };
+
+        let mut user_ids: Vec<String> = user_ids.into_iter().map(|id| id.0).collect();
+        user_ids.sort();
+        user_ids.dedup();
+        if user_ids.len() > offline_alert::MAX_RECIPIENTS {
+            return Err(anyhow!(
+                "Choose at most {} people to email",
+                offline_alert::MAX_RECIPIENTS
+            ));
+        }
+        if enabled && user_ids.is_empty() {
+            return Err(anyhow!("Choose at least one person to email"));
+        }
+        let new_ids: Vec<&String> = user_ids
+            .iter()
+            .filter(|id| !existing.offline_alert.user_ids.contains(id))
+            .collect();
+        if !new_ids.is_empty() {
+            let users = self.app.db().get_users(&new_ids).await?;
+            if new_ids.iter().zip(&users).any(|(_, user)| {
+                !user
+                    .as_ref()
+                    .is_some_and(|u| offline_alert::user_qualifies(u, &existing.location_id))
+            }) {
+                return Err(anyhow!(
+                    "Only enabled users with access to this unit can be emailed about its kiosks"
+                ));
+            }
+        }
+
+        self.app
+            .db()
+            .update_session(
+                &id,
+                db::SessionUpdateShape::OfflineAlert {
+                    enabled,
+                    after_secs,
+                    user_ids: &user_ids,
+                },
+            )
+            .await?;
+        let rec = self
+            .app
+            .db()
+            .get_session_consistent(&id)
+            .await?
+            .ok_or_else(|| anyhow!("Session with ID {:?} missing", id))?;
+        Ok(Session::new(rec))
     }
 
     #[graphql(guard = "AuthGuard::new(AuthRequirement::User)")]

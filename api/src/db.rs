@@ -269,6 +269,7 @@ mod tests {
             key_released_at,
             retired_at: None,
             version: 1,
+            offline_alert: Default::default(),
             created_at: None,
             updated_at: None,
         }

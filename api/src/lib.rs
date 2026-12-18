@@ -39,6 +39,7 @@ pub mod nonce;
 pub mod oauth;
 pub mod oauth_clients;
 pub mod oauth_http;
+pub mod offline_alert;
 pub mod open_period_notice;
 pub mod passkey;
 pub mod period_email;
