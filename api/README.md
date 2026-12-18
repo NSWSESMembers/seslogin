@@ -157,6 +157,10 @@ report as proof: a default run does not scan for orphans, only covers 90 days of
 and never touches the transient TTL'd tables (`login_code`, `webauthn_state`,
 `ephemeral_state`).
 
+The `seslogin-checker` Lambda runs it every day at 06:00 Sydney with the default settings,
+after its other checks, and sends a `database check findings` SNS alert listing anything
+that is a warning or worse (at most 10 of each kind).
+
 ## OAuth authorization server
 
 `poem`/`poem-local` also serve a small OAuth 2.1 + PKCE authorization server —
