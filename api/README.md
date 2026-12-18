@@ -696,7 +696,7 @@ Audited writes by a member record `actor_kind: member`.
 
 A member signs themselves in and out from the Tally app, exactly as they would by typing
 their member number at a kiosk at their primary unit, or at another unit they can use in Tally (a secondary unit included)
-(`src/graphql/self_sign_in.rs`; the two mutations are in `mutations.rs`).
+(`src/graphql/self_sign_in.rs`).
 
 - **Who:** only a member signed in to Tally. Users on their own, kiosk sessions, API tokens
   and edit links get `FORBIDDEN`. No location grant is needed: being the member is the whole

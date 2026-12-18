@@ -1,5 +1,13 @@
 //! A location's activity summed by member, category and day.
 
+use anyhow::{Result, anyhow};
+use async_graphql::dataloader::DataLoader;
+use async_graphql::{Context, ID, Object};
+use chrono_tz::Australia::Sydney;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use tracing::warn;
+
 use super::auth::require_location_access;
 use super::categories::Category;
 use super::dashboard::DAY_SECONDS;
@@ -7,20 +15,8 @@ use super::dataloader::DatabaseLoader;
 use super::locations::Location;
 use super::people::Person;
 use super::{CategoryId, PersonId};
-use crate::app::App;
-use crate::app::HasDb;
-use crate::db;
-use crate::db::PeriodStore;
-use anyhow::Result;
-use anyhow::anyhow;
-use async_graphql::Context;
-use async_graphql::ID;
-use async_graphql::Object;
-use async_graphql::dataloader::DataLoader;
-use chrono_tz::Australia::Sydney;
-use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
-use tracing::warn;
+use crate::app::{App, HasDb};
+use crate::db::{self, PeriodStore};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct MemberPeriodSummary<A: App + HasDb + Send + Sync> {

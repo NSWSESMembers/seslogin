@@ -1,22 +1,17 @@
 //! Recently used categories, and the sign-out screen shortcuts made from them.
 
+use anyhow::{Result, anyhow};
+use async_graphql::dataloader::DataLoader;
+use async_graphql::{Context, ID, Object, SimpleObject};
+use std::collections::{HashMap, HashSet};
+use tracing::warn;
+
 use super::categories::Category;
 use super::dataloader::DatabaseLoader;
 use super::people::Person;
 use super::{CategoryId, PersonId};
-use crate::app::App;
-use crate::app::HasDb;
-use crate::db;
-use crate::db::{CategoryStore, PeriodStore};
-use anyhow::Result;
-use anyhow::anyhow;
-use async_graphql::Context;
-use async_graphql::ID;
-use async_graphql::Object;
-use async_graphql::SimpleObject;
-use async_graphql::dataloader::DataLoader;
-use std::collections::{HashMap, HashSet};
-use tracing::warn;
+use crate::app::{App, HasDb};
+use crate::db::{self, CategoryStore, PeriodStore};
 
 /// A category recently used at a location, ranked by frequency, along with the
 /// people who most recently picked it — powers the kiosk sign-out quick-pick.

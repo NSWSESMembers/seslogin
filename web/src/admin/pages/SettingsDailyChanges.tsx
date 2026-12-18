@@ -70,7 +70,7 @@ export default function SettingsDailyChanges() {
           // be passed through unchanged here — it's the weekly-badge
           // argument (omitted here, so kept) that's optional-and-preserved
           // on omission, not this one. See update_my_email_config's own
-          // comment in mutations.rs.
+          // comment in graphql/users.rs.
           variables: {
             dailyLocationIds: user.emailSummaryLocationIds,
             dailyChangesLocationIds,

@@ -1,18 +1,14 @@
 //! NITC groups.
 
-use super::auth::{AuthGuard, AuthRequirement};
-use super::ses_reference::SesNonIncidentTag;
-use crate::app::App;
-use crate::app::HasDb;
-use crate::db;
-use crate::db::NitcGroupStore;
-use anyhow::Result;
-use anyhow::anyhow;
-use async_graphql::Context;
-use async_graphql::ID;
-use async_graphql::Object;
+use anyhow::{Result, anyhow};
+use async_graphql::{Context, ID, Object};
 use std::marker::PhantomData;
 use std::sync::Arc;
+
+use super::auth::{AuthGuard, AuthRequirement};
+use super::ses_reference::SesNonIncidentTag;
+use crate::app::{App, HasDb};
+use crate::db::{self, NitcGroupStore};
 
 pub struct NitcGroup<A: App + HasDb + Send + Sync> {
     _marker: std::marker::PhantomData<A>,
@@ -89,5 +85,55 @@ impl<A: App + HasDb + Send + Sync + 'static> NitcGroupsQuery<A> {
             .await?
             .map(NitcGroup::new)
             .ok_or_else(|| anyhow!("NitcGroup with ID {:?} not found", id))
+    }
+}
+
+/// `MutationRoot`'s fields for this module.
+pub struct NitcGroupsMutation<A> {
+    pub(super) app: Arc<A>,
+}
+
+#[Object]
+impl<A: App + HasDb + Send + Sync + 'static> NitcGroupsMutation<A> {
+    #[graphql(guard = "AuthGuard::new(AuthRequirement::SuperUser)")]
+    async fn create_nitc_group(
+        &self,
+        id: Option<String>,
+        nitc_type: String,
+        nitc_tag_ids: Vec<i32>,
+    ) -> Result<NitcGroup<A>> {
+        let id_ref = id.as_deref().filter(|s| !s.is_empty());
+        let rec = self
+            .app
+            .db()
+            .create_nitc_group(id_ref, &nitc_type, &nitc_tag_ids)
+            .await?;
+        Ok(NitcGroup::new(rec))
+    }
+
+    #[graphql(guard = "AuthGuard::new(AuthRequirement::SuperUser)")]
+    async fn update_nitc_group(
+        &self,
+        id: ID,
+        nitc_type: String,
+        nitc_tag_ids: Vec<i32>,
+    ) -> Result<NitcGroup<A>> {
+        self.app
+            .db()
+            .update_nitc_group(&id, &nitc_type, &nitc_tag_ids)
+            .await?;
+        let rec = self
+            .app
+            .db()
+            .get_nitc_group(&id)
+            .await?
+            .ok_or_else(|| anyhow!("NitcGroup with ID {:?} missing", id))?;
+        Ok(NitcGroup::new(rec))
+    }
+
+    #[graphql(guard = "AuthGuard::new(AuthRequirement::SuperUser)")]
+    async fn delete_nitc_group(&self, id: ID) -> Result<bool> {
+        self.app.db().delete_nitc_group(&id).await?;
+        Ok(true)
     }
 }

@@ -9,7 +9,7 @@ import { Button } from "../../components/ui/Button";
 import { useRetryableLazyLoadQuery } from "../../components/useRetryableLazyLoadQuery";
 import { EmailHelp, HelpUses } from "../../components/EmailHelp";
 
-// Matches the server's limits in `validate_feedback` (api/src/graphql/mutations.rs).
+// Matches the server's limits in `validate_feedback` (api/src/graphql/feedback.rs).
 const SUBJECT_MAX = 200;
 const MESSAGE_MAX = 10000;
 

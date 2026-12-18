@@ -72,7 +72,7 @@ export default function SettingsWeeklyBadgeDigest() {
           // dailyLocationIds argument is always fully replaced, so it must
           // be passed through unchanged here — it's the weekly-badge
           // argument that's optional-and-preserved on omission, not this
-          // one. See update_my_email_config's own comment in mutations.rs.
+          // one. See update_my_email_config's own comment in graphql/users.rs.
           variables: {
             dailyLocationIds: user.emailSummaryLocationIds,
             weeklyBadgeLocationIds,

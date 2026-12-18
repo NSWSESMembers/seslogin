@@ -1,24 +1,23 @@
 //! Admin site users: their own settings, and user administration.
 
-use super::auth::{AuthGuard, AuthRequirement};
+#![allow(clippy::too_many_arguments)]
+
+use anyhow::{Result, anyhow};
+use async_graphql::dataloader::DataLoader;
+use async_graphql::{Context, ID, Object};
+use std::marker::PhantomData;
+use std::sync::Arc;
+use tracing::warn;
+
+use super::auth::{AuthGuard, AuthRequirement, require_location_access, require_writable};
 use super::dataloader::DatabaseLoader;
 use super::locations::Location;
 use super::oauth_grants::OAuthGrant;
 use super::passkeys::PasskeyInfo;
 use super::{LocationId, UserId};
-use crate::app::App;
-use crate::app::HasDb;
+use crate::app::{App, HasDb};
 use crate::auth::AuthInfo;
-use crate::db;
-use crate::db::{LocationStore, OAuthGrantStore, PasskeyStore, UserStore};
-use anyhow::Result;
-use anyhow::anyhow;
-use async_graphql::Context;
-use async_graphql::ID;
-use async_graphql::Object;
-use async_graphql::dataloader::DataLoader;
-use std::marker::PhantomData;
-use std::sync::Arc;
+use crate::db::{self, LocationStore, OAuthGrantStore, PasskeyStore, UserStore};
 
 #[derive(Debug, PartialEq)]
 pub struct User<A: App + HasDb + Send + Sync> {
@@ -299,5 +298,264 @@ impl<A: App + HasDb + Send + Sync + 'static> UsersQuery<A> {
         let app = ctx.data_unchecked::<Arc<A>>();
         let items = app.db().list_users().await?;
         Ok(items.into_iter().map(|rec| User::new(rec)).collect())
+    }
+}
+
+/// `MutationRoot`'s fields for this module.
+pub struct UsersMutation<A> {
+    pub(super) app: Arc<A>,
+}
+
+impl<A: App + HasDb + Send + Sync + 'static> UsersMutation<A> {
+    /// Validate the two per-location grant lists of a user: every location must exist,
+    /// and no location may appear in both (a user is Admin or Read only at a location,
+    /// never both).
+    async fn validate_user_grants(&self, admin: &[String], read_only: &[String]) -> Result<()> {
+        if let Some(id) = admin.iter().find(|id| read_only.contains(id)) {
+            return Err(anyhow!(
+                "Location {:?} cannot be both an admin and a read-only grant",
+                id
+            ));
+        }
+        for grants in [admin, read_only] {
+            if grants.is_empty() {
+                continue;
+            }
+            let found = self.app.db().get_locations(grants).await?;
+            for (id, loc) in grants.iter().zip(found.iter()) {
+                if loc.is_none() {
+                    return Err(anyhow!("Location {:?} not found", id));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[Object]
+impl<A: App + HasDb + Send + Sync + 'static> UsersMutation<A> {
+    #[graphql(guard = "AuthGuard::new(AuthRequirement::SuperUser)")]
+    async fn create_user(
+        &self,
+        email: String,
+        is_super: bool,
+        #[graphql(desc = "Locations where the user is an Admin (read and write).")]
+        location_grants: Vec<String>,
+        #[graphql(
+            desc = "Locations where the user is Read only: can view but not change. Must not \
+                    overlap `locationGrants`. Omitted means none."
+        )]
+        read_only_location_grants: Option<Vec<String>>,
+    ) -> Result<User<A>> {
+        let read_only_location_grants = read_only_location_grants.unwrap_or_default();
+        self.validate_user_grants(&location_grants, &read_only_location_grants)
+            .await?;
+        let rec = self
+            .app
+            .db()
+            .create_user(&email, is_super, location_grants, read_only_location_grants)
+            .await?;
+
+        // TODO: email user with setup instructions
+
+        Ok(User::new(rec))
+    }
+
+    #[graphql(guard = "AuthGuard::new(AuthRequirement::SuperUser)")]
+    async fn update_user(
+        &self,
+        id: ID,
+        email: String,
+        is_super: bool,
+        is_dev: bool,
+        enabled: bool,
+        #[graphql(desc = "Locations where the user is an Admin (read and write).")]
+        location_grants: Vec<String>,
+        #[graphql(
+            desc = "Locations where the user is Read only: can view but not change. Must not \
+                    overlap `locationGrants`. Omitted leaves the user's existing read-only \
+                    locations unchanged."
+        )]
+        read_only_location_grants: Option<Vec<String>>,
+    ) -> Result<User<A>> {
+        // When the read-only list is omitted it stays as stored, so the new admin list
+        // must still be checked against the stored one.
+        let effective_read_only = match &read_only_location_grants {
+            Some(grants) => grants.clone(),
+            None if location_grants.is_empty() => Vec::new(),
+            None => self
+                .app
+                .db()
+                .get_users(&[&id])
+                .await?
+                .into_iter()
+                .next()
+                .flatten()
+                .map(|u| u.location_read_only_grants)
+                .unwrap_or_default(),
+        };
+        self.validate_user_grants(&location_grants, &effective_read_only)
+            .await?;
+        self.app
+            .db()
+            .update_user(
+                &id,
+                db::UserUpdateShape::Fields {
+                    email: &email,
+                    is_super,
+                    is_dev,
+                    enabled,
+                    location_grants,
+                    location_read_only_grants: read_only_location_grants,
+                },
+            )
+            .await
+            .map_err(|e| {
+                warn!("db error: {:?}", e);
+                e
+            })?;
+
+        let rec = self.app.db().get_users(&[&id]).await?;
+
+        Ok(User::new(
+            rec.into_iter()
+                .next()
+                .flatten()
+                .ok_or_else(|| anyhow!("User with ID {:?} missing", id))?,
+        ))
+    }
+
+    #[graphql(guard = "AuthGuard::new(AuthRequirement::User)")]
+    async fn update_my_email_config(
+        &self,
+        ctx: &Context<'_>,
+        daily_location_ids: Vec<String>,
+        // Omitting weekly_badge_location_ids or daily_changes_location_ids
+        // leaves that subscription list unchanged — same reasoning as
+        // updateLocation's nitc_complete_on_export/gamification_enabled: this
+        // one mutation backs three independent settings pages (daily email,
+        // weekly badge digest, daily membership changes), and making these
+        // required would mean a save from one page (which knows nothing about
+        // the others' locations) silently wipes them, since the resolver
+        // would otherwise have to build the whole email_config from scratch
+        // on every call.
+        weekly_badge_location_ids: Option<Vec<String>>,
+        daily_changes_location_ids: Option<Vec<String>>,
+    ) -> Result<User<A>> {
+        require_writable(ctx)?;
+        let user_id = match ctx.data_opt::<AuthInfo>() {
+            Some(AuthInfo::User { id, .. }) => id.clone(),
+            _ => return Err(anyhow!("User auth required")),
+        };
+
+        // Daily is always fully replaced by daily_location_ids (unchanged,
+        // existing behaviour — its one caller always knows its full desired
+        // list). The other two are only touched when explicitly provided;
+        // when omitted, carry forward whatever locations currently have them
+        // set so a save of another setting can't drop them. Carried-forward
+        // ids are re-filtered against the caller's current grants (like
+        // activity_summary's own daily-summary read path) rather than
+        // hard-erroring like the explicit-list path below, so a save the
+        // user *is* making can't be blocked by a stale entry for a location
+        // they've since lost access to.
+        let existing_email_config =
+            if weekly_badge_location_ids.is_none() || daily_changes_location_ids.is_none() {
+                self.app
+                    .db()
+                    .get_users(&[&user_id])
+                    .await?
+                    .into_iter()
+                    .next()
+                    .flatten()
+                    .ok_or_else(|| anyhow!("User missing"))?
+                    .email_config
+            } else {
+                Default::default()
+            };
+        let preserved = |key: &str| -> Vec<String> {
+            existing_email_config
+                .iter()
+                .filter_map(|(loc_id, val)| {
+                    val.as_object()
+                        .filter(|m| m.contains_key(key))
+                        .map(|_| loc_id.clone())
+                })
+                .filter(|loc_id| require_location_access(ctx, loc_id).is_ok())
+                .collect()
+        };
+
+        // Explicit lists get the same hard-error-on-no-access rule as
+        // daily_location_ids: only allow configuring emails for locations the
+        // caller can access, otherwise this becomes a push channel for
+        // cross-tenant data.
+        let mut settings: Vec<(&str, Vec<String>)> = vec![("daily", daily_location_ids)];
+        for (key, explicit) in [
+            ("weekly_badge", weekly_badge_location_ids),
+            ("daily_changes", daily_changes_location_ids),
+        ] {
+            match explicit {
+                Some(loc_ids) => settings.push((key, loc_ids)),
+                None => settings.push((key, preserved(key))),
+            }
+        }
+        let mut email_config = serde_json::Map::new();
+        for (key, loc_ids) in settings {
+            for loc_id in loc_ids {
+                require_location_access(ctx, &loc_id)?;
+                email_config
+                    .entry(loc_id)
+                    .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()))
+                    .as_object_mut()
+                    .expect("just inserted as an object")
+                    .insert(key.to_string(), serde_json::Value::String("1".to_string()));
+            }
+        }
+        self.app
+            .db()
+            .update_user(&user_id, db::UserUpdateShape::EmailConfig { email_config })
+            .await?;
+
+        let rec = self
+            .app
+            .db()
+            .get_users(&[&user_id])
+            .await?
+            .into_iter()
+            .next()
+            .flatten()
+            .ok_or_else(|| anyhow!("User missing after update"))?;
+        Ok(User::new(rec))
+    }
+
+    #[graphql(guard = "AuthGuard::new(AuthRequirement::User)")]
+    async fn update_my_disaggregate_virtual_periods(
+        &self,
+        ctx: &Context<'_>,
+        value: bool,
+    ) -> Result<User<A>> {
+        require_writable(ctx)?;
+        let user_id = match ctx.data_opt::<AuthInfo>() {
+            Some(AuthInfo::User { id, .. }) => id.clone(),
+            _ => return Err(anyhow!("User auth required")),
+        };
+
+        self.app
+            .db()
+            .update_user(
+                &user_id,
+                db::UserUpdateShape::DisaggregateVirtualPeriods { value },
+            )
+            .await?;
+
+        let rec = self
+            .app
+            .db()
+            .get_users(&[&user_id])
+            .await?
+            .into_iter()
+            .next()
+            .flatten()
+            .ok_or_else(|| anyhow!("User missing after update"))?;
+        Ok(User::new(rec))
     }
 }

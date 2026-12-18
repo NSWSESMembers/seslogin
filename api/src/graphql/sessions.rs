@@ -1,27 +1,23 @@
 //! Kiosks, which the schema calls sessions, and their realtime tokens.
 
-use super::LocationId;
-use super::auth::{AuthGuard, AuthRequirement, require_location_access};
-use super::dataloader::DatabaseLoader;
-use super::locations::Location;
-use crate::app::App;
-use crate::app::HasDb;
-use crate::app::HasRealtime;
-use crate::auth::AuthInfo;
-use crate::db;
-use crate::db::SessionStore;
-use crate::realtime;
-use crate::realtime::Handler as _;
-use anyhow::Result;
-use anyhow::anyhow;
-use async_graphql::Context;
-use async_graphql::ID;
-use async_graphql::Json;
-use async_graphql::Object;
-use async_graphql::SimpleObject;
+use anyhow::{Result, anyhow};
 use async_graphql::dataloader::DataLoader;
+use async_graphql::{Context, ID, Json, Object, SimpleObject};
 use std::marker::PhantomData;
 use std::sync::Arc;
+
+use super::LocationId;
+use super::auth::{
+    AuthGuard, AuthRequirement, require_location_access, require_location_write_access,
+    require_writable,
+};
+use super::dataloader::DatabaseLoader;
+use super::events::{publish_session_changed, publish_session_updated};
+use super::locations::Location;
+use crate::app::{App, HasDb, HasRealtime};
+use crate::auth::AuthInfo;
+use crate::db::{self, SessionStore};
+use crate::realtime::{self, Handler as _};
 
 /// An Ably `TokenRequest`, signed server-side, that a kiosk can hand straight
 /// to ably-js's `authCallback` to authenticate for its own channel — see
@@ -375,5 +371,122 @@ impl<A: App + HasDb + HasRealtime + Send + Sync + 'static> SessionsQuery<A> {
             session_channel: t.session_channel,
             token_request: t.token_request.into(),
         }))
+    }
+}
+
+pub(super) fn parse_session_config_json(
+    config: Option<&str>,
+) -> Result<serde_json::Map<String, serde_json::Value>> {
+    let Some(config) = config else {
+        return Ok(serde_json::Map::new());
+    };
+    if config.trim().is_empty() {
+        return Ok(serde_json::Map::new());
+    }
+
+    match serde_json::from_str::<serde_json::Value>(config)? {
+        serde_json::Value::Object(obj) => Ok(obj),
+        _ => Err(anyhow!("Session config must be a JSON object")),
+    }
+}
+
+pub(super) fn normalize_healthcheck_url(healthcheck_url: Option<&str>) -> Result<Option<String>> {
+    let Some(healthcheck_url) = healthcheck_url.map(str::trim) else {
+        return Ok(None);
+    };
+
+    if healthcheck_url.is_empty() {
+        return Ok(None);
+    }
+
+    if healthcheck_url.len() > 255 {
+        return Err(anyhow!("Health check URL must be 255 characters or fewer"));
+    }
+
+    let parsed = reqwest::Url::parse(healthcheck_url)
+        .map_err(|_| anyhow!("Health check URL must be a valid absolute URL"))?;
+
+    match parsed.scheme() {
+        "http" | "https" => Ok(Some(healthcheck_url.to_string())),
+        _ => Err(anyhow!("Health check URL must use http or https")),
+    }
+}
+
+/// `MutationRoot`'s fields for this module.
+pub struct SessionsMutation<A> {
+    pub(super) app: Arc<A>,
+}
+
+#[Object]
+impl<A: App + HasDb + HasRealtime + Send + Sync + 'static> SessionsMutation<A> {
+    #[graphql(guard = "AuthGuard::new(AuthRequirement::User)")]
+    async fn update_session(
+        &self,
+        ctx: &Context<'_>,
+        id: ID,
+        name: String,
+        config: Option<String>,
+        healthcheck_url: Option<String>,
+    ) -> Result<Session<A>> {
+        require_writable(ctx)?;
+        let existing = self
+            .app
+            .db()
+            .get_sessions(&[&id])
+            .await?
+            .into_iter()
+            .next()
+            .flatten()
+            .ok_or_else(|| anyhow!("Session with ID {:?} missing", id))?;
+        require_location_write_access(ctx, &existing.location_id)?;
+
+        let config = parse_session_config_json(config.as_deref())?;
+        let healthcheck_url = normalize_healthcheck_url(healthcheck_url.as_deref())?;
+        let version = self
+            .app
+            .db()
+            .update_session(
+                &id,
+                db::SessionUpdateShape::Fields {
+                    name: &name,
+                    config: &config,
+                    healthcheck_url: healthcheck_url.as_deref(),
+                },
+            )
+            .await?;
+        if let Some(version) = version {
+            publish_session_updated(self.app.as_ref(), &id, version, &name, &config).await;
+        }
+
+        let rec = self.app.db().get_sessions(&[&id]).await?;
+        Ok(Session::new(rec.into_iter().next().flatten().ok_or_else(
+            || anyhow!("Session with ID {:?} missing", id),
+        )?))
+    }
+
+    #[graphql(guard = "AuthGuard::new(AuthRequirement::User)")]
+    async fn delete_session(&self, ctx: &Context<'_>, id: ID) -> Result<bool> {
+        require_writable(ctx)?;
+        let existing = self
+            .app
+            .db()
+            .get_sessions(&[&id])
+            .await?
+            .into_iter()
+            .next()
+            .flatten()
+            .ok_or_else(|| anyhow!("Session with ID {:?} missing", id))?;
+        require_location_write_access(ctx, &existing.location_id)?;
+
+        let version = self
+            .app
+            .db()
+            .update_session(&id, db::SessionUpdateShape::Delete)
+            .await?;
+        // Its kiosk's refetch now 401s, which takes it to the enrollment screen.
+        if let Some(version) = version {
+            publish_session_changed(self.app.as_ref(), &id, version).await;
+        }
+        Ok(true)
     }
 }

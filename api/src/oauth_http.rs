@@ -8,7 +8,7 @@
 //!
 //! The consent step (deciding whether a user grants an authorization request) is
 //! *not* here — that's `oauthAuthorizationRequest`/`approveOauthAuthorization` in
-//! `graphql/oauth_grants.rs`/`graphql/mutations.rs`, reachable only with a user's own
+//! `graphql/oauth_grants.rs`, reachable only with a user's own
 //! GraphQL auth. This module only ever sees an already-issued authorization code
 //! or refresh token; it has no notion of "who is logged in".
 
@@ -331,7 +331,7 @@ pub struct AuthCodePayload {
     /// first allowed resource at token time" (`<api base>/mcp` for a dynamic
     /// client; see [`crate::oauth_clients::Client::default_resource`]) — the
     /// authorization endpoint has no reliable API base URL of its own to fill
-    /// this in with (see `graphql::mutations::approve_oauth_authorization`).
+    /// this in with (see `graphql::oauth_grants`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resource: Option<String>,
 }

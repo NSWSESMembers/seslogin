@@ -11,9 +11,10 @@
 //! its next use. Anyone else's grant answers "not found", the same as a missing one.
 
 use anyhow::Result;
-use async_graphql::{Context, ID, SimpleObject};
+use async_graphql::{Context, ID, Object, SimpleObject};
 use std::sync::Arc;
 
+use super::auth::{AuthGuard, AuthRequirement};
 use super::error::{ApiError, ErrorCode};
 use crate::app::{App, HasDb};
 use crate::auth::AuthInfo;
@@ -108,4 +109,21 @@ pub(super) async fn revoke<A: App + HasDb>(ctx: &Context<'_>, app: &A, id: &str)
     app.db().delete_oauth_grant(id).await?;
     tracing::info!(person_id = %person_id, grant_id = %id, "tally: signed out a device");
     Ok(ID(id.to_string()))
+}
+
+/// `MutationRoot`'s fields for this module.
+pub struct TallySignInsMutation<A> {
+    pub(super) app: Arc<A>,
+}
+
+#[Object]
+impl<A: App + HasDb + Send + Sync + 'static> TallySignInsMutation<A> {
+    /// Sign one of the member's devices out of Tally (`TallyViewer.signIns`): its
+    /// grant is deleted, so it can't refresh, and its access token stops working.
+    /// This device's own may be revoked too. Returns its ID. Tally members only;
+    /// anyone else's sign-in is `NOT_FOUND`.
+    #[graphql(guard = "AuthGuard::new(AuthRequirement::Member)")]
+    async fn revoke_tally_sign_in(&self, ctx: &Context<'_>, id: ID) -> Result<ID> {
+        revoke(ctx, self.app.as_ref(), &id).await
+    }
 }

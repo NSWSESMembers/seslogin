@@ -2,9 +2,20 @@
 
 #![allow(clippy::too_many_arguments)]
 
+use anyhow::{Result, anyhow};
+use async_graphql::connection::{Connection, EmptyFields};
+use async_graphql::dataloader::DataLoader;
+use async_graphql::{Context, ID, Object};
+use std::marker::PhantomData;
+use std::sync::Arc;
+use tracing::warn;
+
 use super::LocationId;
 use super::audit_log::{self, AuditEntityType, AuditEntryConnection};
-use super::auth::{AuthGuard, AuthRequirement, can_write_location, require_location_access};
+use super::auth::{
+    AuthGuard, AuthRequirement, can_write_location, require_location_access,
+    require_location_write_access, require_writable,
+};
 use super::dashboard::{LocationBadgeLeaderboardEntry, LocationDashboardSummary};
 use super::dataloader::DatabaseLoader;
 use super::pagination::{build_connection, pagination_args};
@@ -18,21 +29,9 @@ use super::reports::{
     DayMemberPeriodSummary, MemberCategoryPeriodSummary, MemberPeriodSummary,
 };
 use super::sessions::Session;
-use crate::app::App;
-use crate::app::HasDb;
-use crate::db;
-use crate::db::ListSessionsQuery;
-use crate::db::{LocationStore, PeriodStore, PersonStore, SessionStore};
-use anyhow::Result;
-use anyhow::anyhow;
-use async_graphql::Context;
-use async_graphql::ID;
-use async_graphql::Object;
-use async_graphql::connection::{Connection, EmptyFields};
-use async_graphql::dataloader::DataLoader;
-use std::marker::PhantomData;
-use std::sync::Arc;
-use tracing::warn;
+use crate::app::{App, HasDb, HasQueues};
+use crate::db::{self, ListSessionsQuery, LocationStore, PeriodStore, PersonStore, SessionStore};
+use crate::queue::Handler as _;
 
 #[derive(Debug, PartialEq)]
 pub struct Location<A: App + HasDb + 'static> {
@@ -395,5 +394,95 @@ impl<A: App + HasDb + Send + Sync + 'static> LocationsQuery<A> {
             .await?;
 
         Ok(items.into_iter().map(|rec| Location::new_db(rec)).collect())
+    }
+}
+
+/// `MutationRoot`'s fields for this module.
+pub struct LocationsMutation<A> {
+    pub(super) app: Arc<A>,
+}
+
+#[Object]
+impl<A: App + HasDb + HasQueues + Send + Sync + 'static> LocationsMutation<A> {
+    #[graphql(guard = "AuthGuard::new(AuthRequirement::SuperUser)")]
+    async fn create_location(
+        &self,
+        name: String,
+        nitc_enabled: Option<i64>,
+    ) -> Result<Location<A>> {
+        let nitc_enabled = nitc_enabled
+            .and_then(|ts| u64::try_from(ts).ok())
+            .filter(|&ts| ts > 0);
+        let rec = self
+            .app
+            .db()
+            .create_location(&name, nitc_enabled, None)
+            .await?;
+
+        Ok(Location::new_db(rec))
+    }
+
+    #[graphql(guard = "AuthGuard::new(AuthRequirement::SuperUser)")]
+    async fn update_location(
+        &self,
+        id: ID,
+        name: String,
+        enabled: bool,
+        nitc_enabled: Option<i64>,
+        // Omitting nitc_complete_on_export leaves the location's current preference unchanged,
+        // so a client that doesn't know about the field can't silently reset it.
+        nitc_complete_on_export: Option<bool>,
+        // Omitted for the same reason as nitc_complete_on_export above.
+        gamification_enabled: Option<bool>,
+        // Likewise.
+        badge_emails_enabled: Option<bool>,
+        // Likewise.
+        sign_out_reminders_enabled: Option<bool>,
+    ) -> Result<Location<A>> {
+        let nitc_enabled = nitc_enabled
+            .and_then(|ts| u64::try_from(ts).ok())
+            .filter(|&ts| ts > 0);
+        self.app
+            .db()
+            .update_location(
+                &id,
+                db::LocationUpdateShape::Fields {
+                    name: &name,
+                    enabled,
+                    nitc_enabled,
+                    nitc_complete_on_export,
+                    gamification_enabled,
+                    badge_emails_enabled,
+                    sign_out_reminders_enabled,
+                },
+            )
+            .await?;
+
+        let rec = self.app.db().get_locations(&[&id]).await?;
+        Ok(Location::new_db(
+            rec.into_iter()
+                .next()
+                .flatten()
+                .ok_or_else(|| anyhow!("Location with ID {:?} missing", id))?,
+        ))
+    }
+
+    #[graphql(guard = "AuthGuard::new(AuthRequirement::User)")]
+    async fn enqueue_member_sync(&self, ctx: &Context<'_>, location_id: ID) -> Result<bool> {
+        require_writable(ctx)?;
+        require_location_write_access(ctx, &location_id)?;
+        self.app
+            .db()
+            .get_locations(&[&location_id])
+            .await?
+            .into_iter()
+            .next()
+            .flatten()
+            .ok_or_else(|| anyhow!("Location {:?} not found", location_id))?;
+        self.app
+            .queues()
+            .enqueue_location_sync(&location_id)
+            .await?;
+        Ok(true)
     }
 }

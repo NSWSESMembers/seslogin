@@ -11,7 +11,6 @@
 //!   a setting left out is left as it is.
 //! - `signOutOfMemberSettings(token)` ends a token.
 
-use crate::app::App;
 use anyhow::Result;
 use async_graphql::{Context, Object, SimpleObject};
 use std::marker::PhantomData;
@@ -20,7 +19,7 @@ use tracing::{info, warn};
 
 use super::ClientIp;
 use super::error::{ApiError, ErrorCode};
-use crate::app::{HasDb, HasMail};
+use crate::app::{App, HasDb, HasMail};
 use crate::audit::{self, Actor, AuditContext};
 use crate::db::{self, PersonStore};
 use crate::member_settings::{self, ResolveError};
@@ -181,5 +180,47 @@ impl<A: App + HasDb + Send + Sync + 'static> MemberSettingsQuery<A> {
     async fn member_settings(&self, ctx: &Context<'_>, token: String) -> Result<MemberSettings> {
         let app = ctx.data_unchecked::<Arc<A>>();
         settings(&**app, &token).await
+    }
+}
+
+/// `MutationRoot`'s fields for this module.
+pub struct MemberSettingsMutation<A> {
+    pub(super) app: Arc<A>,
+}
+
+#[Object]
+impl<A: App + HasDb + HasMail + Send + Sync + 'static> MemberSettingsMutation<A> {
+    /// Email a member settings sign-in code, if exactly one member has that email
+    /// (see `member_settings`). Always returns true to avoid email enumeration.
+    /// Requires a valid Cloudflare Turnstile token.
+    async fn request_member_settings_code(
+        &self,
+        ctx: &Context<'_>,
+        email: String,
+        turnstile_token: String,
+    ) -> bool {
+        request_code(ctx, &*self.app, &email, &turnstile_token).await
+    }
+
+    /// Redeem a member settings sign-in code for an `slms_` token to the member's
+    /// settings page. Fails the same way for any wrong, expired or used-up code.
+    async fn sign_in_to_member_settings(&self, email: String, code: String) -> Result<String> {
+        sign_in(&*self.app, &email, &code).await
+    }
+
+    /// Change a member's own settings, by the `slms_` token for their settings page.
+    /// Each setting left out is left as it is.
+    async fn update_member_settings(
+        &self,
+        token: String,
+        signed_in_reminders: Option<bool>,
+        badge_emails: Option<bool>,
+    ) -> Result<MemberSettings> {
+        update(&*self.app, &token, signed_in_reminders, badge_emails).await
+    }
+
+    /// End an `slms_` token, signing out of the member settings page. Always true.
+    async fn sign_out_of_member_settings(&self, token: String) -> Result<bool> {
+        sign_out(&*self.app, &token).await
     }
 }

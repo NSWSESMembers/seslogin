@@ -372,7 +372,7 @@ Terraform uses the `seslogin` AWS profile by default (var `aws_profile`) — an 
 
 **Entry point**: `api/src/bin/poem.rs` — Poem HTTP server on port 8000, mounts GraphQL endpoint
 
-**GraphQL**: `api/src/graphql/` — one module per domain (`people.rs`, `periods.rs`, `locations.rs`, …), aligned with the `db` domains where there is one, holding its types and its root query fields, in a `<Domain>Query` object. `query.rs` only merges those into `QueryRoot` (`#[derive(MergedObject)]`, in groups so the resolver futures stay within rustc's recursion limit); all root mutations are still in `mutations.rs`. A location's reports and dashboard are fields of `Location` whose resolvers are in `reports.rs` and `dashboard.rs`. Mutations require `--enable-mutations` CLI flag.
+**GraphQL**: `api/src/graphql/` — one module per domain (`people.rs`, `periods.rs`, `locations.rs`, …), aligned with the `db` domains where there is one, holding its types and its root fields, in a `<Domain>Query` and a `<Domain>Mutation` object. `query.rs` and `mutations.rs` only merge those into `QueryRoot` and `MutationRoot` (`#[derive(MergedObject)]`, in groups so the resolver futures stay within rustc's recursion limit). Work shared by several domains' mutations is in `events.rs` (realtime events, NITC export) and `kiosk_badges.rs` (badges and trophies). A location's reports and dashboard are fields of `Location` whose resolvers are in `reports.rs` and `dashboard.rs`. Mutations require `--enable-mutations` CLI flag.
 
 **Database abstraction**: `api/src/db.rs` defines traits; `api/src/dynamodb.rs` is the DynamoDB implementation. A `mockdb` implementation exists for tests — it fails every call, so its job is exercising error paths, not standing in for a database.
 

@@ -28,8 +28,8 @@ use crate::realtime::{
 
 type HmacSha256 = Hmac<Sha256>;
 
-/// Every publish is best-effort (see `MutationRoot::publish_period_opened` in
-/// `graphql/mutations.rs`), but it runs inline, so a hung connection would
+/// Every publish is best-effort (see `publish_period_opened` in
+/// `graphql/events.rs`), but it runs inline, so a hung connection would
 /// still hold the mutation open. Publishing gets a short, fixed timeout.
 const PUBLISH_TIMEOUT: Duration = Duration::from_secs(2);
 

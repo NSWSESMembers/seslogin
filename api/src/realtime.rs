@@ -164,7 +164,7 @@ pub struct KioskToken {
 /// GraphQL/Poem stack builds.
 pub trait Handler: Sync {
     /// Publish that a period was opened. Best-effort from the caller's side —
-    /// see `MutationRoot::publish_period_opened` in `graphql/mutations.rs` —
+    /// see `publish_period_opened` in `graphql/events.rs` —
     /// but the implementation itself should still report failures so the
     /// caller can log them.
     fn publish_period_opened(
