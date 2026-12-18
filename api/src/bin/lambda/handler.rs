@@ -30,10 +30,10 @@ type GraphQlSchema<H, Q, M, R> = async_graphql::Schema<
 >;
 
 pub struct Handler<
-    H: db::Handler + Send + Sync,
-    Q: queue::Handler + Send + Sync,
-    M: mail::Handler + Send + Sync,
-    R: realtime::Handler + Send + Sync,
+    H: db::Handler + Send + Sync + 'static,
+    Q: queue::Handler + Send + Sync + 'static,
+    M: mail::Handler + Send + Sync + 'static,
+    R: realtime::Handler + Send + Sync + 'static,
 > {
     app: Arc<app::MyApp<H, Q, M, R>>,
     schema: GraphQlSchema<H, Q, M, R>,

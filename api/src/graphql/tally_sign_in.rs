@@ -16,7 +16,9 @@
 //!   page loaded before it existed.
 
 use anyhow::Result;
-use async_graphql::{Context, SimpleObject};
+use async_graphql::{Context, Object, SimpleObject};
+use std::marker::PhantomData;
+use std::sync::Arc;
 use tracing::{info, warn};
 
 use super::ClientIp;
@@ -113,4 +115,22 @@ pub(super) async fn complete<A: App + HasDb + HasMail>(
     request: AuthorizationRequest,
 ) -> Result<String> {
     tally_sign_in::complete(app, email, code, request).await
+}
+
+/// `QueryRoot`'s fields for this module.
+pub struct TallySignInQuery<A>(pub(super) PhantomData<A>);
+
+#[Object]
+impl<A: App + HasDb + Send + Sync + 'static> TallySignInQuery<A> {
+    /// Check the link the Tally sign-in page was opened with: a member sign-in client
+    /// and one of its redirects. Needs no sign-in.
+    async fn tally_sign_in_request(
+        &self,
+        ctx: &Context<'_>,
+        client_id: String,
+        redirect_uri: String,
+    ) -> Result<TallySignInRequest> {
+        let app = ctx.data_unchecked::<Arc<A>>();
+        sign_in_request(&**app, &client_id, &redirect_uri)
+    }
 }

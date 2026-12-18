@@ -18,31 +18,59 @@ use crate::auth::AuthInfo;
 use crate::request_metrics;
 use crate::telemetry::{self, OperationKind};
 
+pub mod api_tokens;
 pub mod audit_log;
 pub mod auth;
+pub mod categories;
+pub mod dashboard;
 pub mod dataloader;
+pub mod environment;
 pub mod error;
 #[cfg(debug_assertions)]
 pub mod error_injection;
+pub mod feedback;
+pub mod kiosk_enrollment;
+pub mod locations;
 pub mod member_settings;
 pub mod mutations;
+pub mod nitc_groups;
+pub mod oauth_grants;
 pub mod pagination;
+pub mod passkeys;
+pub mod people;
+pub mod periods;
 pub mod query;
+pub mod quick_pick;
+pub mod reports;
 pub mod scope;
 pub mod self_sign_in;
 pub mod ses_details;
+pub mod ses_reference;
+pub mod sessions;
 pub mod tally;
 pub mod tally_passkeys;
 pub mod tally_sign_in;
 pub mod tally_sign_ins;
 pub mod trophies;
+pub mod users;
 
+pub use self::api_tokens::ApiToken;
+pub use self::categories::Category;
+pub use self::environment::Environment;
+pub use self::locations::Location;
 pub use self::mutations::MutationRoot;
-pub use self::query::{
-    ApiToken, Category, CategoryMemberPeriodSummary, CategoryPeriodSummary, Environment, Location,
-    MemberCategoryPeriodSummary, MemberPeriodSummary, NitcExportStatus, NitcGroup,
-    OAuthAuthorizationRequest, OAuthGrant, PasskeyInfo, Period, Person, QueryRoot, Session, User,
+pub use self::nitc_groups::NitcGroup;
+pub use self::oauth_grants::{OAuthAuthorizationRequest, OAuthGrant};
+pub use self::passkeys::PasskeyInfo;
+pub use self::people::Person;
+pub use self::periods::{NitcExportStatus, Period};
+pub use self::query::QueryRoot;
+pub use self::reports::{
+    CategoryMemberPeriodSummary, CategoryPeriodSummary, MemberCategoryPeriodSummary,
+    MemberPeriodSummary,
 };
+pub use self::sessions::Session;
+pub use self::users::User;
 
 use self::dataloader::DatabaseLoader;
 

@@ -15,12 +15,16 @@
 use anyhow::{Result, anyhow};
 use async_graphql::{Context, ID, Object, SimpleObject};
 use std::collections::HashMap;
+use std::marker::PhantomData;
 use std::sync::Arc;
 use tracing::warn;
 
 use super::auth::require_member_location;
 use super::error::ApiError;
-use super::query::{Location, Period, Person, QuickPick, build_quick_pick};
+use super::locations::Location;
+use super::people::Person;
+use super::periods::Period;
+use super::quick_pick::{QuickPick, build_quick_pick};
 use crate::app::{App, HasDb};
 use crate::auth::AuthInfo;
 use crate::db::{self, Handler, LocationStore, PersonStore};
@@ -289,4 +293,29 @@ pub(super) async fn status<A: App + HasDb + Send + Sync + 'static>(
         location,
         open_period,
     }))
+}
+
+/// `QueryRoot`'s fields for this module.
+pub struct SelfSignInQuery<A>(pub(super) PhantomData<A>);
+
+#[Object]
+impl<A: App + HasDb + Send + Sync + 'static> SelfSignInQuery<A> {
+    /// The signed-in member's own sign-in state at a unit, for the Tally app: their primary
+    /// unit, or `locationId` when given, which must be a unit they can use in Tally
+    /// (`FORBIDDEN` otherwise). Null when the member has since been deleted. Tally
+    /// members only. No location grant is needed at their primary unit — being the member is the
+    /// authority (see `graphql::self_sign_in`).
+    async fn self_sign_in_status(
+        &self,
+        ctx: &Context<'_>,
+        location_id: Option<ID>,
+    ) -> Result<Option<SelfSignInStatus<A>>> {
+        let app = ctx.data_unchecked::<Arc<A>>();
+        status(
+            ctx,
+            app.as_ref(),
+            location_id.as_ref().map(|id| id.as_str()),
+        )
+        .await
+    }
 }

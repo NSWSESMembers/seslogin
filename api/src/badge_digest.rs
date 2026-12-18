@@ -167,7 +167,7 @@ pub async fn run(
 }
 
 /// Locations a user has opted into the weekly badge digest for. Mirrors
-/// `User.badgeWeeklyDigestLocationIds` in `graphql/query.rs` — both read the
+/// `User.badgeWeeklyDigestLocationIds` in `graphql/users.rs` — both read the
 /// same `email_config` shape, keep them in sync.
 fn weekly_badge_opted_in_location_ids(
     email_config: &serde_json::Map<String, serde_json::Value>,
