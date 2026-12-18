@@ -16,8 +16,7 @@ use common::{FakeDb, fake_app, seed_category, seed_location, seed_period, seed_p
 use seslogin::app::MyApp;
 use seslogin::auth::AuthInfo;
 use seslogin::clock::now_sec;
-use seslogin::db;
-use seslogin::db::Handler as _;
+use seslogin::db::{self, PeriodStore};
 use seslogin::graphql;
 use seslogin::mockmail;
 use seslogin::mockqueue;
