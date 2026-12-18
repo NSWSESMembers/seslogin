@@ -5,7 +5,7 @@
 use anyhow::{Result, anyhow};
 use async_graphql::connection::{Connection, EmptyFields};
 use async_graphql::dataloader::DataLoader;
-use async_graphql::{Context, ID, Object};
+use async_graphql::{Context, Enum, ID, Object, SimpleObject};
 use std::marker::PhantomData;
 use std::sync::Arc;
 use tracing::warn;
@@ -28,10 +28,29 @@ use super::reports::{
     CategoryMemberPeriodSummary, CategoryPeriodSummary, DayCategoryPeriodSummary,
     DayMemberPeriodSummary, MemberCategoryPeriodSummary, MemberPeriodSummary,
 };
-use super::sessions::Session;
+use super::sessions::{Session, require_unit_admin_user};
 use crate::app::{App, HasDb, HasQueues};
-use crate::db::{self, ListSessionsQuery, LocationStore, PeriodStore, PersonStore, SessionStore};
+use crate::db::{
+    self, ListSessionsQuery, LocationStore, PeriodStore, PersonStore, SessionStore, UserStore,
+};
 use crate::queue::Handler as _;
+
+/// A user's role at one unit.
+#[derive(Enum, Copy, Clone, Debug, PartialEq, Eq)]
+pub enum LocationUserRole {
+    /// Can view and change the unit.
+    Admin,
+    /// Can view the unit but not change it.
+    ReadOnly,
+}
+
+/// An enabled user with a role at a unit, as `Location.usersWithAccess` lists them.
+#[derive(SimpleObject, Clone, Debug)]
+pub struct LocationUser {
+    pub id: ID,
+    pub email: String,
+    pub role: LocationUserRole,
+}
 
 #[derive(Debug, PartialEq)]
 pub struct Location<A: App + HasDb + 'static> {
@@ -318,6 +337,33 @@ impl<A: App + HasDb + Send + Sync> Location<A> {
     ) -> Result<Vec<DayMemberPeriodSummary<A>>> {
         self.load_period_summary_by_day_by_member(ctx, start_time, end_time, categories)
             .await
+    }
+
+    /// The enabled users with an Admin or Read only role at this unit, by email: the
+    /// people who can be chosen to hear about its kiosks going offline. Super users
+    /// without a role here are not listed. For the unit's Admins (and super users)
+    /// only, since it shows everyone's email address.
+    async fn users_with_access(&self, ctx: &Context<'_>) -> Result<Vec<LocationUser>> {
+        require_unit_admin_user(ctx, &self.rec.id)?;
+        let app = ctx.data_unchecked::<Arc<A>>();
+        let mut users: Vec<LocationUser> = app
+            .db()
+            .list_users()
+            .await?
+            .into_iter()
+            .filter(|u| crate::offline_alert::user_qualifies(u, &self.rec.id))
+            .map(|u| LocationUser {
+                role: if u.location_grants.contains(&self.rec.id) {
+                    LocationUserRole::Admin
+                } else {
+                    LocationUserRole::ReadOnly
+                },
+                id: ID(u.id),
+                email: u.email,
+            })
+            .collect();
+        users.sort_by_key(|a| a.email.to_lowercase());
+        Ok(users)
     }
 
     async fn sessions(&self, ctx: &Context<'_>) -> Result<Vec<Session<A>>> {

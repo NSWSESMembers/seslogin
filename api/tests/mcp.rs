@@ -2411,6 +2411,7 @@ fn seed_kiosks(app: &App) {
         key_released_at: None,
         retired_at: None,
         version: 1,
+        offline_alert: Default::default(),
         created_at: Some(NINE as u64),
         updated_at: Some(NINE as u64),
     };

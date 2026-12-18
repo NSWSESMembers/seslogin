@@ -5,7 +5,7 @@ use crate::db::{self, AuditAction, AuditEntityType, AuditFieldChange, ListSessio
 
 use super::{
     AuditingHandler, Fields, Recorded, creation, diff, flag, map, num, opt_num, opt_text, redacted,
-    text,
+    string_set, text,
 };
 
 /// `public_key` says whether the session holds a key, shown only as `"[redacted]"`. The
@@ -24,6 +24,24 @@ pub(super) fn session_fields(s: &Session) -> Fields {
         .with("key_expires_at", opt_num(s.key_expires_at))
         .with("key_released_at", opt_num(s.key_released_at))
         .with("retired_at", opt_num(s.retired_at))
+        .with(
+            "offline_alert_enabled",
+            offline_flag(s.offline_alert.enabled),
+        )
+        .with(
+            "offline_alert_after_secs",
+            opt_num(s.offline_alert.after_secs),
+        )
+        .with(
+            "offline_alert_user_ids",
+            string_set(&s.offline_alert.user_ids),
+        )
+}
+
+/// Absent when off, as the attribute is, so a kiosk that never had alerts set doesn't
+/// diff against one turned off again.
+fn offline_flag(enabled: bool) -> Option<serde_json::Value> {
+    enabled.then(|| serde_json::Value::Bool(true))
 }
 
 pub(super) fn session_create_changes(s: &Session) -> Vec<AuditFieldChange> {
@@ -71,6 +89,15 @@ pub(super) fn session_update_changes(
             after.set("active", flag(false));
             after.set("public_key", None);
             after.set("key_expires_at", None);
+        }
+        db::SessionUpdateShape::OfflineAlert {
+            enabled,
+            after_secs,
+            user_ids,
+        } => {
+            after.set("offline_alert_enabled", offline_flag(*enabled));
+            after.set("offline_alert_after_secs", opt_num(*after_secs));
+            after.set("offline_alert_user_ids", string_set(user_ids));
         }
         db::SessionUpdateShape::Retire { .. } => {
             action = AuditAction::Delete;
@@ -264,6 +291,51 @@ mod tests {
         );
         let keyed_json = serde_json::to_string(&keyed_changes).unwrap();
         assert!(!keyed_json.contains("deadbeef"), "{keyed_json}");
+    }
+
+    #[test]
+    fn session_offline_alert_changes() {
+        let (action, changes) = session_update_changes(
+            Some(&session()),
+            &db::SessionUpdateShape::OfflineAlert {
+                enabled: true,
+                after_secs: Some(1800),
+                user_ids: &["u2".to_string(), "u1".to_string()],
+            },
+            1,
+        );
+        assert_eq!(action, AuditAction::Update);
+        assert_eq!(
+            fields(&changes),
+            vec![
+                "offline_alert_enabled",
+                "offline_alert_after_secs",
+                "offline_alert_user_ids"
+            ]
+        );
+        assert_eq!(
+            change(&changes, "offline_alert_user_ids").after,
+            Some(json!(["u1", "u2"]))
+        );
+
+        // Turned off again, keeping the people: only the switch changes.
+        let mut on = session();
+        on.offline_alert = db::OfflineAlert {
+            enabled: true,
+            after_secs: Some(1800),
+            user_ids: vec!["u1".to_string()],
+        };
+        let (_, changes) = session_update_changes(
+            Some(&on),
+            &db::SessionUpdateShape::OfflineAlert {
+                enabled: false,
+                after_secs: Some(1800),
+                user_ids: &["u1".to_string()],
+            },
+            1,
+        );
+        assert_eq!(fields(&changes), vec!["offline_alert_enabled"]);
+        assert_eq!(change(&changes, "offline_alert_enabled").after, None);
     }
 
     #[test]

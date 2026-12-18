@@ -54,6 +54,7 @@ impl db::SessionStore for FakeDb {
             key_released_at: None,
             retired_at: None,
             version: 1,
+            offline_alert: Default::default(),
             created_at: Some(0),
             updated_at: Some(0),
         };
@@ -91,6 +92,22 @@ impl db::SessionStore for FakeDb {
                 session.key_fingerprint = None;
                 session.key_expires_at = None;
                 session.key_released_at = Some(0);
+            }
+            // The same condition as the real conditional write; doesn't bump `version`.
+            db::SessionUpdateShape::OfflineAlert {
+                enabled,
+                after_secs,
+                user_ids,
+            } => {
+                if !session.active {
+                    return Err(db::Error::NotFound(format!("session {id}")));
+                }
+                session.offline_alert = db::OfflineAlert {
+                    enabled,
+                    after_secs,
+                    user_ids: user_ids.to_vec(),
+                };
+                return Ok(None);
             }
             db::SessionUpdateShape::Delete => {
                 session.active = false;
@@ -224,6 +241,7 @@ impl db::SessionStore for FakeDb {
                 key_released_at: None,
                 retired_at: None,
                 version: 1,
+                offline_alert: Default::default(),
                 created_at: Some(bind.now),
                 updated_at: Some(bind.now),
             },

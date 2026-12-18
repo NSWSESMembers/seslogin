@@ -55,8 +55,30 @@ pub struct Session {
     /// written before this existed reads as 0, so its first bump (to 1) still counts
     /// as newer.
     pub version: u64,
+    /// Who is emailed when this kiosk goes offline, and after how long (see
+    /// [`crate::offline_alert`]). Set only by [`SessionUpdateShape::OfflineAlert`].
+    pub offline_alert: OfflineAlert,
     pub created_at: Option<u64>,
     pub updated_at: Option<u64>,
+}
+
+/// A kiosk's offline alert settings, as its unit's Admins chose them. All three are
+/// omitted from the row when unset, so a kiosk that was never configured reads as
+/// `OfflineAlert::default()`: off, no threshold, nobody.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OfflineAlert {
+    /// Off by default: some kiosks are switched off between uses. Stored as
+    /// `offline_alert_enabled` (BOOL, omitted when false).
+    pub enabled: bool,
+    /// How long after `last_contact` the kiosk counts as offline, as chosen. `None`
+    /// means the default for the kiosk's environment. The worker never trusts this
+    /// alone: [`crate::offline_alert::effective_after_secs`] raises it to the minimum
+    /// for wherever the kiosk runs now. Stored as `offline_alert_after_secs` (N).
+    pub after_secs: Option<u64>,
+    /// The users to email, by id, sorted and without repeats. Whether each still
+    /// qualifies is checked when an email is due, never assumed from this list.
+    /// Stored as `offline_alert_user_ids` (SS, omitted when empty).
+    pub user_ids: Vec<String>,
 }
 
 impl Session {
@@ -186,6 +208,15 @@ pub enum SessionUpdateShape<'a> {
         fingerprint: &'a str,
     },
     Delete,
+    /// Replace the kiosk's [`OfflineAlert`] settings. Fails with
+    /// [`Error::NotFound`](super::Error::NotFound) unless the session is still `active`.
+    /// Doesn't bump `version`: the kiosk never sees these.
+    OfflineAlert {
+        enabled: bool,
+        after_secs: Option<u64>,
+        /// Sorted and without repeats.
+        user_ids: &'a [String],
+    },
     /// Hide a session that has been unusable for longer than its grace period (see
     /// [`crate::session_retire`]): remove `active`, so it leaves `active-location_id-index`,
     /// clear any leftover `code` and key fields, and stamp `retired_at`.

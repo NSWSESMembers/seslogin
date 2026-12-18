@@ -252,6 +252,7 @@ There is no `key_fingerprint-index`: kiosk sign-in and set-up find a key's sessi
 - `client_version` (S), `client_info_updated_at` (N) and the `client_*` attributes — the kiosk's self-reported diagnostics
 - `config` (S) — JSON-serialised map of UI config key/value pairs
 - `healthcheck_url` (S) — absent if not configured
+- `offline_alert_enabled` (BOOL), `offline_alert_after_secs` (N), `offline_alert_user_ids` (SS) — who is emailed when the kiosk goes offline, and after how long (`api/src/offline_alert.rs`). Set only by `updateSessionOfflineAlert` (`SessionUpdateShape::OfflineAlert`, audited, no `v` bump); each is absent when off, unset (the kiosk's default threshold) or empty. The user ids are not checked when read: whoever is emailed is re-checked when an email is due
 - `created_at` (N) — absent on rows migrated from v1
 - `updated_at` (N) — touched by every write except the `last_contact` heartbeat. **Cannot be used to date when a session died:** 115 active rows were bulk-rewritten on 2026-09-08
 - `v` (N) — version, bumped by writes that change what a kiosk shows or whether it can authenticate; absent (read as 0) on rows that predate it
