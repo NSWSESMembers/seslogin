@@ -610,7 +610,9 @@ function HealthcheckUrlField({
         >
           healthchecks.io
         </TextLink>{" "}
-        to automatically notify you when the kiosk isn't working.
+        to automatically notify you when the kiosk isn't working. Offline
+        alerts, below, now do this without an outside service, and this field
+        will be removed.
       </Muted>
     </FormField>
   );

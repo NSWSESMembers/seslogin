@@ -2,6 +2,7 @@ import { graphql, useMutation } from "react-relay";
 import { useNavigate, useParams } from "react-router";
 import SessionForm from "../components/SessionForm";
 import SessionClientInfo from "../components/SessionClientInfo";
+import SessionOfflineAlertForm from "../components/SessionOfflineAlertForm";
 import { useRetryableLazyLoadQuery } from "../../components/useRetryableLazyLoadQuery";
 import type { SessionsEditMutation } from "./__generated__/SessionsEditMutation.graphql";
 import type { SessionsEditQuery } from "./__generated__/SessionsEditQuery.graphql";
@@ -30,6 +31,7 @@ function SessionsEditForm() {
           location {
             gamificationEnabled
           }
+          ...SessionOfflineAlertForm_session
           clientInfo {
             env
             origin
@@ -118,6 +120,14 @@ function SessionsEditForm() {
         onSubmit={handleSubmit}
         showGamification={session.location.gamificationEnabled}
       />
+
+      <h2 className="mt-8 mb-2 text-lg font-semibold">Offline alerts</h2>
+      <Muted className="mb-4">
+        Choose people to email if this kiosk stops checking in, for example
+        because it was switched off or lost its network connection. Saved
+        separately from the settings above.
+      </Muted>
+      <SessionOfflineAlertForm session={session} />
 
       <h2 className="mt-8 mb-2 text-lg font-semibold">Kiosk diagnostics</h2>
       <Muted className="mb-4">

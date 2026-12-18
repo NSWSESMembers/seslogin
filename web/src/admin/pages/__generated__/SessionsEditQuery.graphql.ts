@@ -1,5 +1,5 @@
 /**
- * @generated SignedSource<<532fb0435f542325cd060c964f503516>>
+ * @generated SignedSource<<b6a5ef4c7062ab329a62443ed370e550>>
  * @lightSyntaxTransform
  */
 
@@ -8,6 +8,7 @@
 // @ts-nocheck
 
 import { ConcreteRequest } from 'relay-runtime';
+import { FragmentRefs } from "relay-runtime";
 export type SessionsEditQuery$variables = {
   id: string;
 };
@@ -34,6 +35,7 @@ export type SessionsEditQuery$data = {
       readonly gamificationEnabled: boolean;
     };
     readonly name: string;
+    readonly " $fragmentSpreads": FragmentRefs<"SessionOfflineAlertForm_session">;
   };
 };
 export type SessionsEditQuery = {
@@ -192,6 +194,13 @@ v7 = {
   "kind": "ScalarField",
   "name": "id",
   "storageKey": null
+},
+v8 = {
+  "alias": null,
+  "args": null,
+  "kind": "ScalarField",
+  "name": "email",
+  "storageKey": null
 };
 return {
   "fragment": {
@@ -224,6 +233,11 @@ return {
               (v5/*:: as any*/)
             ],
             "storageKey": null
+          },
+          {
+            "args": null,
+            "kind": "FragmentSpread",
+            "name": "SessionOfflineAlertForm_session"
           },
           (v6/*:: as any*/)
         ],
@@ -259,28 +273,113 @@ return {
             "plural": false,
             "selections": [
               (v5/*:: as any*/),
-              (v7/*:: as any*/)
+              (v7/*:: as any*/),
+              {
+                "alias": null,
+                "args": null,
+                "concreteType": "LocationUser",
+                "kind": "LinkedField",
+                "name": "usersWithAccess",
+                "plural": true,
+                "selections": [
+                  (v7/*:: as any*/),
+                  (v8/*:: as any*/),
+                  {
+                    "alias": null,
+                    "args": null,
+                    "kind": "ScalarField",
+                    "name": "role",
+                    "storageKey": null
+                  }
+                ],
+                "storageKey": null
+              }
             ],
             "storageKey": null
           },
-          (v6/*:: as any*/),
-          (v7/*:: as any*/)
+          (v7/*:: as any*/),
+          {
+            "alias": null,
+            "args": null,
+            "concreteType": "SessionOfflineAlert",
+            "kind": "LinkedField",
+            "name": "offlineAlert",
+            "plural": false,
+            "selections": [
+              {
+                "alias": null,
+                "args": null,
+                "kind": "ScalarField",
+                "name": "enabled",
+                "storageKey": null
+              },
+              {
+                "alias": null,
+                "args": null,
+                "kind": "ScalarField",
+                "name": "afterSeconds",
+                "storageKey": null
+              },
+              {
+                "alias": null,
+                "args": null,
+                "kind": "ScalarField",
+                "name": "effectiveAfterSeconds",
+                "storageKey": null
+              },
+              {
+                "alias": null,
+                "args": null,
+                "kind": "ScalarField",
+                "name": "thresholdOptions",
+                "storageKey": null
+              },
+              {
+                "alias": null,
+                "args": null,
+                "concreteType": "OfflineAlertRecipient",
+                "kind": "LinkedField",
+                "name": "recipients",
+                "plural": true,
+                "selections": [
+                  {
+                    "alias": null,
+                    "args": null,
+                    "kind": "ScalarField",
+                    "name": "userId",
+                    "storageKey": null
+                  },
+                  (v8/*:: as any*/),
+                  {
+                    "alias": null,
+                    "args": null,
+                    "kind": "ScalarField",
+                    "name": "qualifies",
+                    "storageKey": null
+                  }
+                ],
+                "storageKey": null
+              }
+            ],
+            "storageKey": null
+          },
+          (v6/*:: as any*/)
         ],
         "storageKey": null
       }
     ]
   },
   "params": {
-    "cacheID": "4fffafc57b8e82772cc018d58492de7c",
+    "cacheID": "54e2bfce26487a1e4b578800e0a56d9a",
     "id": null,
     "metadata": {},
     "name": "SessionsEditQuery",
     "operationKind": "query",
-    "text": "query SessionsEditQuery(\n  $id: ID!\n) {\n  session(id: $id) {\n    name\n    config\n    healthcheckUrl\n    location {\n      gamificationEnabled\n      id\n    }\n    clientInfo {\n      env\n      origin\n      apiUrl\n      profile\n      userAgent\n      screen\n      displayMode\n      timezone\n      clockSkewSecs\n      uptimeSecs\n      pendingVersion\n      contactFailures\n      updatedAt\n    }\n    id\n  }\n}\n"
+    "text": "query SessionsEditQuery(\n  $id: ID!\n) {\n  session(id: $id) {\n    name\n    config\n    healthcheckUrl\n    location {\n      gamificationEnabled\n      id\n    }\n    ...SessionOfflineAlertForm_session\n    clientInfo {\n      env\n      origin\n      apiUrl\n      profile\n      userAgent\n      screen\n      displayMode\n      timezone\n      clockSkewSecs\n      uptimeSecs\n      pendingVersion\n      contactFailures\n      updatedAt\n    }\n    id\n  }\n}\n\nfragment SessionOfflineAlertForm_session on Session {\n  id\n  offlineAlert {\n    enabled\n    afterSeconds\n    effectiveAfterSeconds\n    thresholdOptions\n    recipients {\n      userId\n      email\n      qualifies\n    }\n  }\n  location {\n    usersWithAccess {\n      id\n      email\n      role\n    }\n    id\n  }\n}\n"
   }
 };
 })();
 
-(node as any).hash = "f5f69b15486e90644e21c159d17491e1";
+(node as any).hash = "d38e0c3889beb124fb65ef94fb722db8";
 
 export default node;

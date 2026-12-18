@@ -403,6 +403,8 @@ async fn tools_list_lists_every_tool() {
         "list_kiosks",
         "get_kiosk",
         "update_kiosk",
+        "update_kiosk_offline_alert",
+        "list_location_users",
         "delete_kiosk",
         "create_category",
         "update_category",
@@ -2558,6 +2560,103 @@ async fn a_user_with_no_grant_is_refused_kiosk_reads() {
     .await;
     assert_eq!(result["isError"], false, "{result:?}");
     assert_eq!(result["structuredContent"]["kiosks"][0]["id"], "k-other");
+}
+
+#[tokio::test]
+async fn an_admin_chooses_who_is_emailed_when_a_kiosk_goes_offline() {
+    let (app, schema) = setup();
+    seed_kiosks(&app);
+    let admin = grant_user(&app, "user-1", &["loc-1"], &[]).await;
+    let viewer = grant_user(&app, "user-2", &[], &["loc-1"]).await;
+    grant_user(&app, "user-3", &["loc-2"], &[]).await;
+
+    let result = run_tool(
+        &app,
+        &schema,
+        &admin,
+        "list_location_users",
+        json!({ "locationId": "loc-1" }),
+    )
+    .await;
+    assert_eq!(result["isError"], false, "{result:?}");
+    let users = result["structuredContent"]["users"].as_array().unwrap();
+    let ids: Vec<&str> = users.iter().map(|u| u["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, vec!["user-1", "user-2"]);
+
+    let result = run_tool(
+        &app,
+        &schema,
+        &admin,
+        "update_kiosk_offline_alert",
+        json!({ "id": "k-front", "enabled": true, "userIds": ["user-2"] }),
+    )
+    .await;
+    assert_eq!(result["isError"], false, "{result:?}");
+    let alert = &result["structuredContent"]["kiosk"]["offlineAlert"];
+    assert_eq!(alert["enabled"], true);
+    assert_eq!(alert["effectiveAfterSeconds"], 1800);
+    assert_eq!(alert["recipients"][0]["userId"], "user-2");
+
+    // Only the threshold passed: the rest is kept.
+    let result = run_tool(
+        &app,
+        &schema,
+        &admin,
+        "update_kiosk_offline_alert",
+        json!({ "id": "k-front", "afterSeconds": 3600 }),
+    )
+    .await;
+    assert_eq!(result["isError"], false, "{result:?}");
+    let stored = stored_kiosk(&app, "k-front").offline_alert;
+    assert!(stored.enabled);
+    assert_eq!(stored.after_secs, Some(3600));
+    assert_eq!(stored.user_ids, vec!["user-2"]);
+
+    // 15 minutes is for preprod kiosks; this one reports prod.
+    let result = run_tool(
+        &app,
+        &schema,
+        &admin,
+        "update_kiosk_offline_alert",
+        json!({ "id": "k-front", "afterSeconds": 900 }),
+    )
+    .await;
+    assert_eq!(result["isError"], true, "{result:?}");
+    // Someone from another unit can't be chosen.
+    let result = run_tool(
+        &app,
+        &schema,
+        &admin,
+        "update_kiosk_offline_alert",
+        json!({ "id": "k-front", "userIds": ["user-3"] }),
+    )
+    .await;
+    assert_eq!(result["isError"], true, "{result:?}");
+
+    // A Read only user sees neither the people nor the list, and can't change them.
+    let result = run_tool(
+        &app,
+        &schema,
+        &viewer,
+        "get_kiosk",
+        json!({ "id": "k-front" }),
+    )
+    .await;
+    assert_eq!(
+        result["structuredContent"]["kiosk"]["offlineAlert"],
+        Value::Null
+    );
+    for (tool, arguments) in [
+        ("list_location_users", json!({ "locationId": "loc-1" })),
+        (
+            "update_kiosk_offline_alert",
+            json!({ "id": "k-front", "enabled": false }),
+        ),
+    ] {
+        let result = run_tool(&app, &schema, &viewer, tool, arguments).await;
+        assert_eq!(result["isError"], true, "{tool}: {result:?}");
+    }
+    assert!(stored_kiosk(&app, "k-front").offline_alert.enabled);
 }
 
 #[tokio::test]

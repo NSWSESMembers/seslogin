@@ -1,4 +1,5 @@
-//! Kiosk tools: `list_kiosks`, `get_kiosk`, `update_kiosk`, `delete_kiosk`.
+//! Kiosk tools: `list_kiosks`, `get_kiosk`, `update_kiosk`, `delete_kiosk`, and the
+//! offline alert ones, `update_kiosk_offline_alert` and `list_location_users`.
 //!
 //! A kiosk is a `Session` record: a device that signs members in and out at a
 //! location. These mirror the admin Kiosks page (`SessionsList`, `SessionsEdit`).
@@ -21,6 +22,10 @@
 //! passed, taking `config` as an object. The backend does not refuse to edit or delete
 //! a leftover whose key was released (`keyReleasedAt` set); the site just hides Edit
 //! for it, and these tools say so rather than add a rule of their own.
+//!
+//! `offlineAlert` (who is emailed when the kiosk goes offline) is null unless the caller
+//! is an Admin of the kiosk's unit or a super user, as `Session.offlineAlert` decides;
+//! `update_kiosk_offline_alert` likewise overlays its arguments on the current settings.
 
 use serde_json::{Value, json};
 
@@ -35,7 +40,9 @@ const KIOSK_SELECTION: &str = "id name locationId lastContact clientVersion vers
      keyEnrolled keyFingerprint keyExpiresAt keyReleasedAt reactivatable \
      healthcheckUrl config createdAt updatedAt \
      clientInfo { env origin apiUrl profile userAgent screen displayMode timezone \
-     clockSkewSecs uptimeSecs pendingVersion contactFailures updatedAt }";
+     clockSkewSecs uptimeSecs pendingVersion contactFailures updatedAt } \
+     offlineAlert { enabled afterSeconds effectiveAfterSeconds thresholdOptions \
+     recipients { userId email qualifies } }";
 
 /// Where to send the user for what these tools cannot do, repeated in descriptions.
 const ENROL_ELSEWHERE: &str = "To add a kiosk, or bring back one that has expired, use the \
@@ -53,8 +60,9 @@ pub(super) fn catalogue() -> Vec<Value> {
                  recently in contact first: name, `lastContact`, client version, device-key \
                  `keyFingerprint` and `keyExpiresAt` (a key-enrolled kiosk stops working when \
                  it passes, after two weeks offline; null for an old setup-code kiosk), \
-                 `reactivatable`, `healthcheckUrl`, `config` and what the kiosk last reported \
-                 about itself (`clientInfo`). `keyReleasedAt` set means the device was set up \
+                 `reactivatable`, `healthcheckUrl`, `config`, what the kiosk last reported \
+                 about itself (`clientInfo`) and, for the unit's Admins only, who is \
+                 emailed when it goes offline (`offlineAlert`, null for anyone else). `keyReleasedAt` set means the device was set up \
                  again as a different kiosk, so this entry no longer works and is only a \
                  leftover to delete. Needs an Admin, Read only or super-user grant for the \
                  location; get ids from `list_locations`. {ENROL_ELSEWHERE}"
@@ -108,6 +116,52 @@ pub(super) fn catalogue() -> Vec<Value> {
             Effect::Update,
         ),
         tool(
+            "update_kiosk_offline_alert",
+            "Update kiosk offline alerts",
+            "Choose who is emailed when a kiosk stops checking in, and after how long. Each \
+             person gets one email when it goes offline and one when it is back. Only the \
+             fields you pass change. `enabled` turns the emails on or off (off by default: \
+             some kiosks are switched off between uses). `afterSeconds` must be one of the \
+             kiosk's `offlineAlert.thresholdOptions` (from `get_kiosk`: 1800, 3600, 14400 or \
+             86400, plus 900 for a kiosk running the preprod version), or null for the \
+             shortest. `userIds` replaces the whole list: each must be an enabled user with \
+             an Admin or Read only role at the kiosk's unit (see `list_location_users`), \
+             though someone already chosen who has since lost access may stay until removed \
+             (they are not emailed). Turning the emails on needs at least one person. Needs \
+             an Admin (or super-user) grant for the kiosk's location.",
+            input_schema(
+                json!({
+                    "id": kiosk_id(),
+                    "enabled": { "type": "boolean", "description": "Send offline alerts." },
+                    "afterSeconds": {
+                        "type": ["integer", "null"],
+                        "description": "How long since the kiosk last checked in before it counts as offline; null for the default.",
+                    },
+                    "userIds": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "The users to email, replacing the current list.",
+                    },
+                }),
+                &["id"],
+            ),
+            Effect::Update,
+        ),
+        tool(
+            "list_location_users",
+            "List location users",
+            "The enabled users with an Admin or Read only role at a location, by email: the \
+             people who can be chosen for a kiosk's offline alerts \
+             (`update_kiosk_offline_alert`). Super users without a role there are not listed. \
+             Needs an Admin (or super-user) grant for the location, since it shows everyone's \
+             email address.",
+            input_schema(
+                json!({ "locationId": id_property("The location's id, from `list_locations`.") }),
+                &["locationId"],
+            ),
+            Effect::Read,
+        ),
+        tool(
             "delete_kiosk",
             "Delete kiosk",
             "Delete (soft-delete) a kiosk. The computer using it can no longer sign anyone in \
@@ -130,6 +184,8 @@ where
         "get_kiosk" => get_kiosk(ctx, a).await,
         "update_kiosk" => update_kiosk(ctx, a).await,
         "delete_kiosk" => delete_kiosk(ctx, a).await,
+        "update_kiosk_offline_alert" => update_kiosk_offline_alert(ctx, a).await,
+        "list_location_users" => list_location_users(ctx, a).await,
         _ => return None,
     };
     Some(result.into())
@@ -212,6 +268,64 @@ where
         "updateSession",
         "kiosk",
     )
+}
+
+async fn update_kiosk_offline_alert<A>(ctx: &ToolCtx<'_, A>, a: &Value) -> Result<Value, ToolError>
+where
+    A: App + HasDb + HasQueues + HasMail + HasRealtime + Send + Sync + 'static,
+{
+    let id = args::str_arg(a, "id")?;
+    let current = fetch_kiosk(ctx, id).await?;
+    let Some(alert) = current["offlineAlert"].as_object() else {
+        return Err(vec![
+            "Not authorized: only an Admin of the kiosk's unit can change its offline alerts"
+                .into(),
+        ]);
+    };
+    let current = json!({
+        "enabled": alert.get("enabled"),
+        "afterSeconds": alert.get("afterSeconds"),
+        "userIds": alert
+            .get("recipients")
+            .and_then(Value::as_array)
+            .map(|r| r.iter().map(|r| r["userId"].clone()).collect::<Vec<_>>()),
+    });
+    let mut vars = args::merge_update(
+        &current,
+        a,
+        &[
+            Field::new("enabled", Kind::Bool),
+            Field::new("afterSeconds", Kind::Int).nullable(),
+            Field::new("userIds", Kind::StrArray),
+        ],
+    )?;
+    vars.insert("id".into(), json!(id));
+    let doc = format!(
+        "mutation McpUpdateKioskOfflineAlert($id: ID!, $enabled: Boolean!, \
+         $afterSeconds: Int, $userIds: [ID!]!) {{ updateSessionOfflineAlert(id: $id, \
+         enabled: $enabled, afterSeconds: $afterSeconds, userIds: $userIds) \
+         {{ {KIOSK_SELECTION} }} }}"
+    );
+    rename_root(
+        ctx.graphql(&doc, Value::Object(vars)).await,
+        "updateSessionOfflineAlert",
+        "kiosk",
+    )
+}
+
+async fn list_location_users<A>(ctx: &ToolCtx<'_, A>, a: &Value) -> Result<Value, ToolError>
+where
+    A: App + HasDb + HasQueues + HasMail + HasRealtime + Send + Sync + 'static,
+{
+    let location_id = args::str_arg(a, "locationId")?;
+    ctx.require_location_read(location_id)?;
+    let data = ctx
+        .graphql(
+            "query McpLocationUsers($id: ID!) { location(id: $id) { usersWithAccess { id email role } } }",
+            json!({ "id": location_id }),
+        )
+        .await?;
+    Ok(json!({ "users": data["location"]["usersWithAccess"] }))
 }
 
 async fn delete_kiosk<A>(ctx: &ToolCtx<'_, A>, a: &Value) -> Result<Value, ToolError>

@@ -142,6 +142,37 @@ page's **Guide** button leads there.
 
 Only Admins can add, change or delete kiosks.
 
+### Offline alerts
+
+SESLogin can email people when a kiosk stops checking in, for example because it
+was switched off, lost its network connection or crashed. Each person gets one
+email when the kiosk goes offline, with when it was last seen and a link to it,
+and one more when it is back.
+
+To set them up, press **Edit** on the kiosk, then under **Offline alerts**:
+
+1. Tick **Email people when this kiosk goes offline**. Leave it off for a kiosk
+   that is switched off between uses, or you'll be emailed every time.
+2. Choose how long it must be **Offline for** before anyone is emailed: 30
+   minutes, 1 hour, 4 hours or 24 hours. A kiosk running the preprod version of
+   SESLogin can also use 15 minutes.
+3. Under **Who to email**, tick the people. Anyone with Admin or Read only
+   access to your unit can be chosen.
+4. Press **Save offline alerts**. These save separately from the kiosk's other
+   settings.
+
+A healthy kiosk checks in every 15 minutes or so, which is why the shortest
+choice is 30 minutes. Emails go out at any time of day or night.
+
+If someone you chose later loses access to your unit, or their account is
+disabled, they stop getting emails. The kiosk's page shows them as "No longer has
+access to this unit" until you untick them and save.
+
+Only Admins can see and change who is emailed.
+
+The older **Health Check URL** setting, which needed an outside service, will be
+removed once units have moved to offline alerts.
+
 ### When a kiosk expires
 
 A kiosk that hasn't been in touch for **two weeks** expires — usually because
