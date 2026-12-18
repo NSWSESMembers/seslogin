@@ -1,5 +1,5 @@
 /**
- * @generated SignedSource<<af56d49115936150314a6e573c07e475>>
+ * @generated SignedSource<<e49f42a6a2a8a8cc13a7dc28f32f9036>>
  * @lightSyntaxTransform
  */
 
@@ -9,21 +9,21 @@
 
 import { ConcreteRequest } from 'relay-runtime';
 export type KioskBindTarget = {
-  existing?: never;
-  new: NewKioskInput;
-} | {
   existing: ExistingKioskInput;
   new?: never;
+} | {
+  existing?: never;
+  new: NewKioskInput;
+};
+export type ExistingKioskInput = {
+  expectedVersion: number;
+  id: string;
 };
 export type NewKioskInput = {
   config?: string | null | undefined;
   healthcheckUrl?: string | null | undefined;
   locationId: string;
   name: string;
-};
-export type ExistingKioskInput = {
-  expectedVersion: number;
-  id: string;
 };
 export type SessionEnrollBindMutation$variables = {
   expectedKeyVersion: number;
