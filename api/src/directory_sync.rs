@@ -19,7 +19,7 @@
 //! when the plan exceeds `max_mutations`.
 
 use crate::audit::AuditingHandler;
-use crate::db::{self, Handler as _};
+use crate::db::{self, Handler as _, PersonStore as _};
 use crate::dynamodb;
 use crate::ses_api::{SesAssignment, SesContactDetail, SesSearchClient, SesSearchResult};
 use anyhow::{Context, Result, anyhow};

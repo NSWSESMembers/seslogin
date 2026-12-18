@@ -8,7 +8,7 @@ mod common;
 use common::FakeDb;
 use seslogin::badge_store;
 use seslogin::badges;
-use seslogin::db::{self, Handler as _};
+use seslogin::db::{self, PersonStore};
 
 async fn seed_person(db: &FakeDb) -> db::Person {
     db.create_person("loc-1", "Alice", "Anderson", "10000001")
