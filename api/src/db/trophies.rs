@@ -122,7 +122,7 @@ pub struct TrophyNotice {
     pub at: u64,
 }
 
-/// One change to a unit's trophy, written atomically by [`super::Handler::write_trophy`]: the
+/// One change to a unit's trophy, written atomically by [`super::TrophyStore::write_trophy`]: the
 /// holder row, the reign that ended (if one did) and the notices it gives rise to.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TrophyWrite {

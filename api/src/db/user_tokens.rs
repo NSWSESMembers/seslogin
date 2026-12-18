@@ -1,7 +1,7 @@
 //! User tokens: opaque, hashed, sliding-expiry credentials issued to users. The row types, the write shapes and
 //! [`UserTokenStore`], the slice of the database that stores them.
 
-use super::Result;
+use super::{Result, ScanCursor, ScanPage};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct UserToken {
@@ -40,4 +40,12 @@ pub trait UserTokenStore: Sync {
     ) -> impl Future<Output = Result<()>> + Send;
 
     fn delete_user_token(&self, id: &str) -> impl Future<Output = Result<()>> + Send;
+
+    /// The only way to enumerate user tokens: `user_token` has no secondary
+    /// index, so there is no lookup by `user_id` or anything else.
+    fn scan_user_tokens(
+        &self,
+        cursor: Option<ScanCursor>,
+        limit: i32,
+    ) -> impl Future<Output = Result<ScanPage<UserToken>>> + Send;
 }

@@ -933,7 +933,7 @@ already holds this key, reactivating it. The mutation takes the key's `expectedK
 (from `pendingEnrollmentKey.version`) and, for an existing kiosk, its `expectedVersion`, and
 refuses either if it changed since the admin's page loaded.
 
-All of them go through `db::Handler::bind_session_key`. One DynamoDB transaction uses up
+All of them go through `db::SessionStore::bind_session_key`. One DynamoDB transaction uses up
 the request in the key's row and binds the row to the target. It releases the key from the
 kiosk the row named, still at the version read, and creates or rekeys the target. A lost
 race writes nothing. Deleting or retiring a kiosk deletes its key row in the same

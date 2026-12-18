@@ -48,7 +48,7 @@ pub struct Session {
     /// no `active`, no key, no code — and this stamp is what tells the two apart. The row
     /// itself stays, so its id still resolves to its name and location.
     pub retired_at: Option<u64>,
-    /// Bumped by every [`update_session`](Handler::update_session) that changes what
+    /// Bumped by every [`update_session`](SessionStore::update_session) that changes what
     /// the kiosk shows or whether it can authenticate (`Fields`, `ReleaseKey`,
     /// `Delete`, `Retire`), so a kiosk can tell a stale realtime message or refetch from a fresh
     /// one. Heartbeats (`Info`) and reactivation (`ExtendKey`) leave it alone. A row
@@ -80,7 +80,7 @@ pub struct SessionKeyParams<'a> {
 }
 
 /// Bind a scanned device's key to a session, as one atomic write
-/// ([`Handler::bind_session_key`]): use up the device's request in its `kiosk_key` row
+/// ([`SessionStore::bind_session_key`]): use up the device's request in its `kiosk_key` row
 /// and bind the row to the target, release the key from the session the row was bound
 /// to, and create a new session or move an existing one onto it. Either all of it
 /// happens or none of it does.
@@ -92,7 +92,7 @@ pub struct SessionKeyParams<'a> {
 pub struct SessionKeyBind<'a> {
     pub now: u64,
     pub key: SessionKeyParams<'a>,
-    /// The `kiosk_key` row's [`version`](KioskKey::version) as read. The write fails
+    /// The `kiosk_key` row's [`version`](super::KioskKey::version) as read. The write fails
     /// unless the row is still at it and still asking to be set up at `now`.
     pub key_version: u64,
     /// The session the row was bound to, as read, when it isn't the target and still
@@ -117,7 +117,7 @@ pub enum SessionKeyTarget<'a> {
     Existing(&'a Session),
 }
 
-/// What [`Handler::bind_session_key`] wrote.
+/// What [`SessionStore::bind_session_key`] wrote.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SessionKeyBound {
     /// The session now holding the key, as written.
@@ -168,7 +168,7 @@ pub enum SessionUpdateShape<'a> {
     /// `last_contact` alone, so the admin status dot keeps telling the truth and the
     /// throttle in `auth::touch_session` stays open for the kiosk's redeeming request.
     ///
-    /// Fails with [`Error::NotFound`] unless the row still holds `fingerprint`, so a
+    /// Fails with [`Error::NotFound`](super::Error::NotFound) unless the row still holds `fingerprint`, so a
     /// reactivation can't extend a key that moved to another computer meanwhile.
     ExtendKey {
         expires_at: u64,
@@ -180,7 +180,7 @@ pub enum SessionUpdateShape<'a> {
     /// alone — that is what holds the record in `active-location_id-index` — so it stays
     /// visible to its own location's admins, who can tidy it up.
     ///
-    /// Fails with [`Error::NotFound`] if the row no longer holds `fingerprint`, meaning
+    /// Fails with [`Error::NotFound`](super::Error::NotFound) if the row no longer holds `fingerprint`, meaning
     /// the enrollment it was read for has been overtaken.
     ReleaseKey {
         fingerprint: &'a str,
@@ -193,7 +193,7 @@ pub enum SessionUpdateShape<'a> {
     /// Conditional on the session still being in the state it was planned from, with
     /// the timestamp that `reason` names still before `unusable_before`. A kiosk that
     /// came back, or was reactivated, in the meantime has moved that timestamp on, so
-    /// the write fails with [`Error::NotFound`] rather than retiring a working kiosk.
+    /// the write fails with [`Error::NotFound`](super::Error::NotFound) rather than retiring a working kiosk.
     Retire {
         reason: RetireReason,
         unusable_before: u64,
@@ -254,7 +254,7 @@ pub trait SessionStore: Sync {
     ///
     /// `ReleaseKey`, `Delete` and `Retire` give up the session's key: in the same
     /// transaction they delete its `kiosk_key` row, if that is bound to this session.
-    /// A missing session is [`Error::NotFound`].
+    /// A missing session is [`Error::NotFound`](super::Error::NotFound).
     fn update_session(
         &self,
         id: &str,
@@ -262,7 +262,7 @@ pub trait SessionStore: Sync {
     ) -> impl Future<Output = Result<Option<u64>>> + Send;
     /// See [`SessionKeyBind`]. The inner `Err` names what had changed since it was read;
     /// nothing is written then. A concurrent transaction on the same rows is
-    /// [`Error::Conflict`].
+    /// [`Error::Conflict`](super::Error::Conflict).
     fn bind_session_key(
         &self,
         bind: SessionKeyBind<'_>,

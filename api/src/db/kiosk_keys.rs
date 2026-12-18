@@ -8,7 +8,7 @@
 //! to `session.key_fingerprint` until phase 4.
 //!
 //! Binding and unbinding a key are not methods here: they happen inside the session
-//! writes that change `session.key_fingerprint` ([`super::Handler::bind_session_key`],
+//! writes that change `session.key_fingerprint` ([`super::SessionStore::bind_session_key`],
 //! and the `ReleaseKey`, `Delete` and `Retire` shapes of `update_session`), so the two
 //! tables move together.
 

@@ -124,7 +124,7 @@ pub enum PersonUpdateShape<'a> {
         off_at: Option<u64>,
     },
     /// Replaces the whole badge state, but only if the stored state is still exactly
-    /// `expected` (`None`: there is none), failing with [`Error::Conflict`] otherwise, so
+    /// `expected` (`None`: there is none), failing with [`Error::Conflict`](super::Error::Conflict) otherwise, so
     /// two writers racing on one member cannot overwrite each other's awards.
     /// `badge_state: None` removes the attribute, so a member who has earned nothing
     /// carries no badge data at all.
@@ -192,7 +192,7 @@ pub trait PersonStore: Sync {
         &self,
         ses_api_person_id: &str,
     ) -> impl Future<Output = Result<Vec<String>>> + Send;
-    /// Returns the IDs of every person whose email matches, compared by [`email_key`].
+    /// Returns the IDs of every person whose email matches, compared by [`email_key`](super::email_key).
     /// Several people may share an address (a family's, say), and soft-deleted people
     /// are included: the caller decides what either means.
     fn get_person_ids_by_email(
@@ -233,8 +233,8 @@ pub trait PersonStore: Sync {
         id: &str,
         change: PersonUpdateShape<'_>,
     ) -> impl Future<Output = Result<()>> + Send;
-    /// Write the person's `email_key` (see [`email_key`]) from `email`, provided their
-    /// email is still exactly `email`; [`Error::NotFound`] otherwise. Changes nothing
+    /// Write the person's `email_key` (see [`email_key`](super::email_key)) from `email`, provided their
+    /// email is still exactly `email`; [`Error::NotFound`](super::Error::NotFound) otherwise. Changes nothing
     /// else. `update_person`'s `Email` shape writes the key itself; this backfills rows
     /// written before the key existed.
     fn stamp_person_email_key(

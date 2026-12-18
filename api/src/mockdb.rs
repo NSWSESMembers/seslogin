@@ -16,6 +16,7 @@ mod nitc_groups;
 mod people;
 mod periods;
 mod sessions;
+mod test_pagination;
 mod trophies;
 mod user_tokens;
 mod users;
@@ -35,19 +36,4 @@ impl Handler {
     }
 }
 
-impl db::Handler for Handler {
-    async fn scan_user_tokens(
-        &self,
-        _cursor: Option<db::ScanCursor>,
-        _limit: i32,
-    ) -> db::Result<db::ScanPage<db::UserToken>> {
-        Self::unsupported()
-    }
-
-    async fn list_test_pagination(
-        &self,
-        _page: db::ListTestPaginationPage,
-    ) -> db::Result<Vec<db::TestPaginationRow>> {
-        Self::unsupported()
-    }
-}
+impl db::Handler for Handler {}
