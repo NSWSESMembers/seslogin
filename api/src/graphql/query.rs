@@ -2407,6 +2407,12 @@ impl<A: App + HasDb + Send + Sync> Location<A> {
         self.rec.badge_emails_enabled
     }
 
+    /// Whether anyone still signed in here after 12 hours is emailed a link to enter
+    /// their finish time. In beta.
+    async fn sign_out_reminders_enabled(&self) -> bool {
+        self.rec.sign_out_reminders_enabled
+    }
+
     async fn ses_api_headquarters_id(&self) -> Option<String> {
         self.rec.ses_api_headquarters_id.clone()
     }

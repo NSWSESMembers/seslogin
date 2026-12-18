@@ -1,5 +1,5 @@
 /**
- * @generated SignedSource<<74c7e3daa8ac45ac5e5b1fc3511d7ff5>>
+ * @generated SignedSource<<55956cea9b948af788f23912bdf6fd7b>>
  * @lightSyntaxTransform
  */
 
@@ -20,6 +20,7 @@ export type LocationEditQuery$data = {
     readonly name: string;
     readonly nitcCompleteOnExport: boolean;
     readonly nitcEnabled: number | null | undefined;
+    readonly signOutRemindersEnabled: boolean;
   };
 };
 export type LocationEditQuery = {
@@ -98,6 +99,13 @@ v1 = [
         "kind": "ScalarField",
         "name": "badgeEmailsEnabled",
         "storageKey": null
+      },
+      {
+        "alias": null,
+        "args": null,
+        "kind": "ScalarField",
+        "name": "signOutRemindersEnabled",
+        "storageKey": null
       }
     ],
     "storageKey": null
@@ -123,16 +131,16 @@ return {
     "selections": (v1/*:: as any*/)
   },
   "params": {
-    "cacheID": "0201edfe999969446395590cf3a371cc",
+    "cacheID": "a60516c2b8499ac3cf4572443c773076",
     "id": null,
     "metadata": {},
     "name": "LocationEditQuery",
     "operationKind": "query",
-    "text": "query LocationEditQuery(\n  $id: ID!\n) {\n  location(id: $id) {\n    id\n    name\n    enabled\n    nitcEnabled\n    nitcCompleteOnExport\n    gamificationEnabled\n    badgeEmailsEnabled\n  }\n}\n"
+    "text": "query LocationEditQuery(\n  $id: ID!\n) {\n  location(id: $id) {\n    id\n    name\n    enabled\n    nitcEnabled\n    nitcCompleteOnExport\n    gamificationEnabled\n    badgeEmailsEnabled\n    signOutRemindersEnabled\n  }\n}\n"
   }
 };
 })();
 
-(node as any).hash = "7d0e70162408ee4b7b2b7d5a7019517b";
+(node as any).hash = "79669eabac7af38715f37ecb3b38d4d7";
 
 export default node;

@@ -358,6 +358,9 @@ impl TryInto<Location> for Item {
             nitc_complete_on_export: self.bool_field("nitc_complete_on_export")?.unwrap_or(true),
             gamification_enabled: self.bool_field("gamification_enabled")?.unwrap_or(false),
             badge_emails_enabled: self.bool_field("badge_emails_enabled")?.unwrap_or(false),
+            sign_out_reminders_enabled: self
+                .bool_field("sign_out_reminders_enabled")?
+                .unwrap_or(false),
             ses_api_headquarters_id,
             last_successful_member_sync: self
                 .i64_field("last_successful_member_sync")?
@@ -4062,6 +4065,7 @@ impl db::Handler for Handler {
             // opts in.
             gamification_enabled: false,
             badge_emails_enabled: false,
+            sign_out_reminders_enabled: false,
             ses_api_headquarters_id: ses_api_headquarters_id.map(str::to_string),
             last_successful_member_sync: None,
             ses_details: db::LocationSesDetails::default(),
@@ -4117,6 +4121,7 @@ impl db::Handler for Handler {
                 nitc_complete_on_export,
                 gamification_enabled,
                 badge_emails_enabled,
+                sign_out_reminders_enabled,
             } => {
                 let mut update_expr = String::from(
                     "SET #name = :name, enabled = :enabled, nitc_enabled = :nitc_enabled, updated_at = :updated_at",
@@ -4178,6 +4183,20 @@ impl db::Handler for Handler {
                         );
                     }
                     Some(false) => remove_attrs.push("badge_emails_enabled"),
+                    None => {}
+                }
+
+                // And sign-out reminders.
+                match sign_out_reminders_enabled {
+                    Some(true) => {
+                        update_expr
+                            .push_str(", sign_out_reminders_enabled = :sign_out_reminders_enabled");
+                        req = req.expression_attribute_values(
+                            ":sign_out_reminders_enabled",
+                            AttributeValue::Bool(true),
+                        );
+                    }
+                    Some(false) => remove_attrs.push("sign_out_reminders_enabled"),
                     None => {}
                 }
 

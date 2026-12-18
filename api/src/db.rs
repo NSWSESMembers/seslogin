@@ -535,6 +535,8 @@ pub enum LocationUpdateShape<'a> {
         gamification_enabled: Option<bool>,
         /// `None` leaves the current preference untouched.
         badge_emails_enabled: Option<bool>,
+        /// `None` leaves the current preference untouched.
+        sign_out_reminders_enabled: Option<bool>,
     },
     LastSyncTime {
         time: u64,
@@ -799,6 +801,9 @@ pub struct Location {
     /// trophy (`badge_congrats`). Defaults to false: it mails real volunteers, so each
     /// unit opts in.
     pub badge_emails_enabled: bool,
+    /// Whether people left signed in at this location are emailed a link to enter their
+    /// finish time (`open_period_notice`). Defaults to false, for the same reason.
+    pub sign_out_reminders_enabled: bool,
     pub ses_api_headquarters_id: Option<String>,
     pub last_successful_member_sync: Option<u64>,
     pub ses_details: LocationSesDetails,

@@ -1,5 +1,5 @@
 /**
- * @generated SignedSource<<34ac0aba0cf0a4dd0b2ca00daac78eba>>
+ * @generated SignedSource<<f83dbbd13de53910f5856d05e35f3f32>>
  * @lightSyntaxTransform
  */
 
@@ -16,6 +16,7 @@ export type LocationEditMutation$variables = {
   name: string;
   nitcCompleteOnExport?: boolean | null | undefined;
   nitcEnabled?: number | null | undefined;
+  signOutRemindersEnabled?: boolean | null | undefined;
 };
 export type LocationEditMutation$data = {
   readonly updateLocation: {
@@ -26,6 +27,7 @@ export type LocationEditMutation$data = {
     readonly name: string;
     readonly nitcCompleteOnExport: boolean;
     readonly nitcEnabled: number | null | undefined;
+    readonly signOutRemindersEnabled: boolean;
   };
 };
 export type LocationEditMutation = {
@@ -69,7 +71,12 @@ v6 = {
   "kind": "LocalArgument",
   "name": "nitcEnabled"
 },
-v7 = [
+v7 = {
+  "defaultValue": null,
+  "kind": "LocalArgument",
+  "name": "signOutRemindersEnabled"
+},
+v8 = [
   {
     "alias": null,
     "args": [
@@ -107,6 +114,11 @@ v7 = [
         "kind": "Variable",
         "name": "nitcEnabled",
         "variableName": "nitcEnabled"
+      },
+      {
+        "kind": "Variable",
+        "name": "signOutRemindersEnabled",
+        "variableName": "signOutRemindersEnabled"
       }
     ],
     "concreteType": "Location",
@@ -162,6 +174,13 @@ v7 = [
         "kind": "ScalarField",
         "name": "badgeEmailsEnabled",
         "storageKey": null
+      },
+      {
+        "alias": null,
+        "args": null,
+        "kind": "ScalarField",
+        "name": "signOutRemindersEnabled",
+        "storageKey": null
       }
     ],
     "storageKey": null
@@ -176,12 +195,13 @@ return {
       (v3/*:: as any*/),
       (v4/*:: as any*/),
       (v5/*:: as any*/),
-      (v6/*:: as any*/)
+      (v6/*:: as any*/),
+      (v7/*:: as any*/)
     ],
     "kind": "Fragment",
     "metadata": null,
     "name": "LocationEditMutation",
-    "selections": (v7/*:: as any*/),
+    "selections": (v8/*:: as any*/),
     "type": "MutationRoot",
     "abstractKey": null
   },
@@ -194,23 +214,24 @@ return {
       (v6/*:: as any*/),
       (v5/*:: as any*/),
       (v2/*:: as any*/),
-      (v0/*:: as any*/)
+      (v0/*:: as any*/),
+      (v7/*:: as any*/)
     ],
     "kind": "Operation",
     "name": "LocationEditMutation",
-    "selections": (v7/*:: as any*/)
+    "selections": (v8/*:: as any*/)
   },
   "params": {
-    "cacheID": "c258c635d0ed5b8e9f24f3363cf1ad02",
+    "cacheID": "93a76a6ddb87cd75d8964bddefc70b49",
     "id": null,
     "metadata": {},
     "name": "LocationEditMutation",
     "operationKind": "mutation",
-    "text": "mutation LocationEditMutation(\n  $id: ID!\n  $name: String!\n  $enabled: Boolean!\n  $nitcEnabled: Int\n  $nitcCompleteOnExport: Boolean\n  $gamificationEnabled: Boolean\n  $badgeEmailsEnabled: Boolean\n) {\n  updateLocation(id: $id, name: $name, enabled: $enabled, nitcEnabled: $nitcEnabled, nitcCompleteOnExport: $nitcCompleteOnExport, gamificationEnabled: $gamificationEnabled, badgeEmailsEnabled: $badgeEmailsEnabled) {\n    id\n    name\n    enabled\n    nitcEnabled\n    nitcCompleteOnExport\n    gamificationEnabled\n    badgeEmailsEnabled\n  }\n}\n"
+    "text": "mutation LocationEditMutation(\n  $id: ID!\n  $name: String!\n  $enabled: Boolean!\n  $nitcEnabled: Int\n  $nitcCompleteOnExport: Boolean\n  $gamificationEnabled: Boolean\n  $badgeEmailsEnabled: Boolean\n  $signOutRemindersEnabled: Boolean\n) {\n  updateLocation(id: $id, name: $name, enabled: $enabled, nitcEnabled: $nitcEnabled, nitcCompleteOnExport: $nitcCompleteOnExport, gamificationEnabled: $gamificationEnabled, badgeEmailsEnabled: $badgeEmailsEnabled, signOutRemindersEnabled: $signOutRemindersEnabled) {\n    id\n    name\n    enabled\n    nitcEnabled\n    nitcCompleteOnExport\n    gamificationEnabled\n    badgeEmailsEnabled\n    signOutRemindersEnabled\n  }\n}\n"
   }
 };
 })();
 
-(node as any).hash = "389fa9e6175271e452a1c36666ec6c53";
+(node as any).hash = "8d7d6726838d1d9f4fd80e6b3770c5a2";
 
 export default node;

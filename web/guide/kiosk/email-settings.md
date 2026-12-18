@@ -5,7 +5,9 @@ order: 80
 ---
 
 If you forget to sign out, your unit's administrators can email you a reminder
-with a link to finish signing out. Your unit may also email you when you
+with a link to finish signing out, and some units have SESLogin
+[send it automatically](forgot-to-sign-out.md#getting-a-forgot-to-sign-out-email).
+Your unit may also email you when you
 [earn a badge or take a trophy](badges.md#congratulations-emails). You can
 choose not to get either kind of email on your member email settings page. It's separate from the kiosk and from the admin
 dashboard: you don't need an admin account to use it.

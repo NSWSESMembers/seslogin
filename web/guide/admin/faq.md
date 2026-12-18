@@ -43,7 +43,8 @@ end time and press **Save**. See [Correcting an entry](activity.md#correcting-an
 If you don't know when they left, press **Remind** to email them a link to fix it
 themselves; see [Asking a member to fix their own entry](activity.md#asking-a-member-to-fix-their-own-entry).
 If they come back to the kiosk more than 12 hours later, it offers to fix the
-entry for them.
+entry for them. SESLogin can also email people who are still signed in after about
+12 hours; see [Automatic sign-out reminders](activity.md#automatic-sign-out-reminders).
 
 ## A member isn't in our list
 

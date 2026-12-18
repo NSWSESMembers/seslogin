@@ -884,8 +884,9 @@ Access is an `slms_` token for one member, passed as a GraphQL **argument**
 other field. It is stored hashed in `ephemeral_state` (see SCHEMA.md). A member
 gets one two ways:
 
-- **An email's link.** `sendPeriodEditLink` ends both of its emails, and
-  `badge_congrats` ends each congratulations email, with
+- **An email's link.** `sendPeriodEditLink` ends both of its emails,
+  `open_period_notice` each sign-out reminder, and `badge_congrats` each
+  congratulations email, with
   `<WEB_BASE_URL>/member/settings#token=<slms_…>&email=<email>`, a token good for
   2 weeks. The email rides along in the fragment (which no server sees) so that
   an expired link can send the member to `/member/sign-in` with it filled in.
@@ -902,8 +903,25 @@ badgeEmails)` writes whichever settings are given (audited as the member,
 signed-out token, or a deleted member's, fails with `UNAUTHENTICATED`.
 
 While a member has reminders off, `sendPeriodEditLink` refuses to remind them
-about an **open** entry (`BAD_REQUEST`, naming them); a finished entry's "please
-check" email still goes.
+about an **open** entry (`BAD_REQUEST`, naming them), and `open_period_notice`
+skips them; a finished entry's "please check" email still goes.
+
+## Sign-out reminders (beta)
+
+`open_period_notice::run` (`seslogin-open-period-notice`, hourly 07:30–20:30 Sydney;
+`open-period-notice` by hand, a dry run unless `--apply`) emails people still signed in
+the same link and wording as `sendPeriodEditLink`, 12, 24 and 48 hours after they signed
+in. It covers entries at locations with `signOutRemindersEnabled` on, which is off by
+default and set by a super user (`updateLocation`). To see what turning it on would send:
+
+```bash
+cargo run --bin open-period-notice -- --location-id <id>   # or --all-locations
+```
+
+Each member gets at most one email in 12 hours, about their oldest due entry, and an entry
+first seen more than 36 hours after sign-in is never mailed, so turning a location on
+doesn't mail its backlog. The module docs cover the rest: the markers, the caps and what
+happens when a send fails.
 
 ## Kiosk authentication
 

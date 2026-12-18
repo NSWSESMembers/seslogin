@@ -80,6 +80,29 @@ for forgetting to sign out. If a member has turned them off, **Remind** on one
 of their open entries fails and says so; reminders to check a finished entry
 still go.
 
+## Automatic sign-out reminders
+
+> [!NOTE]
+> This is in beta, so how it works may change.
+
+SESLogin can send that email for you. With sign-out reminders turned on for your
+unit, anyone still signed in there about 12 hours after they arrived is emailed a
+link to enter their own finish time, including members visiting from other units.
+See [what members receive](../kiosk/forgot-to-sign-out.md#getting-a-forgot-to-sign-out-email).
+
+- If the entry is still open, they get a second email after about a day and a last
+  one after about two days. Emails only go out during the day.
+- Pressing **Remind** yourself holds the next automatic email off for 12 hours.
+- Guests, members SES has no email address for, and members who turned reminders
+  off aren't emailed. Their entries stay under **Incomplete Periods** for you to fix.
+- Entries already open for more than a day and a half when it's turned on aren't
+  emailed about.
+
+It's a **unit setting**, off until it's turned on. Unit settings are managed by the
+SESLogin maintainers, so ask them to turn it on or off: use **Help/Feedback?** at the
+bottom of any admin page, or email
+[support@seslogin.com](mailto:support@seslogin.com).
+
 ## Adding time by hand
 
 If a member forgot to use the kiosk altogether, record their time with **New

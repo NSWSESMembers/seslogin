@@ -903,6 +903,10 @@ fn location_fields(l: &Location) -> Fields {
         .with("gamification_enabled", flag(l.gamification_enabled))
         .with("badge_emails_enabled", flag(l.badge_emails_enabled))
         .with(
+            "sign_out_reminders_enabled",
+            flag(l.sign_out_reminders_enabled),
+        )
+        .with(
             "ses_api_headquarters_id",
             opt_text(l.ses_api_headquarters_id.as_deref()),
         )
@@ -974,6 +978,7 @@ pub fn location_update_changes(
             nitc_complete_on_export,
             gamification_enabled,
             badge_emails_enabled,
+            sign_out_reminders_enabled,
         } => {
             after.set("name", text(name));
             after.set("enabled", flag(*enabled));
@@ -986,6 +991,9 @@ pub fn location_update_changes(
             }
             if let Some(badge_emails) = badge_emails_enabled {
                 after.set("badge_emails_enabled", flag(*badge_emails));
+            }
+            if let Some(reminders) = sign_out_reminders_enabled {
+                after.set("sign_out_reminders_enabled", flag(*reminders));
             }
         }
         db::LocationUpdateShape::LastSyncTime { .. } => {}
@@ -3187,6 +3195,7 @@ mod tests {
             nitc_complete_on_export: true,
             gamification_enabled: false,
             badge_emails_enabled: false,
+            sign_out_reminders_enabled: false,
             ses_api_headquarters_id: Some("77".to_string()),
             last_successful_member_sync: Some(5),
             ses_details: Default::default(),
@@ -3217,6 +3226,7 @@ mod tests {
                 nitc_complete_on_export: None,
                 gamification_enabled: None,
                 badge_emails_enabled: None,
+                sign_out_reminders_enabled: None,
             },
         );
         assert_eq!(fields(&changes), vec!["enabled", "nitc_enabled"]);

@@ -918,6 +918,7 @@ impl db::Handler for FakeDb {
             nitc_complete_on_export: true,
             gamification_enabled: false,
             badge_emails_enabled: false,
+            sign_out_reminders_enabled: false,
             ses_api_headquarters_id: ses_api_headquarters_id.map(str::to_string),
             last_successful_member_sync: None,
             ses_details: Default::default(),
@@ -941,9 +942,17 @@ impl db::Handler for FakeDb {
     }
     async fn list_locations(
         &self,
-        _filter: db::ListLocationsFilter,
+        filter: db::ListLocationsFilter,
     ) -> db::Result<Vec<db::Location>> {
-        Ok(self.locations.lock().unwrap().values().cloned().collect())
+        let enabled_only = matches!(filter, db::ListLocationsFilter::EnabledOnly);
+        Ok(self
+            .locations
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|l| l.enabled || !enabled_only)
+            .cloned()
+            .collect())
     }
     async fn update_location(
         &self,
@@ -962,6 +971,7 @@ impl db::Handler for FakeDb {
                 nitc_complete_on_export,
                 gamification_enabled,
                 badge_emails_enabled,
+                sign_out_reminders_enabled,
             } => {
                 location.name = name.to_string();
                 location.enabled = enabled;
@@ -974,6 +984,9 @@ impl db::Handler for FakeDb {
                 }
                 if let Some(badge_emails) = badge_emails_enabled {
                     location.badge_emails_enabled = badge_emails;
+                }
+                if let Some(reminders) = sign_out_reminders_enabled {
+                    location.sign_out_reminders_enabled = reminders;
                 }
             }
             _ => return unsupported(),
@@ -1372,6 +1385,7 @@ pub(crate) fn seed_location(
             nitc_complete_on_export: true,
             gamification_enabled: false,
             badge_emails_enabled: false,
+            sign_out_reminders_enabled: false,
             ses_api_headquarters_id: None,
             last_successful_member_sync: None,
             ses_details: Default::default(),

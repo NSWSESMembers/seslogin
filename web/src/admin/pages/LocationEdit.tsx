@@ -4,6 +4,7 @@ import { graphql, useMutation } from "react-relay";
 import { useRetryableLazyLoadQuery } from "../../components/useRetryableLazyLoadQuery";
 import type { LocationEditQuery } from "./__generated__/LocationEditQuery.graphql";
 import type { LocationEditMutation } from "./__generated__/LocationEditMutation.graphql";
+import { BetaBadge } from "../components/BetaBadge";
 import { useNotify } from "../components/useNotify";
 import { FieldList, FormField } from "../../components/ui/FormField";
 import TextInput from "../../components/ui/TextInput";
@@ -27,6 +28,7 @@ export default function EditLocation() {
           nitcCompleteOnExport
           gamificationEnabled
           badgeEmailsEnabled
+          signOutRemindersEnabled
         }
       }
     `,
@@ -43,6 +45,7 @@ export default function EditLocation() {
         $nitcCompleteOnExport: Boolean
         $gamificationEnabled: Boolean
         $badgeEmailsEnabled: Boolean
+        $signOutRemindersEnabled: Boolean
       ) {
         updateLocation(
           id: $id
@@ -52,6 +55,7 @@ export default function EditLocation() {
           nitcCompleteOnExport: $nitcCompleteOnExport
           gamificationEnabled: $gamificationEnabled
           badgeEmailsEnabled: $badgeEmailsEnabled
+          signOutRemindersEnabled: $signOutRemindersEnabled
         ) {
           id
           name
@@ -60,6 +64,7 @@ export default function EditLocation() {
           nitcCompleteOnExport
           gamificationEnabled
           badgeEmailsEnabled
+          signOutRemindersEnabled
         }
       }
     `);
@@ -84,6 +89,8 @@ export default function EditLocation() {
     const badgeEmailsEnabled = gamificationEnabled
       ? formData.get("badgeEmailsEnabled") === "on"
       : null;
+    const signOutRemindersEnabled =
+      formData.get("signOutRemindersEnabled") === "on";
 
     try {
       await new Promise((resolve, reject) => {
@@ -96,6 +103,7 @@ export default function EditLocation() {
             nitcCompleteOnExport,
             gamificationEnabled,
             badgeEmailsEnabled,
+            signOutRemindersEnabled,
           },
           onCompleted: resolve,
           onError: reject,
@@ -206,6 +214,28 @@ export default function EditLocation() {
               </Muted>
             </FormField>
           )}
+          <FormField
+            label={
+              <span className="inline-flex items-center gap-2">
+                <label htmlFor="signOutRemindersEnabled">
+                  Sign-out reminders
+                </label>
+                <BetaBadge />
+              </span>
+            }
+          >
+            <input
+              type="checkbox"
+              name="signOutRemindersEnabled"
+              id="signOutRemindersEnabled"
+              defaultChecked={location.signOutRemindersEnabled}
+            />
+            <Muted className="mt-1.5 text-xs">
+              Tick to email people still signed in here after 12 hours a link to
+              enter their finish time. They get up to three emails, at about 12,
+              24 and 48 hours, during the day only.
+            </Muted>
+          </FormField>
           <FormField>
             <Button type="submit" disabled={isMutationInFlight}>
               Save
