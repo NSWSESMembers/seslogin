@@ -3,12 +3,35 @@
 
 use tracing::warn;
 
-use crate::db::{self, AuditAction, AuditEntityType};
+use crate::db::{self, AuditAction, AuditEntityType, AuditFieldChange};
 
-use super::{
-    AuditingHandler, Recorded, webauthn_create_changes, webauthn_delete_changes,
-    webauthn_rename_changes,
-};
+use super::{AuditingHandler, Fields, Recorded, creation, diff, opt_text, removal, text};
+
+pub(super) fn webauthn_fields(c: &db::WebauthnCredential) -> Fields {
+    // `passkey_json` holds the public key and signature counter: never listed.
+    Fields::default()
+        .with("user_id", opt_text(c.owner.user_id()))
+        .with("person_id", opt_text(c.owner.person_id()))
+        .with("name", text(&c.name))
+}
+
+pub(super) fn webauthn_create_changes(c: &db::WebauthnCredential) -> Vec<AuditFieldChange> {
+    creation(&webauthn_fields(c))
+}
+
+pub(super) fn webauthn_rename_changes(
+    before: Option<&str>,
+    new_name: &str,
+) -> Vec<AuditFieldChange> {
+    diff(
+        &Fields::default().with("name", opt_text(before)),
+        &Fields::default().with("name", text(new_name)),
+    )
+}
+
+pub(super) fn webauthn_delete_changes(c: &db::WebauthnCredential) -> Vec<AuditFieldChange> {
+    removal(&webauthn_fields(c))
+}
 
 impl<D: db::Handler> db::PasskeyStore for AuditingHandler<D> {
     // ── Audited writes ────────────────────────────────────────────────────────
@@ -144,5 +167,34 @@ impl<D: db::Handler> db::PasskeyStore for AuditingHandler<D> {
 
     async fn delete_webauthn_state(&self, id: &str) -> db::Result<()> {
         self.inner.delete_webauthn_state(id).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::audit::test_support::*;
+    use serde_json::json;
+
+    #[test]
+    fn passkey_entries_carry_no_secrets() {
+        let credential = db::WebauthnCredential {
+            id: "cred".into(),
+            owner: db::PasskeyOwner::User("u1".into()),
+            name: "MacBook".into(),
+            passkey_json: "{\"cred\":\"passkey-secret\"}".into(),
+            created_at: 1,
+            last_used_at: None,
+        };
+        let all = [
+            webauthn_create_changes(&credential),
+            webauthn_delete_changes(&credential),
+            webauthn_rename_changes(Some("MacBook"), "Work laptop"),
+        ];
+        for changes in &all {
+            let json = serde_json::to_string(changes).unwrap();
+            assert!(!json.contains("secret"), "{json}");
+        }
+        assert_eq!(change(&all[2], "name").before, Some(json!("MacBook")));
     }
 }

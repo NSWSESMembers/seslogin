@@ -1,13 +1,38 @@
+//! Auditing for NITC groups and tags: what a write's diff shows, and
 //! [`db::NitcGroupStore`] for [`AuditingHandler`].
+
+use serde_json::json;
 
 use tracing::warn;
 
-use crate::db::{self, AuditAction, AuditEntityType};
+use crate::db::{self, AuditAction, AuditEntityType, AuditFieldChange};
 
-use super::{
-    AuditingHandler, Recorded, diff, nitc_group_fields, nitc_group_update_changes, nitc_tag_fields,
-    removal,
-};
+use super::{AuditingHandler, Fields, Recorded, diff, removal, text};
+
+pub(super) fn nitc_group_fields(nitc_type: &str, tag_ids: &[i32]) -> Fields {
+    let mut tags = tag_ids.to_vec();
+    tags.sort_unstable();
+    Fields::default()
+        .with("nitc_type", text(nitc_type))
+        .with("nitc_tag_ids", (!tags.is_empty()).then(|| json!(tags)))
+}
+
+pub(super) fn nitc_group_update_changes(
+    before: Option<&db::NitcGroup>,
+    nitc_type: &str,
+    nitc_tag_ids: &[i32],
+) -> Vec<AuditFieldChange> {
+    let before = before
+        .map(|g| nitc_group_fields(&g.nitc_type, &g.nitc_tag_ids))
+        .unwrap_or_default();
+    diff(&before, &nitc_group_fields(nitc_type, nitc_tag_ids))
+}
+
+pub(super) fn nitc_tag_fields(t: &db::NitcTag) -> Fields {
+    Fields::default()
+        .with("name", text(&t.name))
+        .with("primary_activity_name", text(&t.primary_activity_name))
+}
 
 impl<D: db::Handler> db::NitcGroupStore for AuditingHandler<D> {
     async fn create_nitc_group(
@@ -116,5 +141,30 @@ impl<D: db::Handler> db::NitcGroupStore for AuditingHandler<D> {
     }
     async fn list_nitc_tags(&self) -> db::Result<Vec<db::NitcTag>> {
         self.inner.list_nitc_tags().await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::audit::test_support::*;
+    use serde_json::json;
+
+    #[test]
+    fn nitc_group_diffs() {
+        let group = db::NitcGroup {
+            id: "g1".into(),
+            nitc_type: "attendee".into(),
+            nitc_tag_ids: vec![3, 1],
+            created_at: None,
+            updated_at: None,
+        };
+        // Tag order is irrelevant, so the same tags in another order are no change.
+        assert!(nitc_group_update_changes(Some(&group), "attendee", &[1, 3]).is_empty());
+        let changes = nitc_group_update_changes(Some(&group), "attendee", &[1, 2]);
+        assert_eq!(change(&changes, "nitc_tag_ids").before, Some(json!([1, 3])));
+        assert_eq!(change(&changes, "nitc_tag_ids").after, Some(json!([1, 2])));
+        let created = nitc_group_update_changes(None, "trainer", &[]);
+        assert_eq!(fields(&created), vec!["nitc_type"]);
     }
 }
