@@ -14,7 +14,7 @@ use seslogin::db::{
     self, ApiToken, Category, CategoryDisplay, Handler, KioskKeyStore, ListApiTokensFilter,
     ListLocationsFilter, ListPeriodsPage, ListSessionsQuery, Location, NitcEvent, NitcGroup,
     Period, PeriodCursor, PeriodStore, Person, PersonStore, PersonUpdateShape, ScanCursor, Session,
-    SessionUpdateShape, User,
+    SessionStore, SessionUpdateShape, User,
 };
 use seslogin::dynamodb;
 use seslogin::request_metrics::{self, RequestMetrics};

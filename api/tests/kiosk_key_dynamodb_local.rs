@@ -14,7 +14,8 @@
 //! fresh fingerprints and deletes the sessions it made.
 
 use seslogin::db::{
-    self, Handler as _, KioskKeyStore as _, SessionKeyBindConflict as Conflict, SessionKeyTarget,
+    self, KioskKeyStore as _, SessionKeyBindConflict as Conflict, SessionKeyTarget,
+    SessionStore as _,
 };
 
 async fn local_handler() -> seslogin::dynamodb::Handler {
