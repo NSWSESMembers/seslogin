@@ -26,7 +26,7 @@ use super::query::Location;
 use super::{ApiTokenNameId, LocationId, PersonId, SessionId, UserId};
 use crate::app::{App, HasDb};
 use crate::auth::AuthInfo;
-use crate::db::{self, Handler};
+use crate::db::{self, AuditLogStore};
 
 pub(super) const DEFAULT_AUDIT_PAGE_SIZE: usize = 50;
 pub(super) const MAX_AUDIT_PAGE_SIZE: usize = 200;
