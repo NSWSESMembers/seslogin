@@ -33,6 +33,8 @@ mod nitc_groups;
 pub use nitc_groups::*;
 mod nitc_events;
 pub use nitc_events::*;
+mod api_tokens;
+pub use api_tokens::*;
 
 const NANOID_ALPHABET: [char; 62] = [
     '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I',
@@ -137,38 +139,6 @@ pub trait HasID {
     fn id(&self) -> &str;
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct ApiToken {
-    pub id: String,
-    pub name: String,
-    pub token_hash: String,
-    pub location_grants: Vec<String>,
-    pub read_only: bool,
-    pub created_at: u64,
-    pub created_by_user_id: String,
-    pub expires_at: Option<u64>,
-    pub revoked_at: Option<u64>,
-    pub last_used_at: Option<u64>,
-}
-
-impl HasID for ApiToken {
-    fn id(&self) -> &str {
-        &self.id
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ApiTokenUpdateShape<'a> {
-    Fields {
-        name: &'a str,
-        location_grants: Vec<String>,
-        read_only: bool,
-        expires_at: Option<u64>,
-    },
-    TouchLastUsed,
-    Revoke,
-}
-
 /// Where a table scan left off. Scanning the base table returns a `LastEvaluatedKey`
 /// of just the primary key, and every scannable table here is hash-keyed on `id`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -189,14 +159,6 @@ pub struct ScanCursor {
 pub struct ScanPage<T> {
     pub rows: Vec<Result<T>>,
     pub next: Option<ScanCursor>,
-}
-
-/// Which API tokens a listing should include. Revoked tokens have no `active`
-/// attribute, so they are absent from `active-index` and only a scan finds them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ListApiTokensFilter {
-    ActiveOnly,
-    All,
 }
 
 // ── Audit log ────────────────────────────────────────────────────────────────
@@ -469,6 +431,7 @@ pub struct ListAuditEntriesQuery {
 /// | Activity categories | [`CategoryStore`] | `categories.rs` |
 /// | NITC groups and tags | [`NitcGroupStore`] | `nitc_groups.rs` |
 /// | NITC events and their export to Beacon | [`NitcEventStore`] | `nitc_events.rs` |
+/// | API tokens | [`ApiTokenStore`] | `api_tokens.rs` |
 ///
 /// The file of that name under `db/` holds the row types and the trait; the ones under
 /// `dynamodb/`, `audit/`, `mockdb/` and `tests/common/` hold each implementation.
@@ -500,37 +463,12 @@ pub trait Handler:
     + CategoryStore
     + NitcGroupStore
     + NitcEventStore
+    + ApiTokenStore
 {
     fn list_test_pagination(
         &self,
         page: ListTestPaginationPage,
     ) -> impl Future<Output = Result<Vec<TestPaginationRow>>> + Send;
-
-    /// Strongly consistent, so a token is verifiable the moment it's created.
-    fn get_api_token(&self, id: &str) -> impl Future<Output = Result<Option<ApiToken>>> + Send;
-    /// List API tokens. [`ListApiTokensFilter::ActiveOnly`] queries `active-index` and
-    /// so cannot see revoked tokens; `All` scans, which is the only way to reach them.
-    fn list_api_tokens(
-        &self,
-        filter: ListApiTokensFilter,
-    ) -> impl Future<Output = Result<Vec<ApiToken>>> + Send;
-    /// Caller supplies the id: it is embedded in the token (`slgn_<id>.<secret>`).
-    #[allow(clippy::too_many_arguments)]
-    fn create_api_token(
-        &self,
-        id: &str,
-        name: &str,
-        token_hash: &str,
-        location_grants: Vec<String>,
-        read_only: bool,
-        expires_at: Option<u64>,
-        created_by_user_id: &str,
-    ) -> impl Future<Output = Result<ApiToken>> + Send;
-    fn update_api_token(
-        &self,
-        id: &str,
-        change: ApiTokenUpdateShape<'_>,
-    ) -> impl Future<Output = Result<()>> + Send;
 
     // ── NITC export ──────────────────────────────────────────────────────────
 

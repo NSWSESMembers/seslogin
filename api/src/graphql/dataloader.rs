@@ -8,7 +8,8 @@ use crate::app::App;
 use crate::app::HasDb;
 use crate::db;
 use crate::db::{
-    CategoryStore, Handler, LocationStore, NitcEventStore, PersonStore, SessionStore, UserStore,
+    ApiTokenStore, CategoryStore, LocationStore, NitcEventStore, PersonStore, SessionStore,
+    UserStore,
 };
 
 use super::query::{Category, Location, Person, Session, User};
