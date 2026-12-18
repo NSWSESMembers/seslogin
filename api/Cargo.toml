@@ -36,6 +36,10 @@ name = "cli"
 path = "src/bin/cli/main.rs"
 
 [[bin]]
+name = "db-check"
+path = "src/bin/db-check.rs"
+
+[[bin]]
 name = "nitc-export"
 path = "src/bin/nitc-export.rs"
 

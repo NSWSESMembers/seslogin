@@ -14,6 +14,7 @@ pub mod change_digest_job;
 pub mod client_info;
 pub mod clock;
 pub mod db;
+pub mod db_check;
 pub mod directory_sync;
 pub mod dynamodb;
 pub mod environment;
