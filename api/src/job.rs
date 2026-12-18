@@ -15,6 +15,11 @@
 //! [`audit::AUDIT_CONTEXT`] and a [`RequestMetrics`] accumulator, and logs the mode
 //! and the DynamoDB capacity it used once it finishes, whether it succeeded or not.
 //!
+//! A run returns the job's own [`Job::Output`] (its stats); the Lambda answers with
+//! [`Job::lambda_response`] of it. [`JobContext::runner`] says whether the Lambda or
+//! the CLI is running, for the few things only the deployed job may do, such as
+//! paging SNS ([`publish_sns`]): a dry run by hand reports them instead.
+//!
 //! A job binary is then only the entry point naming its job:
 //!
 //! ```ignore
@@ -58,25 +63,60 @@ impl Mode {
     }
 }
 
-/// What every job is given: its mode and the configuration both entry points read
-/// from the environment.
+/// Which entry point is running the job.
+///
+/// A job's work is the same either way. Only what must never come from a run by
+/// hand, such as paging the team over SNS, checks this: a CLI run reports it instead,
+/// even with `--apply`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Runner {
+    Lambda,
+    Cli,
+}
+
+/// What every job is given: its mode, its runner and the configuration both entry
+/// points read from the environment.
 #[derive(Clone, Debug)]
 pub struct JobContext {
     pub mode: Mode,
-    /// `DB_PREFIX`: which tables the job reads and writes.
-    pub db_prefix: String,
+    pub runner: Runner,
+    /// `DB_PREFIX`, if set. A job that needs it asks for it through
+    /// [`JobContext::db_prefix`], so one that can take it from a flag instead can.
+    pub db_prefix: Option<String>,
 }
 
 impl JobContext {
-    pub fn from_env(mode: Mode) -> Result<Self> {
-        let db_prefix = std::env::var("DB_PREFIX").context("DB_PREFIX must be set")?;
-        Ok(Self { mode, db_prefix })
+    pub fn from_env(mode: Mode, runner: Runner) -> Self {
+        Self {
+            mode,
+            runner,
+            db_prefix: std::env::var("DB_PREFIX").ok(),
+        }
+    }
+
+    /// `DB_PREFIX`: which tables the job reads and writes.
+    pub fn db_prefix(&self) -> Result<&str> {
+        self.db_prefix.as_deref().context("DB_PREFIX must be set")
     }
 
     /// The DynamoDB handler for this run, refusing writes in a dry run.
-    pub async fn dynamodb(&self) -> dynamodb::Handler {
-        dynamodb::Handler::new(&self.db_prefix, self.mode.is_dry_run()).await
+    pub async fn dynamodb(&self) -> Result<dynamodb::Handler> {
+        Ok(dynamodb::Handler::new(self.db_prefix()?, self.mode.is_dry_run()).await)
     }
+}
+
+/// Publish an alert to the team's SNS topic. Gate it on [`Runner::Lambda`].
+pub async fn publish_sns(topic_arn: &str, subject: &str, message: &str) -> Result<()> {
+    let aws_cfg = aws_config::load_defaults(aws_config::BehaviorVersion::latest()).await;
+    aws_sdk_sns::Client::new(&aws_cfg)
+        .publish()
+        .topic_arn(topic_arn)
+        .subject(subject)
+        .message(message)
+        .send()
+        .await
+        .map_err(|e| anyhow::anyhow!("Failed to publish SNS alert: {e}"))?;
+    Ok(())
 }
 
 /// A worker job, run by [`lambda_main`] and [`cli_main`]. See the module docs.
@@ -92,18 +132,27 @@ pub trait Job {
     /// The CLI's arguments, beyond `--apply`.
     type Args: Args + Send;
 
+    /// What a successful run returns: `()`, or a summary for [`Job::lambda_response`].
+    type Output: Send;
+
     /// The arguments the deployed Lambda runs with.
     fn lambda_args() -> Self::Args;
 
-    fn run(ctx: &JobContext, args: Self::Args) -> impl Future<Output = Result<()>> + Send;
+    /// What the Lambda returns after a successful run.
+    fn lambda_response(_output: &Self::Output) -> Value {
+        json!({ "ok": true })
+    }
+
+    fn run(ctx: &JobContext, args: Self::Args)
+    -> impl Future<Output = Result<Self::Output>> + Send;
 }
 
 /// Run `J` as its audit actor, logging its mode and capacity use when it finishes.
-pub async fn execute<J: Job>(ctx: &JobContext, args: J::Args) -> Result<()> {
+pub async fn execute<J: Job>(ctx: &JobContext, args: J::Args) -> Result<J::Output> {
     let metrics = Arc::new(RequestMetrics::default());
     // Boxed so the job's (often deep) future is not laid out inside the runtime's,
     // which can exceed rustc's query depth limit.
-    let run: BoxFuture<'_, Result<()>> = Box::pin(J::run(ctx, args));
+    let run: BoxFuture<'_, Result<J::Output>> = Box::pin(J::run(ctx, args));
     let result = request_metrics::METRICS
         .scope(
             metrics.clone(),
@@ -154,8 +203,8 @@ pub async fn cli_main<J: Job>() -> Result<()> {
     let (mode, args) = from_matches::<J>(&matches).unwrap_or_else(|e| e.exit());
     crate::load_cli_env();
     tracing_subscriber::fmt::init();
-    let ctx = JobContext::from_env(mode)?;
-    execute::<J>(&ctx, args).await
+    let ctx = JobContext::from_env(mode, Runner::Cli);
+    execute::<J>(&ctx, args).await.map(drop)
 }
 
 /// The entry point of `J`'s Lambda. Ignores the event, runs [`Job::lambda_args`] in
@@ -164,9 +213,9 @@ pub async fn lambda_main<J: Job>() -> Result<(), lambda_runtime::Error> {
     lambda_runtime::tracing::init_default_subscriber();
     lambda_runtime::run(lambda_runtime::service_fn(
         |_event: lambda_runtime::LambdaEvent<Value>| async {
-            let ctx = JobContext::from_env(Mode::Apply)?;
-            execute::<J>(&ctx, J::lambda_args()).await?;
-            Ok::<Value, lambda_runtime::Error>(json!({ "ok": true }))
+            let ctx = JobContext::from_env(Mode::Apply, Runner::Lambda);
+            let output = execute::<J>(&ctx, J::lambda_args()).await?;
+            Ok::<Value, lambda_runtime::Error>(J::lambda_response(&output))
         },
     ))
     .await
@@ -198,6 +247,7 @@ mod tests {
         const ABOUT: &'static str = "A job for the tests.";
         const APPLY_HELP: &'static str = "Do it for real.";
         type Args = FakeArgs;
+        type Output = ();
 
         fn lambda_args() -> FakeArgs {
             FakeArgs {
@@ -222,7 +272,8 @@ mod tests {
     fn ctx(mode: Mode) -> JobContext {
         JobContext {
             mode,
-            db_prefix: "seslogin_unit".into(),
+            runner: Runner::Cli,
+            db_prefix: Some("seslogin_unit".into()),
         }
     }
 

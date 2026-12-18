@@ -50,6 +50,7 @@ impl Job for ChangeDigestJob {
     const APPLY_HELP: &'static str = "Send the emails. Without it this is a dry run, which \
         prints the email content to stdout instead of sending it";
     type Args = ChangeDigestJobArgs;
+    type Output = ();
 
     fn lambda_args() -> ChangeDigestJobArgs {
         ChangeDigestJobArgs {
@@ -60,7 +61,7 @@ impl Job for ChangeDigestJob {
     }
 
     async fn run(ctx: &JobContext, args: ChangeDigestJobArgs) -> Result<()> {
-        let db = ctx.dynamodb().await;
+        let db = ctx.dynamodb().await?;
         let mailer = crate::sesmail::Mailer::new().await;
         run(
             &db,
