@@ -18,6 +18,7 @@ import { NotifyContext } from "../components/useNotify";
 function renderPage(location: {
   gamificationEnabled: boolean;
   badgeEmailsEnabled: boolean;
+  signOutRemindersEnabled?: boolean;
 }) {
   const environment: RelayMockEnvironment = createMockEnvironment();
   render(
@@ -52,11 +53,13 @@ function renderPage(location: {
           enabled: true,
           nitcEnabled: null,
           nitcCompleteOnExport: true,
+          signOutRemindersEnabled: false,
           ...location,
         }),
       }),
     );
   });
+  return environment;
 }
 
 describe("LocationEdit congratulations emails", () => {
@@ -84,4 +87,36 @@ describe("LocationEdit congratulations emails", () => {
       await screen.findByLabelText("Congratulations emails"),
     ).toBeChecked();
   });
+});
+
+describe("LocationEdit sign-out reminders", () => {
+  const badgesOff = { gamificationEnabled: false, badgeEmailsEnabled: false };
+
+  it("is marked as beta", async () => {
+    renderPage(badgesOff);
+
+    await screen.findByLabelText("Sign-out reminders");
+    expect(screen.getByText("Beta")).toBeInTheDocument();
+  });
+
+  it.each([true, false])(
+    "shows %s as stored, and saves it changed",
+    async (stored) => {
+      const environment = renderPage({
+        ...badgesOff,
+        signOutRemindersEnabled: stored,
+      });
+
+      const checkbox = await screen.findByLabelText("Sign-out reminders");
+      expect((checkbox as HTMLInputElement).checked).toBe(stored);
+
+      fireEvent.click(checkbox);
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      });
+      expect(
+        environment.mock.getMostRecentOperation().request.variables,
+      ).toMatchObject({ id: "loc1", signOutRemindersEnabled: !stored });
+    },
+  );
 });

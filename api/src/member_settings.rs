@@ -7,8 +7,8 @@
 //! A member reaches it with a member settings token (`slms_`), which grants access to
 //! exactly one member's settings and nothing else. There are two ways to get one:
 //!
-//! - **The link in an email.** `sendPeriodEditLink` (reminders) and `badge_congrats`
-//!   (congratulations) mint one valid for [`LINK_LIFETIME_S`] (two weeks) and put it
+//! - **The link in an email.** `sendPeriodEditLink` and `open_period_notice`
+//!   (reminders) and `badge_congrats` (congratulations) mint one valid for [`LINK_LIFETIME_S`] (two weeks) and put it
 //!   in the email ([`settings_url`]).
 //! - **Signing in with an emailed code** at `/member/sign-in`: the member types their
 //!   service email ([`send_code`]), and the code they are sent is redeemed for a

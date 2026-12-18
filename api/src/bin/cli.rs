@@ -962,6 +962,7 @@ async fn show_locations(_db: &impl Handler, locs: &[Location]) {
             nitc_complete_on_export,
             gamification_enabled,
             badge_emails_enabled,
+            sign_out_reminders_enabled,
             ses_api_headquarters_id,
             last_successful_member_sync,
             ses_details,
@@ -983,6 +984,10 @@ async fn show_locations(_db: &impl Handler, locs: &[Location]) {
             ),
             ("gamification_enabled", bool_str(*gamification_enabled)),
             ("badge_emails_enabled", bool_str(*badge_emails_enabled)),
+            (
+                "sign_out_reminders_enabled",
+                bool_str(*sign_out_reminders_enabled),
+            ),
             ("ses_api_headquarters_id", opt_str(ses_api_headquarters_id)),
             (
                 "last_successful_member_sync",

@@ -81,6 +81,7 @@ No GSIs. Locations are always fetched by ID or via a full-table Scan (the table 
 - `last_successful_member_sync` (N) — Unix timestamp
 - `nitc_enabled` (N) — Unix timestamp NITC export starts from; `0`/absent means off (legacy rows may still hold a Bool, which reads as off)
 - `nitc_complete_on_export` (Bool) — only written as `false`, for locations that want their exported NITCs left incomplete in SES; absent (the default) means they are marked completed
+- `sign_out_reminders_enabled` (Bool) — only written as `true`, for locations where people left signed in are emailed a link to enter their finish time (`open_period_notice`); absent means off
 - `enabled` (Bool)
 - `sop_note_on_call`, `sop_note_equipment`, `sop_note_equipment_borrowing`, `sop_note_tasks`, `sop_note_calendar`, `sop_note_map`, `sop_note_reservations`, `sop_note_notes`, `sop_note_photos` (S, each optional) — left on some rows by the removed Tally SOP notes. Nothing reads or writes them any more
 
@@ -202,7 +203,8 @@ The `start_time` sort key across the location/person GSIs means DynamoDB returns
 - `signed_in_reminders_off_at` (N) — unix seconds at which the member turned off "still
   signed in" reminder emails on their member settings page (`api/src/member_settings.rs`).
   Absent while they get them. Written only by `update_person`'s `SignedInReminders` shape.
-  `sendPeriodEditLink` refuses an open entry's reminder while it is set.
+  While it is set, `sendPeriodEditLink` refuses an open entry's reminder and
+  `open_period_notice` skips the member.
 - `badge_emails_off_at` (N) — unix seconds at which the member turned off badge
   congratulations emails on their member settings page. Absent while they get them.
   Written only by `update_person`'s `BadgeEmails` shape; `badge_congrats` skips the member
@@ -379,6 +381,8 @@ A generic key/value store with native TTL (`expires_at`). Items are namespaced b
 
 
 **Member settings tokens** (`kind` = `member_settings`) are the `slms_` tokens that open a member's own settings page. The `id` is `member_settings_<sha256 hex of the token>` (never the token), and `payload` is JSON `{person_id, auth_expires_at, issued_at}`. The token works until `auth_expires_at` (2 weeks for the link in a reminder or badge congratulations email, 1 day after signing in with a code), checked in code; `expires_at` is 7 days later, so TTL lag never decides. Signing out deletes the row.
+
+**Open-period notice markers** record the automated "forgot to sign out" emails (`open_period_notice`). `open_period_notice_person_<person id>` (`kind` = `open_period_notice_person`, kept 2 days) holds JSON `{last_sent_at}` and enforces the 12-hour gap between emails to one member. `open_period_notice_period_<period id>` (`kind` = `open_period_notice`, kept 14 days, longer than the 7 days a period is considered for) holds `{sent_count, last_sent_at}`: how many of its three emails the period has had. An unreadable row blocks the email.
 
 **Tally assertion ids** (`kind` = `tally_assertion`) record that a Tally-signed assertion (`jti`) has been used, so it can't be replayed. The `id` is `tally_assertion_jti_<sha256 hex of "<iss>|<jti>">` and `payload` is empty. The row is written with a PutItem conditional on `attribute_not_exists(id)`, so of two racing uses exactly one succeeds, and `expires_at` is the assertion's `exp` plus 60 seconds, after which the assertion would be refused as expired anyway.
 

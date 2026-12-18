@@ -417,6 +417,11 @@ type Location {
 	earned and the trophies they took. Needs gamification on too.
 	"""
 	badgeEmailsEnabled: Boolean!
+	"""
+	Whether anyone still signed in here after 12 hours is emailed a link to enter
+	their finish time. In beta.
+	"""
+	signOutRemindersEnabled: Boolean!
 	sesApiHeadquartersId: String
 	lastSuccessfulMemberSync: Int
 	"""
@@ -772,7 +777,7 @@ type MutationRoot {
 	finishTallyPasskeySetup(ticket: String!, challengeId: String!, credentialJson: String!): String!
 	deleteSession(id: ID!): Boolean!
 	createLocation(name: String!, nitcEnabled: Int): Location!
-	updateLocation(id: ID!, name: String!, enabled: Boolean!, nitcEnabled: Int, nitcCompleteOnExport: Boolean, gamificationEnabled: Boolean, badgeEmailsEnabled: Boolean): Location!
+	updateLocation(id: ID!, name: String!, enabled: Boolean!, nitcEnabled: Int, nitcCompleteOnExport: Boolean, gamificationEnabled: Boolean, badgeEmailsEnabled: Boolean, signOutRemindersEnabled: Boolean): Location!
 	createCategory(		name: String!,		isVirtual: Boolean!,		nitcGroupId: String,		nitcParticipantType: String,
 		"""
 		Kiosk group the category appears under, e.g. "Training".
