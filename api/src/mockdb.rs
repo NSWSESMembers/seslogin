@@ -1,5 +1,4 @@
 use crate::db;
-use crate::db::ApiToken;
 
 mod ephemeral_state;
 mod kiosk_keys;
@@ -8,6 +7,7 @@ mod login_codes;
 mod oauth_grants;
 mod passkeys;
 
+mod api_tokens;
 mod categories;
 mod locations;
 mod nitc_events;
@@ -35,35 +35,6 @@ impl Handler {
 }
 
 impl db::Handler for Handler {
-    async fn get_api_token(&self, _id: &str) -> db::Result<Option<ApiToken>> {
-        Self::unsupported()
-    }
-
-    async fn list_api_tokens(&self, _filter: db::ListApiTokensFilter) -> db::Result<Vec<ApiToken>> {
-        Self::unsupported()
-    }
-
-    async fn create_api_token(
-        &self,
-        _id: &str,
-        _name: &str,
-        _token_hash: &str,
-        _location_grants: Vec<String>,
-        _read_only: bool,
-        _expires_at: Option<u64>,
-        _created_by_user_id: &str,
-    ) -> db::Result<ApiToken> {
-        Self::unsupported()
-    }
-
-    async fn update_api_token(
-        &self,
-        _id: &str,
-        _change: db::ApiTokenUpdateShape<'_>,
-    ) -> db::Result<()> {
-        Self::unsupported()
-    }
-
     async fn scan_user_tokens(
         &self,
         _cursor: Option<db::ScanCursor>,
