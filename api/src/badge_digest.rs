@@ -23,8 +23,54 @@ use tracing::{info, warn};
 use crate::badges;
 use crate::base_url;
 use crate::db;
+use crate::job::{Job, JobContext};
 use crate::mail;
 use crate::trophies;
+
+/// The weekly badge digest, as a [`Job`]: `seslogin-badge-digest` and the
+/// `badge-digest` CLI.
+pub struct DigestJob;
+
+#[derive(clap::Args)]
+pub struct DigestJobArgs {
+    /// Only process this user's configuration (useful for single-user testing).
+    #[arg(long)]
+    pub user_id: Option<String>,
+
+    /// Override the recipient address — sends all emails to this address instead.
+    #[arg(long)]
+    pub override_to: Option<String>,
+}
+
+impl Job for DigestJob {
+    const NAME: &'static str = "badge-digest";
+    const ABOUT: &'static str = "Run the weekly badge digest email job manually";
+    const APPLY_HELP: &'static str = "Send the emails. Without it this is a dry run, which \
+        prints the email content to stdout instead of sending it";
+    type Args = DigestJobArgs;
+
+    fn lambda_args() -> DigestJobArgs {
+        DigestJobArgs {
+            user_id: None,
+            override_to: None,
+        }
+    }
+
+    async fn run(ctx: &JobContext, args: DigestJobArgs) -> Result<()> {
+        let db = ctx.dynamodb().await;
+        let mailer = crate::sesmail::Mailer::new().await;
+        run(
+            &db,
+            &mailer,
+            DigestArgs {
+                dry_run: ctx.mode.is_dry_run(),
+                user_id_filter: args.user_id,
+                override_to: args.override_to,
+            },
+        )
+        .await
+    }
+}
 
 pub struct DigestArgs {
     pub dry_run: bool,
