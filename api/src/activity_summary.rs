@@ -5,7 +5,59 @@ use std::collections::HashMap;
 use tracing::{info, warn};
 
 use crate::db::{self, ListPeriodsPage};
+use crate::job::{Job, JobContext};
 use crate::mail;
+
+/// The daily activity summary emails, as a [`Job`]: `seslogin-activity-summary` and
+/// the `activity-summary` CLI.
+pub struct SummaryJob;
+
+#[derive(clap::Args)]
+pub struct SummaryJobArgs {
+    /// Date to summarise (Sydney local time), as YYYY-MM-DD. Defaults to yesterday.
+    #[arg(long)]
+    pub date: Option<NaiveDate>,
+
+    /// Only process this user's configuration (useful for single-user testing).
+    #[arg(long)]
+    pub user_id: Option<String>,
+
+    /// Override the recipient address — sends all emails to this address instead.
+    #[arg(long)]
+    pub override_to: Option<String>,
+}
+
+impl Job for SummaryJob {
+    const NAME: &'static str = "activity-summary";
+    const ABOUT: &'static str = "Run the activity summary email job manually";
+    const APPLY_HELP: &'static str = "Send the emails. Without it this is a dry run, which \
+        prints the email content to stdout instead of sending it";
+    type Args = SummaryJobArgs;
+
+    fn lambda_args() -> SummaryJobArgs {
+        SummaryJobArgs {
+            date: None,
+            user_id: None,
+            override_to: None,
+        }
+    }
+
+    async fn run(ctx: &JobContext, args: SummaryJobArgs) -> Result<()> {
+        let db = ctx.dynamodb().await;
+        let mailer = crate::sesmail::Mailer::new().await;
+        run(
+            &db,
+            &mailer,
+            SummaryArgs {
+                date: args.date.unwrap_or_else(yesterday_sydney),
+                dry_run: ctx.mode.is_dry_run(),
+                user_id_filter: args.user_id,
+                override_to: args.override_to,
+            },
+        )
+        .await
+    }
+}
 
 pub struct SummaryArgs {
     /// The date (in Sydney local time) to summarise.
