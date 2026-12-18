@@ -19,7 +19,7 @@ use super::ClientIp;
 use super::error::{ApiError, ErrorCode};
 use crate::app::{HasDb, HasMail};
 use crate::audit::{self, Actor, AuditContext};
-use crate::db::{self, Handler as _};
+use crate::db::{self, PersonStore};
 use crate::member_settings::{self, ResolveError};
 
 /// A member's own settings, as their settings page shows them.

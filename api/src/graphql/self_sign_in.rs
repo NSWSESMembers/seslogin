@@ -23,7 +23,7 @@ use super::error::ApiError;
 use super::query::{Location, Period, Person, QuickPick, build_quick_pick};
 use crate::app::{App, HasDb};
 use crate::auth::AuthInfo;
-use crate::db::{self, Handler};
+use crate::db::{self, Handler, PersonStore};
 
 /// Why a mutation could not find the caller's member.
 const NO_MEMBER: &str = "Your member record is no longer available";

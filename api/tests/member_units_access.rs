@@ -308,7 +308,7 @@ async fn viewer_can_edit_follows_the_primary_unit() {
 
 #[tokio::test]
 async fn the_primary_only_list_stays_primary_only() {
-    use seslogin::db::Handler;
+    use seslogin::db::PersonStore;
     let app = app();
     let primary = app
         .db

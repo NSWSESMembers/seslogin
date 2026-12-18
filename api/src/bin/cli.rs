@@ -13,7 +13,7 @@ use seslogin::badges;
 use seslogin::db::{
     self, ApiToken, Category, CategoryDisplay, Handler, KioskKeyStore, ListApiTokensFilter,
     ListLocationsFilter, ListPeriodsPage, ListSessionsQuery, Location, NitcEvent, NitcGroup,
-    Period, PeriodCursor, PeriodStore, Person, PersonUpdateShape, ScanCursor, Session,
+    Period, PeriodCursor, PeriodStore, Person, PersonStore, PersonUpdateShape, ScanCursor, Session,
     SessionUpdateShape, User,
 };
 use seslogin::dynamodb;

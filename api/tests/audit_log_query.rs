@@ -15,7 +15,7 @@ use common::FakeDb;
 use seslogin::app::{self, MyApp};
 use seslogin::audit::{self, AuditingHandler};
 use seslogin::auth::AuthInfo;
-use seslogin::db::{self, Handler as _};
+use seslogin::db::{self, Handler as _, PersonStore as _};
 use seslogin::graphql::{self, ClientIp};
 use seslogin::mockmail;
 use seslogin::mockqueue;

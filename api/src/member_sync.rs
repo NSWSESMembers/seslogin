@@ -1,5 +1,5 @@
 use crate::audit::AuditingHandler;
-use crate::db::{self, Handler as _};
+use crate::db::{self, Handler as _, PersonStore as _};
 use crate::dynamodb;
 use crate::ses_api::{SesCapabilityTag, SesClient, SesPerson};
 use anyhow::{Context, Result, anyhow};

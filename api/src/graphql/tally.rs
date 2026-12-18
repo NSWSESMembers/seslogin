@@ -22,7 +22,7 @@ use super::tally_passkeys::{self, TallyPasskey};
 use super::tally_sign_ins::{self, TallySignIn};
 use crate::app::{App, HasDb};
 use crate::auth::AuthInfo;
-use crate::db::{self, Handler as _};
+use crate::db::{self, Handler as _, PersonStore as _};
 
 pub(crate) fn full_name(person: &db::Person) -> String {
     format!("{} {}", person.first_name.trim(), person.last_name.trim())
