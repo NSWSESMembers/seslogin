@@ -441,6 +441,62 @@ resource "aws_iam_role_policy" "scheduler_invoke_open_period_notice" {
   })
 }
 
+# ── Kiosk offline lambda role ──────────────────────────────────────────────────
+
+resource "aws_iam_role" "kiosk_offline_lambda" {
+  name               = "seslogin-kiosk-offline-lambda-role"
+  assume_role_policy = data.aws_iam_policy_document.lambda_assume_role.json
+}
+
+resource "aws_iam_role_policy_attachment" "kiosk_offline_lambda_logs" {
+  role       = aws_iam_role.kiosk_offline_lambda.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+}
+
+resource "aws_iam_role_policy" "kiosk_offline_lambda_ses" {
+  name = "ses-send"
+  role = aws_iam_role.kiosk_offline_lambda.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect   = "Allow"
+      Action   = ["ses:SendEmail", "ses:SendRawEmail"]
+      Resource = "*"
+    }]
+  })
+}
+
+# For our own outages: no kiosk anywhere checking in pages us once instead of
+# emailing every unit.
+resource "aws_iam_role_policy" "kiosk_offline_lambda_sns" {
+  name = "sns-publish"
+  role = aws_iam_role.kiosk_offline_lambda.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect   = "Allow"
+      Action   = ["sns:Publish"]
+      Resource = aws_sns_topic.member_sync_alerts.arn
+    }]
+  })
+}
+
+resource "aws_iam_role_policy" "scheduler_invoke_kiosk_offline" {
+  name = "invoke-kiosk-offline"
+  role = aws_iam_role.scheduler.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect   = "Allow"
+      Action   = ["lambda:InvokeFunction"]
+      Resource = aws_lambda_function.kiosk_offline.arn
+    }]
+  })
+}
+
 # ── Sync locations lambda role ─────────────────────────────────────────────────
 
 resource "aws_iam_role" "sync_locations_lambda" {

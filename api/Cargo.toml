@@ -103,6 +103,10 @@ path = "src/bin/kiosk-offline.rs"
 name = "open-period-notice-lambda"
 path = "src/bin/open-period-notice-lambda.rs"
 
+[[bin]]
+name = "kiosk-offline-lambda"
+path = "src/bin/kiosk-offline-lambda.rs"
+
 [dependencies]
 anyhow = "1.0.99"
 async-graphql = { version = "7.0.17", features = ["dataloader"] }
