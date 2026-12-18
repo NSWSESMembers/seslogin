@@ -7,7 +7,7 @@ use super::error::ApiError;
 use crate::app::{App, HasDb};
 use crate::auth::AuthInfo;
 use crate::db;
-use crate::db::Handler as _;
+use crate::db::UserStore as _;
 
 /// Build a guard-check failure carrying `extensions.code = "UNAUTHENTICATED"`.
 /// Guard failures bypass the resolver entirely — there is no `anyhow::Result` for
