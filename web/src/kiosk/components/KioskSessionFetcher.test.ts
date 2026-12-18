@@ -7,6 +7,7 @@ vi.mock("relay-runtime", async (importOriginal) => ({
 }));
 import { fetchQuery } from "relay-runtime";
 import startKioskSessionFetcher, {
+  FAILED_REFRESH_RETRY_MS,
   LIVE_SESSION_REFRESH_INTERVAL_MS,
   SESSION_REFRESH_INTERVAL_MS,
   UNREACHABLE_RETRY_MS,
@@ -153,7 +154,7 @@ describe("startKioskSessionFetcher before the server has answered", () => {
     resolveNext();
     await settle();
 
-    // Answered: a later failure waits for the ordinary poll.
+    // Answered: a later failure retries within 2 minutes, not every 15 seconds.
     failNext();
     await vi.advanceTimersByTimeAsync(SESSION_REFRESH_INTERVAL_MS);
     expect(fetchQuery).toHaveBeenCalledTimes(3);
@@ -162,6 +163,46 @@ describe("startKioskSessionFetcher before the server has answered", () => {
     // ...and isn't reported: the kiosk is already on screen.
     expect(onUnreachable).toHaveBeenCalledTimes(2);
     fetcher.stop();
+  });
+});
+
+describe("startKioskSessionFetcher after a failed check-in", () => {
+  function failNext() {
+    vi.mocked(fetchQuery).mockImplementationOnce(
+      () =>
+        ({
+          toPromise: () => Promise.reject(new Error("Failed to fetch")),
+        }) as unknown as ReturnType<typeof fetchQuery>,
+    );
+  }
+
+  it("retries sooner than the next live poll, then goes back to it", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const fetcher = start(true);
+    resolveNext();
+    await settle();
+
+    failNext();
+    await vi.advanceTimersByTimeAsync(LIVE_SESSION_REFRESH_INTERVAL_MS);
+    expect(fetchQuery).toHaveBeenCalledTimes(2);
+
+    await vi.advanceTimersByTimeAsync(FAILED_REFRESH_RETRY_MS - 1);
+    expect(fetchQuery).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fetchQuery).toHaveBeenCalledTimes(3);
+    resolveNext();
+    await settle();
+
+    // Back to the ordinary live interval once it succeeds.
+    await vi.advanceTimersByTimeAsync(LIVE_SESSION_REFRESH_INTERVAL_MS - 1);
+    expect(fetchQuery).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fetchQuery).toHaveBeenCalledTimes(4);
+    fetcher.stop();
+  });
+
+  it("stays within 2 minutes at its longest splay", () => {
+    expect(FAILED_REFRESH_RETRY_MS * 1.1).toBeLessThanOrEqual(2 * 60 * 1000);
   });
 });
 
