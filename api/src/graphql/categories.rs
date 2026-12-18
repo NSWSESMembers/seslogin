@@ -8,12 +8,12 @@ use async_graphql::{Context, ID, MaybeUndefined, Object};
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-use super::CategoryId;
 use super::auth::{AuthGuard, AuthRequirement};
 use super::dataloader::DatabaseLoader;
 use super::nitc_groups::NitcGroup;
+use super::{CategoryId, NitcGroupId};
 use crate::app::{App, HasDb};
-use crate::db::{self, CategoryStore, NitcGroupStore};
+use crate::db::{self, CategoryStore};
 
 #[derive(Debug, PartialEq)]
 pub struct Category<A: App + HasDb + 'static> {
@@ -75,8 +75,12 @@ impl<A: App + HasDb + Send + Sync + 'static> Category<A> {
         let Some(ref gid) = self.rec.nitc_group_id else {
             return Ok(None);
         };
-        let app = ctx.data_unchecked::<Arc<A>>();
-        Ok(app.db().get_nitc_group(gid).await?.map(NitcGroup::new))
+        let loader = ctx.data_unchecked::<DataLoader<DatabaseLoader<A>>>();
+        Ok(loader
+            .load_one(NitcGroupId(gid.clone()))
+            .await
+            .map_err(|e| anyhow!("Failed to load NITC group via DataLoader: {}", e))?
+            .map(NitcGroup::new))
     }
 
     async fn created_at(&self) -> i64 {

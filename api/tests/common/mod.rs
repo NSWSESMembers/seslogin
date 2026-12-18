@@ -66,6 +66,10 @@ pub(crate) struct FakeDb {
     pub(crate) api_tokens: Mutex<HashMap<String, db::ApiToken>>,
     pub(crate) nitc_groups: Mutex<HashMap<String, db::NitcGroup>>,
     pub(crate) nitc_tags: Mutex<Vec<db::NitcTag>>,
+    /// How many times NITC groups were fetched by id, singly or in a batch.
+    pub(crate) get_nitc_group_calls: AtomicUsize,
+    /// How many times `list_nitc_tags` was called.
+    pub(crate) list_nitc_tags_calls: AtomicUsize,
     /// Every entry `put_audit_entry` was given, in order. See [`FakeDb::audit_entries`].
     pub(crate) audit_log: Mutex<Vec<db::AuditEntry>>,
     /// Makes `put_audit_entry` fail, like the audit table not existing yet.

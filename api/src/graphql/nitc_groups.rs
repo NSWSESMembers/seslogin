@@ -1,11 +1,14 @@
 //! NITC groups.
 
 use anyhow::{Result, anyhow};
+use async_graphql::dataloader::DataLoader;
 use async_graphql::{Context, ID, Object};
 use std::marker::PhantomData;
 use std::sync::Arc;
 
+use super::NitcTagId;
 use super::auth::{AuthGuard, AuthRequirement};
+use super::dataloader::DatabaseLoader;
 use super::ses_reference::SesNonIncidentTag;
 use crate::app::{App, HasDb};
 use crate::db::{self, NitcGroupStore};
@@ -35,13 +38,16 @@ impl<A: App + HasDb + Send + Sync + 'static> NitcGroup<A> {
     }
 
     async fn ses_tags(&self, ctx: &Context<'_>) -> Result<Vec<SesNonIncidentTag>> {
-        let app = ctx.data_unchecked::<Arc<A>>();
-        let tag_ids: std::collections::HashSet<i32> =
-            self.rec.nitc_tag_ids.iter().copied().collect();
-        let all_tags = app.db().list_nitc_tags().await?;
-        let mut tags: Vec<SesNonIncidentTag> = all_tags
-            .into_iter()
-            .filter(|t| tag_ids.contains(&t.id))
+        if self.rec.nitc_tag_ids.is_empty() {
+            return Ok(vec![]);
+        }
+        let loader = ctx.data_unchecked::<DataLoader<DatabaseLoader<A>>>();
+        let found = loader
+            .load_many(self.rec.nitc_tag_ids.iter().copied().map(NitcTagId))
+            .await
+            .map_err(|e| anyhow!("Failed to load NITC tags via DataLoader: {}", e))?;
+        let mut tags: Vec<SesNonIncidentTag> = found
+            .into_values()
             .map(|t| SesNonIncidentTag {
                 id: t.id,
                 name: t.name,

@@ -31,6 +31,11 @@ pub struct NitcTag {
 pub trait NitcGroupStore: Sync {
     /// Fetch NITC group configuration (type, tags) by ID.
     fn get_nitc_group(&self, id: &str) -> impl Future<Output = Result<Option<NitcGroup>>> + Send;
+    /// Batch form of [`NitcGroupStore::get_nitc_group`]: one entry per id, in the order given.
+    fn get_nitc_groups<T: AsRef<str> + Sync>(
+        &self,
+        ids: &[T],
+    ) -> impl Future<Output = Result<Vec<Option<NitcGroup>>>> + Send;
     fn list_nitc_groups(&self) -> impl Future<Output = Result<Vec<NitcGroup>>> + Send;
     fn create_nitc_group(
         &self,
