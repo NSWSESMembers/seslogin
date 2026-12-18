@@ -10,7 +10,7 @@ use anyhow::{Result, anyhow};
 use clap::Parser;
 use serde::Deserialize;
 use seslogin::audit::{self, AuditContext, AuditingHandler};
-use seslogin::db::{self, Handler};
+use seslogin::db::{self, CategoryStore};
 use seslogin::dynamodb;
 use std::collections::HashMap;
 
