@@ -11,10 +11,10 @@ use clap::{Parser, Subcommand};
 use seslogin::audit::{self, AuditContext, AuditingHandler};
 use seslogin::badges;
 use seslogin::db::{
-    self, ApiToken, Category, CategoryDisplay, Handler, KioskKeyStore, ListApiTokensFilter,
-    ListLocationsFilter, ListPeriodsPage, ListSessionsQuery, Location, LocationStore, NitcEvent,
-    NitcGroup, Period, PeriodCursor, PeriodStore, Person, PersonStore, PersonUpdateShape,
-    ScanCursor, Session, SessionStore, SessionUpdateShape, User,
+    self, ApiToken, Category, CategoryDisplay, CategoryStore, Handler, KioskKeyStore,
+    ListApiTokensFilter, ListLocationsFilter, ListPeriodsPage, ListSessionsQuery, Location,
+    LocationStore, NitcEvent, NitcGroup, Period, PeriodCursor, PeriodStore, Person, PersonStore,
+    PersonUpdateShape, ScanCursor, Session, SessionStore, SessionUpdateShape, User,
 };
 use seslogin::dynamodb;
 use seslogin::request_metrics::{self, RequestMetrics};

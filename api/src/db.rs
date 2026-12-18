@@ -28,6 +28,8 @@ mod locations;
 pub use locations::*;
 mod users;
 pub use users::*;
+mod categories;
+pub use categories::*;
 
 const NANOID_ALPHABET: [char; 62] = [
     '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I',
@@ -234,50 +236,6 @@ pub struct NitcTag {
     pub id: i32,
     pub name: String,
     pub primary_activity_name: String,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Category {
-    pub id: String,
-    pub name: String,
-    pub enabled: bool,
-    pub is_virtual: bool,
-    pub nitc_participant_type: Option<String>,
-    pub nitc_group_id: Option<String>,
-    /// The kiosk group the category sits under ("Training"). Display metadata
-    /// duplicated from the kiosk's hard-coded tree for the mobile app.
-    pub group_name: Option<String>,
-    /// The short name the kiosk shows ("AIIMS").
-    pub short_name: Option<String>,
-    /// The kiosk icon's file stem ("aiims").
-    pub icon: Option<String>,
-    pub created_at: u64,
-    pub updated_at: u64,
-}
-
-impl Category {
-    pub fn display(&self) -> CategoryDisplay {
-        CategoryDisplay {
-            group_name: self.group_name.clone(),
-            short_name: self.short_name.clone(),
-            icon: self.icon.clone(),
-        }
-    }
-}
-
-/// A category's optional display metadata. Writes replace all three: `None` removes
-/// the attribute.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct CategoryDisplay {
-    pub group_name: Option<String>,
-    pub short_name: Option<String>,
-    pub icon: Option<String>,
-}
-
-impl HasID for Category {
-    fn id(&self) -> &str {
-        &self.id
-    }
 }
 
 // ── Audit log ────────────────────────────────────────────────────────────────
@@ -547,6 +505,7 @@ pub struct ListAuditEntriesQuery {
 /// | Kiosk sessions | [`SessionStore`] | `sessions.rs` |
 /// | Locations (units) | [`LocationStore`] | `locations.rs` |
 /// | Users | [`UserStore`] | `users.rs` |
+/// | Activity categories | [`CategoryStore`] | `categories.rs` |
 ///
 /// The file of that name under `db/` holds the row types and the trait; the ones under
 /// `dynamodb/`, `audit/`, `mockdb/` and `tests/common/` hold each implementation.
@@ -575,6 +534,7 @@ pub trait Handler:
     + SessionStore
     + LocationStore
     + UserStore
+    + CategoryStore
 {
     fn list_test_pagination(
         &self,
@@ -605,32 +565,6 @@ pub trait Handler:
         &self,
         id: &str,
         change: ApiTokenUpdateShape<'_>,
-    ) -> impl Future<Output = Result<()>> + Send;
-
-    fn list_categories(&self) -> impl Future<Output = Result<Vec<Category>>> + Send;
-    fn get_categories<T: AsRef<str> + Sync>(
-        &self,
-        ids: &[T],
-    ) -> impl Future<Output = Result<Vec<Option<Category>>>> + Send;
-    fn create_category(
-        &self,
-        id: Option<&str>,
-        name: &str,
-        is_virtual: bool,
-        nitc_group_id: Option<&str>,
-        nitc_participant_type: Option<&str>,
-        display: &CategoryDisplay,
-    ) -> impl Future<Output = Result<Category>> + Send;
-    #[allow(clippy::too_many_arguments)]
-    fn update_category(
-        &self,
-        id: &str,
-        name: &str,
-        active: bool,
-        is_virtual: bool,
-        nitc_group_id: Option<&str>,
-        nitc_participant_type: Option<&str>,
-        display: &CategoryDisplay,
     ) -> impl Future<Output = Result<()>> + Send;
 
     // ── NITC export ──────────────────────────────────────────────────────────
