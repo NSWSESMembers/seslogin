@@ -1,12 +1,16 @@
 # Kiosk key binding: one row per key
 
-Status: **phase 4 written, waiting on the phase 3 soak**. Phase 1 (#629–#633)
-deployed to every environment 2026-11-25, followed by the prod `kiosk-key reconcile`
-backfill. Phase 2 (#635–#637) tested on qa against prod's tables the same day; the
-week's soak was cut short by decision, with every writer exercised by hand instead,
-and it reached prod and workers 2026-11-26 with no fallbacks and no drift. Phase 3
-(#639–#642) merged 2026-11-27 and is rolling out. Phase 4 is written as a stack on
-top of it.
+Status: **all code merged; one `terraform apply` left** (4.4, dropping
+`key_fingerprint-index`), as of 2026-12-14.
+
+- **Phase 1** (#629–#633): on every environment 2026-11-25, followed by the prod
+  `kiosk-key reconcile` backfill.
+- **Phase 2** (#635–#637): on prod and workers 2026-11-26, with no fallbacks and no
+  drift. The planned week's soak was cut short by decision, with every writer
+  exercised by hand on qa instead.
+- **Phase 3** (#639–#642): on prod and workers 2026-11-29.
+- **Phase 4** (#647–#652): see the [table](#phase-4-remove-the-old-path) for each
+  step's state.
 
 This plan replaces the way a kiosk's key is tied to its session. Today that link is
 kept up by application code across several rows. Each new feature that touches it
@@ -14,19 +18,17 @@ kept up by application code across several rows. Each new feature that touches i
 plan moves the link into a table keyed by the key itself, so DynamoDB enforces it.
 It then removes the code paths that kept it up by hand.
 
-## Rule for new code until this lands
+## Rules for new code
 
-So that nothing new is built on the old design:
-
-- **Don't add callers of `get_session_id_by_key_fingerprint`** (the
-  `key_fingerprint-index` GSI), or of the `kiosk_enroll_<fp>` `ephemeral_state`
-  record. Sign-in and enrolment are the only users, and both move.
 - **Every write that changes which session holds a key goes through
-  `db::Handler::bind_session_key`** (#590), or through the unbind paths named in
+  `db::Handler::bind_session_key`**, or through the unbind paths named in
   [Writers](#writers). Don't add a new `SessionUpdateShape` that sets or clears
   `key_fingerprint`.
-- **Only `db::KioskKeyStore` writes `kiosk_key`** (round 1). Nothing outside the
-  DynamoDB implementation writes that table directly.
+- **Only that bind, those unbind paths and `db::KioskKeyStore` write `kiosk_key`**.
+  Nothing outside the DynamoDB implementation writes that table directly.
+- **Find a key's session through its `kiosk_key` row**, never by querying the
+  session table. `session.key_fingerprint` is only a pointer back, and 4.4 drops
+  its index.
 
 ## Why
 
@@ -248,17 +250,29 @@ today's race profile, no worse.
 
 ### Phase 4: remove the old path
 
-| PR | What | Deploy gate |
-| -- | ---- | ----------- |
-| 4.1 | Remove the sign-in fallback and `get_session_id_by_key_fingerprint` | Phase 3 on every environment and workers, then no `kiosk_key fallback` lines and no drift for a few days |
-| 4.1b | Remove the `kiosk_enroll_*` `ephemeral_state` records: stop writing them, reading them as a fallback, and deleting them in binds | As 4.1. Phase 2's enrolment binds by these records, so no environment may still run it |
-| 4.2 | Remove `enrollSession`, `reactivateSession` and `replaceSessionDevice` | 3.4 on every environment long enough that no admin page from before it is still open |
-| 4.3a | Stop reading `session.public_key`. Retirement and the `ExtendKey`/`Retire` conditions tell a keyed kiosk by `key_fingerprint`, which is always written and removed with it. `reconcile` and `cli session edit --require-reactivation` take the public key from the key row | none |
-| 4.3b | Stop writing `session.public_key`, and remove it in a backfill | 4.3a on every environment **and workers**: older code reads a session without it as a keyless kiosk, which the checker would retire. The backfill runs after the deploy |
-| 4.4 | Terraform: drop `key_fingerprint-index` (an online change). `SCHEMA.md` | 4.1 on every environment, then a soak |
+| PR | What | Deploy gate | State |
+| -- | ---- | ----------- | ----- |
+| 4.1 | Remove the sign-in fallback and `get_session_id_by_key_fingerprint` | Phase 3 on every environment and workers, then no `kiosk_key fallback` lines and no drift for a few days | #647. Every environment and workers 2026-12-05 |
+| 4.1b | Remove the `kiosk_enroll_*` `ephemeral_state` records: stop writing them, reading them as a fallback, and deleting them in binds | As 4.1. Phase 2's enrolment binds by these records, so no environment may still run it | #648. As 4.1 |
+| 4.2 | Remove `enrollSession`, `reactivateSession` and `replaceSessionDevice` | 3.4 on every environment long enough that no admin page from before it is still open | #649. As 4.1 |
+| 4.3a | Stop reading `session.public_key`. Retirement and the `ExtendKey`/`Retire` conditions tell a keyed kiosk by `key_fingerprint`, which is always written and removed with it. `reconcile` and `cli session edit --require-reactivation` take the public key from the key row | none | #650. As 4.1 |
+| 4.3b | Stop writing `session.public_key`, and remove it in a backfill | 4.3a on every environment **and workers**: older code reads a session without it as a keyless kiosk, which the checker would retire. The backfill runs after the deploy | #651. Every environment and workers 2026-12-14, then the backfill: 5 rows on test, 42 on prod, none left |
+| 4.4 | Terraform: drop `key_fingerprint-index` (an online change). `SCHEMA.md` | 4.1 on every environment, then a soak | #652. Merged 2026-12-14, **not applied** |
 
 4.4 is the only step that is slow to undo (re-creating a GSI backfills it). It
 goes last, after a soak.
+
+Between 4.3a and 4.3b, prod soaked for eight days: every daily checker run agreed
+with the session rows, and the only refused keys came from devices on the set-up
+screen.
+
+**Applying 4.4.** Run `terraform plan` first. For each session table it shows
+`active-location_id-index` removed and re-added beside the removal of
+`key_fingerprint-index`. That is how the plan displays a change to the set of
+indexes, not a rebuild: the AWS provider (checked in 6.67.0, `updateDiffGSI`) matches
+indexes by name and only recreates one whose keys, key types or projection
+changed. Apply to test first (`-target=aws_dynamodb_table.test_session`) and check
+that `active-location_id-index` stayed `ACTIVE` before applying to prod.
 
 ### Rollback
 
