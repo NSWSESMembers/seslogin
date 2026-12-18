@@ -30,6 +30,7 @@ use crate::badge_digest::{
 use crate::badges;
 use crate::base_url;
 use crate::db;
+use crate::job::{Job, JobContext};
 use crate::mail;
 use crate::member_settings;
 use crate::trophies;
@@ -42,6 +43,51 @@ const LOOKBACK_SECS: u64 = 3 * DAY_SECS;
 /// outlives every win it lists.
 const SENT_TTL_SECS: u64 = 7 * DAY_SECS;
 const SENT_KIND: &str = "badge_congrats_sent";
+
+/// The badge congratulations emails, as a [`Job`]: `seslogin-badge-congrats` and the
+/// `badge-congrats` CLI.
+pub struct CongratsJob;
+
+#[derive(clap::Args)]
+pub struct CongratsJobArgs {
+    /// Only congratulate this member (person ID), if they are due an email.
+    #[arg(long)]
+    pub person_id: Option<String>,
+
+    /// Override the recipient address — sends all emails to this address instead.
+    #[arg(long)]
+    pub override_to: Option<String>,
+}
+
+impl Job for CongratsJob {
+    const NAME: &'static str = "badge-congrats";
+    const ABOUT: &'static str = "Run the badge congratulations email job manually";
+    const APPLY_HELP: &'static str = "Send the emails. Without it this is a dry run, which \
+        prints the email content to stdout instead of sending it, and records nothing";
+    type Args = CongratsJobArgs;
+
+    fn lambda_args() -> CongratsJobArgs {
+        CongratsJobArgs {
+            person_id: None,
+            override_to: None,
+        }
+    }
+
+    async fn run(ctx: &JobContext, args: CongratsJobArgs) -> Result<()> {
+        let db = ctx.dynamodb().await;
+        let mailer = crate::sesmail::Mailer::new().await;
+        run(
+            &db,
+            &mailer,
+            CongratsArgs {
+                dry_run: ctx.mode.is_dry_run(),
+                person_id_filter: args.person_id,
+                override_to: args.override_to,
+            },
+        )
+        .await
+    }
+}
 
 pub struct CongratsArgs {
     pub dry_run: bool,
