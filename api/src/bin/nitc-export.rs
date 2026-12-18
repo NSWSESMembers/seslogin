@@ -1,6 +1,6 @@
 use anyhow::{Result, anyhow};
 use clap::{Parser, Subcommand};
-use seslogin::db::{Handler as _, PeriodStore as _};
+use seslogin::db::{NitcEventStore as _, PeriodStore as _};
 use seslogin::nitc_export::{self, NitcConfig};
 use seslogin::request_metrics::{self, RequestMetrics};
 use seslogin::sqs;

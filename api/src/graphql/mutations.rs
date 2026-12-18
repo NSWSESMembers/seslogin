@@ -26,8 +26,8 @@ use crate::badges;
 use crate::db;
 use crate::db::{
     CategoryStore, EphemeralStateStore, Handler, KioskKeyStore, LocationStore, LoginCodeStore,
-    NitcGroupStore, OAuthGrantStore, PasskeyStore, PeriodStore, PersonStore, SessionStore,
-    UserStore, UserTokenStore,
+    NitcEventStore, NitcGroupStore, OAuthGrantStore, PasskeyStore, PeriodStore, PersonStore,
+    SessionStore, UserStore, UserTokenStore,
 };
 use crate::mail::Handler as _;
 use crate::oauth;
