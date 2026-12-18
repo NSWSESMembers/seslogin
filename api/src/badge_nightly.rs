@@ -7,6 +7,7 @@ use tracing::info;
 use crate::badge_store;
 use crate::badges;
 use crate::db;
+use crate::job::{Job, JobContext};
 use crate::trophy_nightly;
 
 /// How far back the nightly rules look. It has to hold the longest streak awarded
@@ -22,6 +23,42 @@ const BUSY_DAY_MEMBERS: usize = 4;
 /// Times first in, or last out, within the window for Lights On / Lights Off.
 const FIRST_OR_LAST_TIMES: usize = 10;
 const FULL_HOUSE_MEMBERS: usize = 30;
+
+/// The nightly badge evaluation, as a [`Job`]: `seslogin-badge-nightly` and the
+/// `badge-nightly` CLI.
+pub struct NightlyJob;
+
+#[derive(clap::Args)]
+pub struct NightlyJobArgs {
+    /// Instead of evaluating badges, re-date the nightly awards already made to the
+    /// sign-in that earned each one, rather than the time the job ran.
+    #[arg(long)]
+    pub backfill_earned_times: bool,
+}
+
+impl Job for NightlyJob {
+    const NAME: &'static str = "badge-nightly";
+    const ABOUT: &'static str = "Run the nightly badge evaluation manually";
+    const APPLY_HELP: &'static str = "Award the badges. Without it this is a dry run, which \
+        logs the awards it would make instead of writing them";
+    type Args = NightlyJobArgs;
+
+    fn lambda_args() -> NightlyJobArgs {
+        NightlyJobArgs {
+            backfill_earned_times: false,
+        }
+    }
+
+    async fn run(ctx: &JobContext, args: NightlyJobArgs) -> Result<()> {
+        let db = ctx.dynamodb().await;
+        let dry_run = ctx.mode.is_dry_run();
+        if args.backfill_earned_times {
+            backfill_earned_times(&db, BackfillArgs { dry_run }).await
+        } else {
+            run(&db, NightlyArgs { dry_run }).await
+        }
+    }
+}
 
 pub struct NightlyArgs {
     pub dry_run: bool,
