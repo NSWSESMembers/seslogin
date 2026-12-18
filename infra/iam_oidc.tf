@@ -39,26 +39,9 @@ resource "aws_iam_role_policy" "github_lambda_deploy" {
         "lambda:UpdateFunctionCode",
         "lambda:UpdateFunctionConfiguration",
       ]
-      Resource = [
-        aws_lambda_function.api.arn,
-        aws_lambda_function.preprod_api.arn,
-        aws_lambda_function.qa_api.arn,
-        aws_lambda_function.sync_members.arn,
-        aws_lambda_function.dispatcher.arn,
-        aws_lambda_function.checker.arn,
-        aws_lambda_function.test_api.arn,
-        aws_lambda_function.nitc_export.arn,
-        aws_lambda_function.activity_summary.arn,
-        aws_lambda_function.sync_locations.arn,
-        aws_lambda_function.sync_directory.arn,
-        aws_lambda_function.badge_nightly.arn,
-        aws_lambda_function.badge_digest.arn,
-        aws_lambda_function.change_digest.arn,
-        aws_lambda_function.badge_congrats.arn,
-        aws_lambda_function.honeycomb.arn,
-        aws_lambda_function.open_period_notice.arn,
-        aws_lambda_function.kiosk_offline.arn,
-      ]
+      # Every SESLogin Lambda, by name, so a new one deployed by a workflow needs no
+      # edit here. Every function in this account is named seslogin-*.
+      Resource = "arn:aws:lambda:${local.region}:${local.account_id}:function:seslogin-*"
     }]
   })
 }

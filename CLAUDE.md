@@ -231,7 +231,7 @@ Auto-deployment is split by branch, one workflow per branch under `.github/workf
 
 A release usually goes `test` (if it's risky) → `qa` → `preprod` → `prod`. The following Lambdas are only deployed from the `workers` branch, not from `test`, `qa`, `preprod` or `prod`, which each deploy only their API Lambda + web: sync (`seslogin-sync-members`), dispatcher (`seslogin-dispatcher`), checker (`seslogin-checker`), nitc-export (`seslogin-nitc-export`), activity-summary (`seslogin-activity-summary`), sync-locations (`seslogin-sync-locations`), sync-directory (`seslogin-sync-directory`), badge-nightly (`seslogin-badge-nightly`), badge-digest (`seslogin-badge-digest`), change-digest (`seslogin-change-digest`), badge-congrats (`seslogin-badge-congrats`), open-period-notice (`seslogin-open-period-notice`), kiosk-offline (`seslogin-kiosk-offline`), and honeycomb (`seslogin-honeycomb`, which forwards API request events; `api/README.md`'s "Request telemetry").
 
-A new Lambda deployed by a workflow must also be added to the `github_lambda_deploy` policy in `infra/iam_oidc.tf` (and applied) before that workflow first runs, or its deploy step fails with AccessDenied.
+The `github_lambda_deploy` policy in `infra/iam_oidc.tf` lets the deploy role update the code and configuration of any function named `seslogin-*`, so a new Lambda deployed by a workflow needs no IAM edit, as long as its name starts with `seslogin-`.
 
 #### Branch model and history rewriting
 
