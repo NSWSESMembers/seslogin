@@ -434,7 +434,7 @@ impl Handler {
     }
 
     /// Remove the `public_key` attribute from every session row that still has one: the
-    /// backfill for plans/kiosk-key-binding.md step 4.3b, after which sessions keep only
+    /// backfill for when the key moved to `kiosk_key`, after which sessions keep only
     /// `key_fingerprint` and the key's public half is on its `kiosk_key` row. Returns
     /// how many rows had one, and how many of those it cleared: none in a read-only
     /// (dry-run) handler, which only counts.

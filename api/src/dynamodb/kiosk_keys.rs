@@ -105,7 +105,7 @@ impl Handler {
 
     /// A session write that gives up the session's key (`ReleaseKey`, `Delete`,
     /// `Retire`), in one transaction with deleting the key's `kiosk_key` row
-    /// (plans/kiosk-key-binding.md, phase 3). Returns the session's new version.
+    /// Returns the session's new version.
     ///
     /// The session is read first, strongly consistent, to learn which key it holds, and
     /// the write is conditional on its version as read as well as on `condition`. The

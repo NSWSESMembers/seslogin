@@ -85,7 +85,7 @@ pub struct SessionKeyParams<'a> {
 /// to, and create a new session or move an existing one onto it. Either all of it
 /// happens or none of it does.
 ///
-/// The `kiosk_key` row decides (plans/kiosk-key-binding.md, phase 3): the request and
+/// The `kiosk_key` row decides: the request and
 /// the previous holder both come from it, read strongly consistent, so two binds of
 /// one device can't both succeed and no holder is missed by a lagging index.
 #[derive(Clone, Copy, Debug)]
@@ -231,7 +231,7 @@ pub trait SessionStore: Sync {
         ids: &[T],
     ) -> impl Future<Output = Result<Vec<Option<Session>>>> + Send;
     /// One session, strongly consistent, so kiosk sign-in sees a key the moment it is
-    /// bound (see `plans/kiosk-key-binding.md`). [`get_sessions`](Self::get_sessions)
+    /// bound. [`get_sessions`](Self::get_sessions)
     /// is eventually consistent.
     fn get_session_consistent(
         &self,

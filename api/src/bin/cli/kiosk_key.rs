@@ -10,9 +10,8 @@ use super::format::now_secs;
 
 #[derive(Subcommand, Debug)]
 pub(super) enum KioskKeyCmd {
-    /// Make `kiosk_key` agree with the session rows, which still decide which session
-    /// holds which key (plans/kiosk-key-binding.md): bind missing, unbound and wrong
-    /// rows to the session holding their key, and unbind rows naming a session that
+    /// Make `kiosk_key` agree with the session rows (SCHEMA.md's `kiosk_key`): bind
+    /// missing, unbound and wrong rows to the session holding their key, and unbind rows naming a session that
     /// doesn't. A key more than one live session holds is reported and left alone, and
     /// exits non-zero. WRITES to the `kiosk_key` table — pass the global `--dry-run` to
     /// preview instead.

@@ -989,7 +989,7 @@ All of them go through `db::SessionStore::bind_session_key`. One DynamoDB transa
 the request in the key's row and binds the row to the target. It releases the key from the
 kiosk the row named, still at the version read, and creates or rekeys the target. A lost
 race writes nothing. Deleting or retiring a kiosk deletes its key row in the same
-transaction (plans/kiosk-key-binding.md). From then on, the kiosk sends
+transaction (SCHEMA.md's `kiosk_key`). From then on, the kiosk sends
 `Authorization: SLKey <fingerprint>.<timestamp>.<signature>` with every request, signing
 the request body with its non-extractable P-256 key (`api/src/session_key.rs`,
 `auth::verify_signed_key`).

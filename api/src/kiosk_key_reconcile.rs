@@ -1,4 +1,4 @@
-//! Make the `kiosk_key` table agree with the session rows (`plans/kiosk-key-binding.md`).
+//! Make the `kiosk_key` table agree with the session rows (SCHEMA.md's `kiosk_key`).
 //!
 //! Both tables say which session holds which key, and every write keeps them together.
 //! A write can still be missed: one made before the mirroring code was deployed, by an

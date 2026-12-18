@@ -507,8 +507,7 @@ resource "aws_dynamodb_table" "prod_ephemeral_state" {
 
 resource "aws_dynamodb_table" "prod_kiosk_key" {
   # One row per kiosk device key: which session it is bound to, and whether the
-  # device is asking to be set up. See plans/kiosk-key-binding.md. Written in
-  # shadow of the session table's key fields until that plan's phase 2.
+  # device is asking to be set up. See SCHEMA.md.
   name         = "${var.db_prefix}_kiosk_key"
   billing_mode = "PAY_PER_REQUEST"
   hash_key     = "fingerprint"

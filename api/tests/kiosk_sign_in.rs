@@ -1,5 +1,5 @@
 //! Kiosk sign-in (`verify_signed_key`) finds its session through the `kiosk_key` table
-//! alone (plans/kiosk-key-binding.md, phase 4): a key its row doesn't bind to a live
+//! alone: a key its row doesn't bind to a live
 //! session that holds it back is refused. Each request here is signed for real, so the
 //! signature check runs against the key row's public key.
 

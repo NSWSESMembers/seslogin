@@ -238,13 +238,13 @@ The index is sparse: a row is in it only while it has `active`.
 
 `active` is set to `1` on creation and **removed** on soft-delete, so a deleted session disappears from `active-location_id-index` with no filter expression. Membership in that index is _not_ the same as being usable, though. Rows that can no longer authenticate keep `active` (see the lifecycle table below), so every caller that means "a working kiosk" must also check `Session::is_live` and `key_expires_at`.
 
-There is no `key_fingerprint-index`: kiosk sign-in and set-up find a key's session through its `kiosk_key` row, which, unlike a GSI, is unique and can be read strongly consistent (plans/kiosk-key-binding.md). Nor is there a `code-index`, `active-super-index` or `legacy_id-index`. Setup codes and super-sessions are gone, and v1 IDs are no longer looked up. `legacy_id` is still _stored_ on rows migrated from v1, but nothing indexes or reads it. A `code` attribute may linger on old rows, but nothing reads it.
+There is no `key_fingerprint-index`: kiosk sign-in and set-up find a key's session through its `kiosk_key` row, which, unlike a GSI, is unique and can be read strongly consistent. Nor is there a `code-index`, `active-super-index` or `legacy_id-index`. Setup codes and super-sessions are gone, and v1 IDs are no longer looked up. `legacy_id` is still _stored_ on rows migrated from v1, but nothing indexes or reads it. A `code` attribute may linger on old rows, but nothing reads it.
 
 **Non-obvious attributes:**
 
 - `active` (N) — `1` on live rows; absent on deleted ones
 - `key_fingerprint` (S) — hex SHA-256 of the kiosk's P-256 public key (its SPKI DER), which is on the key's `kiosk_key` row; dropped when the key is released or the session deleted
-- `public_key` (S) — no longer written. Rows from before plans/kiosk-key-binding.md step 4.3b carried the key here; `cli session remove-public-keys` clears it, and every key write removes it
+- `public_key` (S) — no longer written. Rows from before the key moved to `kiosk_key` carried it here; `cli session remove-public-keys` clears it, and every key write removes it
 - `key_expires_at` (N) — Unix seconds after which signed requests stop authenticating. Slid forward to now + 14 days by the throttled `last_contact` refresh, and set to a short window by `bindKioskDevice` reactivating the kiosk
 - `key_released_at` (N) — set when the session's key was handed to a new session enrolled from the same device (`ReleaseKey`). Such a row can never come back online
 - `retired_at` (N) — set when `SessionUpdateShape::Retire` hid a session that had been unusable for more than 14 days (see `api/src/session_retire.rs`). The row is otherwise like an admin delete — no `active` or key fields — and this is what tells the two apart
@@ -276,7 +276,7 @@ There is no `key_fingerprint-index`: kiosk sign-in and set-up find a key's sessi
 
 ### `{prefix}kiosk_key`
 
-One row per kiosk device key: the session it is bound to, and whether the device is on its QR screen asking to be set up. Introduced by [plans/kiosk-key-binding.md](plans/kiosk-key-binding.md). It decides which session a key signs in as, and whether a device can be set up: sign-in reads the row, then requires the session it names to hold the key back and be live. Every write that changes a binding writes the row and the session in one transaction.
+One row per kiosk device key: the session it is bound to, and whether the device is on its QR screen asking to be set up. It decides which session a key signs in as, and whether a device can be set up: sign-in reads the row, then requires the session it names to hold the key back and be live. Every write that changes a binding writes the row and the session in one transaction.
 
 | Attribute     | Type | Role          |
 | ------------- | ---- | ------------- |
@@ -287,11 +287,18 @@ No GSIs. Native TTL on `ttl`.
 **Non-obvious attributes:**
 
 - `public_key` (S) — base64 SPKI DER of the device's P-256 key. The only copy: sign-in checks signatures with it
-- `session_id` (S) — the session holding this key. Present **if and only if** the key is bound. When the plan is done, `kiosk_key(f).session_id = s` exactly when `session(s).key_fingerprint = f` and `s` is active, and both sides are written in one transaction
+- `session_id` (S) — the session holding this key. Present **if and only if** the key is bound. `kiosk_key(f).session_id = s` exactly when `session(s).key_fingerprint = f` and `s` is active, and both sides are written in one transaction
 - `bound_at` (N) — when it was bound
 - `requested_at` (N), `request_expires_at` (N) — when the device last published the key from its QR screen (`submitEnrollmentKey`), and 30 minutes after. The device is asking to be set up while `request_expires_at` is in the future. A request never changes `session_id`
 - `ttl` (N) — set only on unbound rows (to `request_expires_at`), so a request nobody acted on disappears. Absent on bound rows
 - `v` (N) — version, bumped when the binding changes; not by a request
+
+**Writes.** Each one that changes a binding is a single transaction, every item conditioned on the version it was read at, so a lost race writes nothing:
+
+- **Request** (`submitEnrollmentKey`): refreshes `requested_at` and `request_expires_at`; on a missing or unbound row also sets `public_key` and `ttl`. Never changes `session_id`, so re-publishing can't undo a bind.
+- **Bind** (`bindKioskDevice`, `db::Handler::bind_session_key`): the device must be asking, and `v` must match the `expectedKeyVersion` the admin's page loaded. Uses up the request and binds the row (`session_id`, `bound_at`, removes `ttl`, bumps `v`), releases the key from the session the row named before, creates or rekeys the target session, and unbinds the target's previous key, if it had one. Reactivating a kiosk is a bind to the session that already holds the key.
+- **Unbind** (deleting or retiring a kiosk, `ReleaseKey`, and a bind's previous key): the session write plus the key row, conditioned on it still naming that session. The row is deleted, unless the device is still asking to be set up: then it is kept as an unbound request that expires with its `ttl`, so an admin can scan it straight away.
+- The heartbeat writes only the session row, so steady kiosk traffic never writes `kiosk_key`.
 
 ---
 

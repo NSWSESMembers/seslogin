@@ -82,7 +82,7 @@ pub(super) enum SessionCmd {
         grace_days: u64,
     },
     /// Remove the `public_key` attribute left on session rows from before the key's
-    /// public half moved to its `kiosk_key` row (plans/kiosk-key-binding.md, 4.3b).
+    /// public half moved to its `kiosk_key` row.
     /// WRITES to the `session` table — pass the global `--dry-run` to count the rows
     /// instead.
     RemovePublicKeys,

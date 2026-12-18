@@ -450,7 +450,7 @@ impl<A: App + HasDb + HasRealtime + Send + Sync + 'static> KioskEnrollmentMutati
 
     /// Set up the device on a kiosk's QR screen (identified by its key fingerprint, from
     /// the QR code) as a new kiosk or an existing one. This is the one way a device is
-    /// bound to a kiosk (plans/kiosk-key-binding.md): it covers enrolling a new kiosk,
+    /// bound to a kiosk: it covers enrolling a new kiosk,
     /// moving an existing kiosk to a computer that lost its key, and reactivating a kiosk
     /// that expired, which is binding it to the device it is already on.
     ///
