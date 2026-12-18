@@ -69,7 +69,7 @@ pub enum PeriodUpdateShape<'a> {
         /// `Some(Some(_))` sets it.
         comment: Option<Option<&'a str>>,
         /// When `Some`, the write only lands if the period is still at this version
-        /// and still open; otherwise it fails with [`Error::Conflict`] and changes
+        /// and still open; otherwise it fails with [`Error::Conflict`](super::Error::Conflict) and changes
         /// nothing. `None` (the admin edit pages, the kiosk) only requires the row to
         /// exist.
         expected_version: Option<u64>,

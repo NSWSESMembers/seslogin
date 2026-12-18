@@ -1,5 +1,4 @@
 use nanoid::nanoid;
-use std::future::Future;
 use thiserror::Error;
 
 mod trophies;
@@ -36,6 +35,8 @@ mod api_tokens;
 pub use api_tokens::*;
 mod audit_log;
 pub use audit_log::*;
+mod test_pagination;
+pub use test_pagination::*;
 
 const NANOID_ALPHABET: [char; 62] = [
     '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I',
@@ -103,39 +104,6 @@ pub fn at_most_one<T>(mut matches: Vec<T>, describe: impl FnOnce() -> String) ->
     Ok(matches.pop())
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct TestPaginationRow {
-    pub id: String,
-    pub group_id: i64,
-    pub number: i64,
-    pub name: String,
-    pub odd: Option<i64>,
-    pub even: Option<String>,
-    pub mod5: i64,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum TestPaginationFilter {
-    OddOnly,
-    EvenOnly,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TestPaginationCursor {
-    pub number: i64,
-    pub id: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ListTestPaginationPage {
-    pub after: Option<TestPaginationCursor>,
-    pub before: Option<TestPaginationCursor>,
-    pub limit: i32,
-    /// true → scan descending (highest number first); false → ascending
-    pub descending: bool,
-    pub filter: Option<TestPaginationFilter>,
-}
-
 pub trait HasID {
     fn id(&self) -> &str;
 }
@@ -149,6 +117,18 @@ pub struct ScanCursor {
 
 /// One page of a table scan.
 ///
+/// The `scan_*` methods of the domain traits read the base table. Every other read goes
+/// through an index, which means it can only return rows whose index key attribute is
+/// present and well-formed. That is exactly the wrong property for auditing data
+/// integrity: a person with a malformed `location_id` is absent from
+/// `location_id-index`, and a soft-deleted period has neither `location_open` nor
+/// `location_live`, so no query reaches either. A scan sees every row regardless of what
+/// its index keys look like.
+///
+/// Scans are expensive and eventually consistent. `person` and `period` in particular are
+/// the largest tables in the system, so callers should treat walking them as a
+/// deliberate, occasional operation rather than a routine one.
+///
 /// Rows are hydrated independently: an `Err` — always [`Error::Hydration`], naming the
 /// offending row — is one bad record, not a failed page, so a scan can survey a table
 /// end to end and report every problem it finds.
@@ -161,8 +141,6 @@ pub struct ScanPage<T> {
     pub rows: Vec<Result<T>>,
     pub next: Option<ScanCursor>,
 }
-
-// ── Audit log ────────────────────────────────────────────────────────────────
 
 /// `Sync` is required so a `&impl Handler` (including the erased handle returned by
 /// [`crate::app::HasDb::db`]) can be held across `.await` inside the `Send` futures the
@@ -194,13 +172,14 @@ pub struct ScanPage<T> {
 /// | NITC events and their export to Beacon | [`NitcEventStore`] | `nitc_events.rs` |
 /// | API tokens | [`ApiTokenStore`] | `api_tokens.rs` |
 /// | The audit log | [`AuditLogStore`] | `audit_log.rs` |
+/// | Pagination test fixture | [`TestPaginationStore`] | `test_pagination.rs` |
 ///
 /// The file of that name under `db/` holds the row types and the trait; the ones under
 /// `dynamodb/`, `audit/`, `mockdb/` and `tests/common/` hold each implementation.
 ///
-/// Every method declared directly on `Handler` below predates the split and moves out
-/// the same way, a domain at a time. **A new table gets a domain trait, not more
-/// methods here.** A caller needs the domain trait in scope beside `Handler`
+/// `Handler` has no methods of its own: it only aggregates the domain traits, for code
+/// that needs the whole database. **A new table gets a domain trait of its own, added
+/// here as a supertrait.** A caller needs the domain trait in scope beside `Handler`
 /// (`use crate::db::{Handler, TrophyStore}`), including through
 /// [`crate::app::HasDb::db`]: supertrait methods are not found on its opaque return
 /// type otherwise. Code that needs just one domain can ask for just that,
@@ -227,36 +206,8 @@ pub trait Handler:
     + NitcEventStore
     + ApiTokenStore
     + AuditLogStore
+    + TestPaginationStore
 {
-    fn list_test_pagination(
-        &self,
-        page: ListTestPaginationPage,
-    ) -> impl Future<Output = Result<Vec<TestPaginationRow>>> + Send;
-
-    // ── NITC export ──────────────────────────────────────────────────────────
-
-    // ── Table scans ──────────────────────────────────────────────────────────
-    //
-    // Every other read here goes through an index, which means it can only return rows
-    // whose index key attribute is present and well-formed. That is exactly the wrong
-    // property for auditing data integrity: a person with a malformed `location_id` is
-    // absent from `location_id-index`, and a soft-deleted period has neither
-    // `location_open` nor `location_live`, so no query reaches either. These scans read
-    // the base table, so they see every row regardless of what its index keys look like.
-    //
-    // Scans are expensive and eventually consistent. `person` and `period` in
-    // particular are the largest tables in the system, so callers should treat walking
-    // them as a deliberate, occasional operation rather than a routine one.
-
-    /// The only way to enumerate user tokens: `user_token` has no secondary
-    /// index, so there is no lookup by `user_id` or anything else.
-    fn scan_user_tokens(
-        &self,
-        cursor: Option<ScanCursor>,
-        limit: i32,
-    ) -> impl Future<Output = Result<ScanPage<UserToken>>> + Send;
-
-    // ── Audit log ─────────────────────────────────────────────────────────────
 }
 
 #[cfg(test)]

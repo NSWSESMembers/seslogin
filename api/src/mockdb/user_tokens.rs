@@ -28,4 +28,12 @@ impl db::UserTokenStore for Handler {
     async fn delete_user_token(&self, _id: &str) -> db::Result<()> {
         Self::unsupported()
     }
+
+    async fn scan_user_tokens(
+        &self,
+        _cursor: Option<db::ScanCursor>,
+        _limit: i32,
+    ) -> db::Result<db::ScanPage<db::UserToken>> {
+        Self::unsupported()
+    }
 }

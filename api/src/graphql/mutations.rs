@@ -1154,7 +1154,7 @@ impl<A: App + HasDb + HasQueues + HasMail + HasRealtime + Send + Sync + 'static>
 
     /// The `kiosk_key` row of a device asking to be set up: on its QR screen, having
     /// published its key (it re-publishes while it shows the QR code). Only read here:
-    /// [`db::Handler::bind_session_key`] uses the request up in the same write that binds
+    /// [`db::SessionStore::bind_session_key`] uses the request up in the same write that binds
     /// the key, conditional on the row's version as read, so of two admins setting up one
     /// device at once only one succeeds.
     async fn requested_kiosk_key(&self, fingerprint: &str) -> Result<db::KioskKey> {

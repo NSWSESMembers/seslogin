@@ -58,4 +58,12 @@ impl<D: db::Handler> db::UserTokenStore for AuditingHandler<D> {
     ) -> db::Result<()> {
         self.inner.update_user_token(id, change).await
     }
+
+    async fn scan_user_tokens(
+        &self,
+        cursor: Option<db::ScanCursor>,
+        limit: i32,
+    ) -> db::Result<db::ScanPage<db::UserToken>> {
+        self.inner.scan_user_tokens(cursor, limit).await
+    }
 }

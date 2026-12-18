@@ -6,7 +6,7 @@
 //!
 //! - a [`db::PersonUpdateShape::Directory`] write when a member's email, mobile, phones
 //!   or preferred name differ from the directory's, and
-//! - a [`db::Handler::replace_person_units`] when the entities they are assigned to, or
+//! - a [`db::PersonStore::replace_person_units`] when the entities they are assigned to, or
 //!   what they hold at them, differ from the `person_unit` rows.
 //!
 //! Nothing is cleared on absence. A local member missing from the directory keeps

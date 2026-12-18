@@ -4,7 +4,7 @@
 //! method. For each *business* write it reads the entity's "before" state through the
 //! inner handler, performs the write, and — only if the write succeeded — records an
 //! [`AuditEntry`] with the actor, the affected locations and a field-level diff via
-//! [`db::Handler::put_audit_entry`].
+//! [`db::AuditLogStore::put_audit_entry`].
 //!
 //! **Who** made the write is not a parameter of any `db::Handler` method, so it travels
 //! in a task-local, [`AUDIT_CONTEXT`], set at each entry point (the HTTP/GraphQL request
@@ -48,6 +48,7 @@ mod nitc_groups;
 mod people;
 mod periods;
 mod sessions;
+mod test_pagination;
 mod trophies;
 mod user_tokens;
 mod users;
@@ -821,7 +822,7 @@ pub fn session_update_changes(
 }
 
 /// An existing session moved onto another device's key by
-/// [`db::Handler::bind_session_key`].
+/// [`db::SessionStore::bind_session_key`].
 pub fn session_rekey_changes(before: &Session, expires_at: u64, now: u64) -> Vec<AuditFieldChange> {
     let before = session_fields(before);
     let mut after = before.clone();
@@ -1333,44 +1334,24 @@ fn first<T>(result: db::Result<Vec<Option<T>>>) -> db::Result<Option<T>> {
     result.map(|rows| rows.into_iter().next().flatten())
 }
 
-impl<D: db::Handler> db::Handler for AuditingHandler<D> {
-    // ── Audited writes ───────────────────────────────────────────────────────
-
-    // ── Deliberately not audited ─────────────────────────────────────────────
-    //
-    // Bookkeeping that is not a business change, or that is high-volume plumbing:
-    //   * `update_oauth_grant`: token rotation and `last_used_at`.
-    //   * `update_user_token`: `last_used_at`.
-    //   * login codes, WebAuthn challenge state and ephemeral state: short-lived
-    //     scratch records with their own TTL.
-    //   * the NITC export state machine (`get_or_create_nitc_event_for_day`,
-    //     `bump_*_version`, `set_*`, `*_synced`, `update_period_nitc_exported`,
-    //     `clear_period_nitc_participant`): written by the export worker, not by a
-    //     person, and replayed on every export.
-    //   * the trophy methods (`write_trophy`, `delete_trophy_notices`): perpetual
-    //     trophies are worked out from periods, like person `BadgeState`, and the
-    //     period writes they follow from are audited. Reads pass through.
-    // The excluded *shapes* of audited methods (`AccessTime`, session `Info`,
-    // `TouchLastUsed`, `LastSyncTime`) are handled inside those methods above.
-    // `put_audit_entry` itself must of course not recurse into auditing.
-
-    // ── Everything else: straight delegation ─────────────────────────────────
-
-    async fn scan_user_tokens(
-        &self,
-        cursor: Option<db::ScanCursor>,
-        limit: i32,
-    ) -> db::Result<db::ScanPage<db::UserToken>> {
-        self.inner.scan_user_tokens(cursor, limit).await
-    }
-
-    async fn list_test_pagination(
-        &self,
-        page: db::ListTestPaginationPage,
-    ) -> db::Result<Vec<db::TestPaginationRow>> {
-        self.inner.list_test_pagination(page).await
-    }
-}
+// What each domain's impl (in `audit/<domain>.rs`) audits and what it deliberately
+// doesn't. Not audited is bookkeeping that is not a business change, or that is
+// high-volume plumbing:
+//   * `update_oauth_grant`: token rotation and `last_used_at`.
+//   * `update_user_token`: `last_used_at`.
+//   * login codes, WebAuthn challenge state and ephemeral state: short-lived
+//     scratch records with their own TTL.
+//   * the NITC export state machine (`get_or_create_nitc_event_for_day`,
+//     `bump_*_version`, `set_*`, `*_synced`, `update_period_nitc_exported`,
+//     `clear_period_nitc_participant`): written by the export worker, not by a
+//     person, and replayed on every export.
+//   * the trophy methods (`write_trophy`, `delete_trophy_notices`): perpetual
+//     trophies are worked out from periods, like person `BadgeState`, and the
+//     period writes they follow from are audited. Reads pass through.
+// The excluded *shapes* of audited methods (`AccessTime`, session `Info`,
+// `TouchLastUsed`, `LastSyncTime`) are handled inside those methods.
+// `put_audit_entry` itself must of course not recurse into auditing.
+impl<D: db::Handler> db::Handler for AuditingHandler<D> {}
 
 #[cfg(test)]
 mod tests {

@@ -138,7 +138,7 @@ fn new_session_item(
     Ok((item, session))
 }
 
-/// Which item of a [`db::Handler::bind_session_key`] transaction made it fail: the
+/// Which item of a [`db::SessionStore::bind_session_key`] transaction made it fail: the
 /// `kiosk_key` row first, then the holder if there is one, then the target, then the
 /// unconditional enrollment-record delete and the target's old key row. `Err(())` when
 /// it was cancelled by a concurrent transaction rather than a failed condition, `None`

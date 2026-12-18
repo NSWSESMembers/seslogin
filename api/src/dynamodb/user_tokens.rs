@@ -152,4 +152,13 @@ impl db::UserTokenStore for Handler {
         );
         Ok(())
     }
+
+    async fn scan_user_tokens(
+        &self,
+        cursor: Option<db::ScanCursor>,
+        limit: i32,
+    ) -> db::Result<db::ScanPage<UserToken>> {
+        self.scan_page("scan_user_tokens", "user_token", cursor, limit)
+            .await
+    }
 }

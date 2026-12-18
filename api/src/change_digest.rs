@@ -1,7 +1,7 @@
 //! Daily "membership changes" digest: audit entries in, per-location summary out.
 //!
 //! This module is pure. It takes the audit entries filed at one location (as
-//! `db::Handler::list_audit_entries` with `AuditScope::Location` returns them) and
+//! `db::AuditLogStore::list_audit_entries` with `AuditScope::Location` returns them) and
 //! reduces them to what a unit's admin wants to know about the previous day: who joined
 //! or left, who SES stopped listing, whose details changed, and what changed about the
 //! unit itself. It also renders the result as an email (HTML and plain text). It reads no

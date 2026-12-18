@@ -31,7 +31,7 @@ pub trait NitcEventStore: Sync {
     /// Read-only lookup of the nitc_events rows for (location, nitc_group, date).
     ///
     /// There should be at most one such row; callers that need a single value can
-    /// use [`at_most_one`] to collapse the result and surface an integrity error
+    /// use [`at_most_one`](super::at_most_one) to collapse the result and surface an integrity error
     /// when duplicates exist. The CLI lists all rows so the duplicate situation
     /// can be inspected when it arises.
     fn list_nitc_events_for_day(
@@ -61,7 +61,7 @@ pub trait NitcEventStore: Sync {
     /// Every NITC event at a location, across all groups and dates.
     ///
     /// `location_id-topic_date-index` is hash-keyed on `location_id`, so this is the
-    /// same index [`Handler::list_nitc_events_for_day`] uses, queried without the sort
+    /// same index [`NitcEventStore::list_nitc_events_for_day`] uses, queried without the sort
     /// key. It is the only way to enumerate the `nitc_event` table — otherwise events
     /// are reachable only by following `Period.nitc_event_id`.
     fn list_nitc_events_for_location(
