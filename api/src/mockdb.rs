@@ -8,6 +8,7 @@ mod oauth_grants;
 mod passkeys;
 
 mod api_tokens;
+mod audit_log;
 mod categories;
 mod locations;
 mod nitc_events;
@@ -47,17 +48,6 @@ impl db::Handler for Handler {
         &self,
         _page: db::ListTestPaginationPage,
     ) -> db::Result<Vec<db::TestPaginationRow>> {
-        Self::unsupported()
-    }
-
-    async fn put_audit_entry(&self, _entry: &db::AuditEntry) -> db::Result<()> {
-        Self::unsupported()
-    }
-
-    async fn list_audit_entries(
-        &self,
-        _query: db::ListAuditEntriesQuery,
-    ) -> db::Result<Vec<db::AuditEntry>> {
         Self::unsupported()
     }
 }

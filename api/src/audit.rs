@@ -40,6 +40,7 @@ mod oauth_grants;
 mod passkeys;
 
 mod api_tokens;
+mod audit_log;
 mod categories;
 mod locations;
 mod nitc_events;
@@ -1352,18 +1353,6 @@ impl<D: db::Handler> db::Handler for AuditingHandler<D> {
     // The excluded *shapes* of audited methods (`AccessTime`, session `Info`,
     // `TouchLastUsed`, `LastSyncTime`) are handled inside those methods above.
     // `put_audit_entry` itself must of course not recurse into auditing.
-
-    async fn put_audit_entry(&self, entry: &AuditEntry) -> db::Result<()> {
-        self.inner.put_audit_entry(entry).await
-    }
-
-    // A read: nothing to audit.
-    async fn list_audit_entries(
-        &self,
-        query: db::ListAuditEntriesQuery,
-    ) -> db::Result<Vec<AuditEntry>> {
-        self.inner.list_audit_entries(query).await
-    }
 
     // ── Everything else: straight delegation ─────────────────────────────────
 
