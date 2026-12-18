@@ -79,6 +79,13 @@ pub struct OfflineAlert {
     /// qualifies is checked when an email is due, never assumed from this list.
     /// Stored as `offline_alert_user_ids` (SS, omitted when empty).
     pub user_ids: Vec<String>,
+    /// The worker's own bookkeeping, never set from GraphQL: the `last_contact` it last
+    /// sent an offline alert about, so each outage is alerted once. A newer
+    /// `last_contact` means the kiosk is back. Written only by
+    /// [`SessionUpdateShape::OfflineAlerted`] and cleared only by
+    /// [`SessionUpdateShape::OfflineAlertCleared`]; changing the settings leaves it
+    /// alone. Stored as `offline_alerted_last_contact` (N).
+    pub alerted_last_contact: Option<u64>,
 }
 
 impl Session {
@@ -216,6 +223,20 @@ pub enum SessionUpdateShape<'a> {
         after_secs: Option<u64>,
         /// Sorted and without repeats.
         user_ids: &'a [String],
+    },
+    /// The offline alert worker's record that it alerted on this `last_contact`: set
+    /// only while the session is still `active`, still at that `last_contact` and not
+    /// already alerted, else [`Error::NotFound`](super::Error::NotFound). So a kiosk that
+    /// checked in since it was read is never recorded as offline. Not audited, and
+    /// touches neither `updated_at` nor `version`.
+    OfflineAlerted {
+        last_contact: u64,
+    },
+    /// Clear the record [`Self::OfflineAlerted`] made, only while it still holds
+    /// `last_contact`, else [`Error::NotFound`](super::Error::NotFound). Likewise not
+    /// audited.
+    OfflineAlertCleared {
+        last_contact: u64,
     },
     /// Hide a session that has been unusable for longer than its grace period (see
     /// [`crate::session_retire`]): remove `active`, so it leaves `active-location_id-index`,

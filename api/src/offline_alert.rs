@@ -122,6 +122,7 @@ mod tests {
                 enabled: true,
                 after_secs,
                 user_ids: vec![],
+                alerted_last_contact: None,
             },
             created_at: None,
             updated_at: None,

@@ -24,6 +24,7 @@ pub mod healthcheck;
 pub mod honeycomb;
 pub mod job;
 pub mod kiosk_key_reconcile;
+pub mod kiosk_offline;
 pub mod local_dev;
 pub mod location_sync;
 pub mod mail;
