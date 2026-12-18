@@ -18,6 +18,8 @@ mod ephemeral_state;
 pub use ephemeral_state::*;
 mod kiosk_keys;
 pub use kiosk_keys::*;
+mod periods;
+pub use periods::*;
 
 const NANOID_ALPHABET: [char; 62] = [
     '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I',
@@ -87,20 +89,6 @@ pub fn at_most_one<T>(mut matches: Vec<T>, describe: impl FnOnce() -> String) ->
 
 pub enum ListSessionsQuery {
     ByLocation(String),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PeriodCursor {
-    pub start_time: u64,
-    pub id: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ListPeriodsPage {
-    pub after: Option<PeriodCursor>,
-    pub before: Option<PeriodCursor>,
-    pub limit: i32,
-    pub descending: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -673,29 +661,6 @@ impl RetireReason {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct Period {
-    pub id: String,
-    pub person_id: Option<String>,
-    pub guest_name: Option<String>,
-    /// Free-text comment on the period. Populated from the guest sign-in "reason"
-    /// today, but intended for general use on any period.
-    pub comment: Option<String>,
-    pub location_id: String,
-    pub category_id: Option<String>,
-    pub start_time: u64,
-    pub end_time: Option<u64>,
-    pub signed_in_session_id: Option<String>,
-    pub signed_out_session_id: Option<String>,
-    pub version: u64,
-    pub nitc_event_id: Option<String>,
-    pub nitc_participant_id: Option<i64>,
-    pub nitc_exported_version: Option<u64>,
-    pub deleted: Option<u64>,
-    pub created_at: Option<u64>,
-    pub updated_at: Option<u64>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
 pub struct NitcEvent {
     pub id: String,
     pub location_id: String,
@@ -730,59 +695,11 @@ impl HasID for NitcGroup {
     }
 }
 
-impl HasID for Period {
-    fn id(&self) -> &str {
-        &self.id
-    }
-}
-
 #[derive(Clone, Debug)]
 pub struct NitcTag {
     pub id: i32,
     pub name: String,
     pub primary_activity_name: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum PeriodUpdateShape<'a> {
-    Fields {
-        person_id: &'a str,
-        location_id: &'a str,
-        category_id: &'a str,
-        start_time: i64,
-        end_time: i64,
-        /// Three-state update for the free-text comment: `None` leaves the
-        /// existing comment untouched, `Some(None)` clears it, and
-        /// `Some(Some(_))` sets it.
-        comment: Option<Option<&'a str>>,
-    },
-    TimeCategory {
-        start_time: i64,
-        end_time: i64,
-        category_id: &'a str,
-        signed_out_session_id: Option<&'a str>,
-        /// Three-state update for the free-text comment: `None` leaves the
-        /// existing comment untouched, `Some(None)` clears it, and
-        /// `Some(Some(_))` sets it.
-        comment: Option<Option<&'a str>>,
-        /// When `Some`, the write only lands if the period is still at this version
-        /// and still open; otherwise it fails with [`Error::Conflict`] and changes
-        /// nothing. `None` (the admin edit pages, the kiosk) only requires the row to
-        /// exist.
-        expected_version: Option<u64>,
-    },
-    /// Admin edit of a guest period: name, times, and comment only. A guest
-    /// period has no person and no category, so those are never touched here.
-    Guest {
-        guest_name: &'a str,
-        start_time: i64,
-        end_time: i64,
-        /// Three-state update for the free-text comment: `None` leaves the
-        /// existing comment untouched, `Some(None)` clears it, and
-        /// `Some(Some(_))` sets it.
-        comment: Option<Option<&'a str>>,
-    },
-    Delete,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1163,6 +1080,7 @@ pub struct ListAuditEntriesQuery {
 /// | WebAuthn passkeys and challenge state | [`PasskeyStore`] | `passkeys.rs` |
 /// | Generic ephemeral state | [`EphemeralStateStore`] | `ephemeral_state.rs` |
 /// | Kiosk device keys | [`KioskKeyStore`] | `kiosk_keys.rs` |
+/// | Attendance periods | [`PeriodStore`] | `periods.rs` |
 ///
 /// The file of that name under `db/` holds the row types and the trait; the ones under
 /// `dynamodb/`, `audit/`, `mockdb/` and `tests/common/` hold each implementation.
@@ -1186,6 +1104,7 @@ pub trait Handler:
     + PasskeyStore
     + EphemeralStateStore
     + KioskKeyStore
+    + PeriodStore
 {
     fn get_users<T: AsRef<str> + Sync>(
         &self,
@@ -1268,59 +1187,10 @@ pub trait Handler:
         location_id: &str,
         skip_deleted: bool,
     ) -> impl Future<Output = Result<Vec<Person>>> + Send;
-    fn list_periods_for_location(
-        &self,
-        location_id: &str,
-        only_active: bool,
-        timestamp_range: Option<(u64, u64)>,
-        category_ids: Option<&[String]>,
-        page: ListPeriodsPage,
-    ) -> impl Future<Output = Result<Vec<Period>>> + Send;
     fn list_test_pagination(
         &self,
         page: ListTestPaginationPage,
     ) -> impl Future<Output = Result<Vec<TestPaginationRow>>> + Send;
-    fn list_periods_for_person(
-        &self,
-        person_id: &str,
-        location_id: Option<&str>,
-        only_unfinished: Option<bool>,
-        category_ids: Option<&[String]>,
-        page: ListPeriodsPage,
-    ) -> impl Future<Output = Result<Vec<Period>>> + Send;
-    fn get_periods<T: AsRef<str> + Sync>(
-        &self,
-        ids: &[T],
-    ) -> impl Future<Output = Result<Vec<Option<Period>>>> + Send;
-    /// Ends the given period by setting its end_time to the current time
-    fn end_period(
-        &self,
-        period: &Period,
-        signed_out_session_id: Option<&str>,
-    ) -> impl Future<Output = Result<Period>> + Send;
-    /// Create a new open (not yet signed-out) period for the given person at the
-    /// given location.
-    ///
-    /// `signed_in_session_id` is the originating kiosk; the scan flow always
-    /// supplies it, but a record created by hand (the `cli period create-signin`
-    /// test helper) may have none. `start_time` defaults to now — pass `Some` to
-    /// backdate it, e.g. to exercise the kiosk "forgot to sign out" interstitial.
-    fn start_period_for_person_location(
-        &self,
-        person_id: &str,
-        location_id: &str,
-        signed_in_session_id: Option<&str>,
-        start_time: Option<u64>,
-    ) -> impl Future<Output = Result<Period>> + Send;
-    /// Create a new open guest period starting now at the given location.
-    /// Writes no person_id attribute (sparse person GSI) and no category.
-    fn start_guest_period(
-        &self,
-        location_id: &str,
-        guest_name: &str,
-        comment: Option<&str>,
-        signed_in_session_id: &str,
-    ) -> impl Future<Output = Result<Period>> + Send;
     fn create_person(
         &self,
         location_id: &str,
@@ -1344,23 +1214,6 @@ pub trait Handler:
         email: &str,
     ) -> impl Future<Output = Result<()>> + Send;
 
-    fn create_period(
-        &self,
-        person_id: &str,
-        location_id: &str,
-        category_id: &str,
-        start_time: u64,
-        end_time: u64,
-        comment: Option<&str>,
-    ) -> impl Future<Output = Result<Period>> + Send;
-    /// Returns the period's new `version` (post-increment), so callers that
-    /// publish a realtime event for the mutation don't need a second read to
-    /// learn it.
-    fn update_period(
-        &self,
-        id: &str,
-        change: PeriodUpdateShape<'_>,
-    ) -> impl Future<Output = Result<u64>> + Send;
     fn create_session(
         &self,
         location_id: &str,
@@ -1525,12 +1378,6 @@ pub trait Handler:
         limit: i32,
     ) -> impl Future<Output = Result<ScanPage<Person>>> + Send;
 
-    fn scan_periods(
-        &self,
-        cursor: Option<ScanCursor>,
-        limit: i32,
-    ) -> impl Future<Output = Result<ScanPage<Period>>> + Send;
-
     /// Every `person_unit` row (about 12k). Directory sync reads the table once a run.
     fn scan_person_units(&self) -> impl Future<Output = Result<Vec<PersonUnit>>> + Send;
 
@@ -1593,9 +1440,6 @@ pub trait Handler:
 
     fn list_nitc_tags(&self) -> impl Future<Output = Result<Vec<NitcTag>>> + Send;
     fn put_nitc_tag(&self, tag: &NitcTag) -> impl Future<Output = Result<()>> + Send;
-
-    /// Atomically increment period.version and return the new value, to trigger NITC re-export.
-    fn bump_period_version(&self, period_id: &str) -> impl Future<Output = Result<u64>> + Send;
 
     /// Atomically increment nitc_event.version and return the new value.
     fn bump_nitc_event_version(&self, event_id: &str) -> impl Future<Output = Result<u64>> + Send;

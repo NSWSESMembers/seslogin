@@ -1081,7 +1081,7 @@ async fn get_and_find_member_return_the_member_with_their_last_period() {
     seed_unit(&app);
     let bearer = grant_user(&app, "user-1", &[], &["loc-1"]).await;
     {
-        use seslogin::db::Handler as _;
+        use seslogin::db::PeriodStore as _;
         app.db
             .start_period_for_person_location("p-alice", "loc-1", None, Some(1_760_000_000))
             .await
