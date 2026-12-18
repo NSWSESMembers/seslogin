@@ -25,7 +25,8 @@ use crate::badges;
 use crate::db;
 use crate::db::ListSessionsQuery;
 use crate::db::{
-    Handler, KioskKeyStore, OAuthGrantStore, PasskeyStore, PeriodStore, PersonStore, SessionStore,
+    Handler, KioskKeyStore, LocationStore, OAuthGrantStore, PasskeyStore, PeriodStore, PersonStore,
+    SessionStore,
 };
 use crate::realtime;
 use crate::realtime::Handler as _;

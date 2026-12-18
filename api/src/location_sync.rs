@@ -1,5 +1,5 @@
 use crate::audit::AuditingHandler;
-use crate::db::{self, Handler as _, ListLocationsFilter};
+use crate::db::{self, ListLocationsFilter, LocationStore as _};
 use crate::dynamodb;
 use crate::ses_api::{
     SesAccreditation, SesAddress, SesClient, SesDirectoryEntity, SesHeadquarters, SesSearchClient,
