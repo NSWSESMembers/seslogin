@@ -28,9 +28,13 @@ pub mod environment;
 pub mod error;
 #[cfg(debug_assertions)]
 pub mod error_injection;
+mod events;
 pub mod feedback;
+mod kiosk_badges;
 pub mod kiosk_enrollment;
+pub mod kiosk_scan;
 pub mod locations;
+pub mod login;
 pub mod member_settings;
 pub mod mutations;
 pub mod nitc_groups;
@@ -267,7 +271,7 @@ pub fn build_schema<A: App + HasDb + HasQueues + HasMail + HasRealtime + Send + 
     let builder = Schema::build(
         QueryRoot::new(),
         // TODO: stop passing app into MutationRoot, use .data()
-        MutationRoot { app: app.clone() },
+        MutationRoot::new(app.clone()),
         EmptySubscription,
     )
     .data(app.clone())

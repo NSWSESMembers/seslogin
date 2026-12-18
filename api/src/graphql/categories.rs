@@ -1,21 +1,19 @@
 //! Activity categories.
 
+#![allow(clippy::too_many_arguments)]
+
+use anyhow::{Result, anyhow};
+use async_graphql::dataloader::DataLoader;
+use async_graphql::{Context, ID, MaybeUndefined, Object};
+use std::marker::PhantomData;
+use std::sync::Arc;
+
 use super::CategoryId;
 use super::auth::{AuthGuard, AuthRequirement};
 use super::dataloader::DatabaseLoader;
 use super::nitc_groups::NitcGroup;
-use crate::app::App;
-use crate::app::HasDb;
-use crate::db;
-use crate::db::{CategoryStore, NitcGroupStore};
-use anyhow::Result;
-use anyhow::anyhow;
-use async_graphql::Context;
-use async_graphql::ID;
-use async_graphql::Object;
-use async_graphql::dataloader::DataLoader;
-use std::marker::PhantomData;
-use std::sync::Arc;
+use crate::app::{App, HasDb};
+use crate::db::{self, CategoryStore, NitcGroupStore};
 
 #[derive(Debug, PartialEq)]
 pub struct Category<A: App + HasDb + 'static> {
@@ -126,5 +124,136 @@ impl<A: App + HasDb + Send + Sync + 'static> CategoriesQuery<A> {
         let app = ctx.data_unchecked::<Arc<A>>();
         let items = app.db().list_categories().await?;
         Ok(items.into_iter().map(Category::new).collect())
+    }
+}
+
+/// Apply a three-state argument to a stored optional value: omitted keeps it, null or
+/// an empty string clears it, anything else replaces it.
+fn merge_display(arg: MaybeUndefined<String>, current: Option<String>) -> Option<String> {
+    match arg {
+        MaybeUndefined::Undefined => current,
+        MaybeUndefined::Null => None,
+        MaybeUndefined::Value(v) => Some(v).filter(|s| !s.is_empty()),
+    }
+}
+
+/// `MutationRoot`'s fields for this module.
+pub struct CategoriesMutation<A> {
+    pub(super) app: Arc<A>,
+}
+
+#[Object]
+impl<A: App + HasDb + Send + Sync + 'static> CategoriesMutation<A> {
+    #[graphql(guard = "AuthGuard::new(AuthRequirement::SuperUser)")]
+    async fn create_category(
+        &self,
+        name: String,
+        is_virtual: bool,
+        nitc_group_id: Option<String>,
+        nitc_participant_type: Option<String>,
+        #[graphql(desc = "Kiosk group the category appears under, e.g. \"Training\".")]
+        group_name: Option<String>,
+        #[graphql(desc = "Short name the kiosk shows, e.g. \"AIIMS\".")] short_name: Option<String>,
+        #[graphql(desc = "Kiosk icon name, e.g. \"aiims\".")] icon: Option<String>,
+    ) -> Result<Category<A>> {
+        let nitc_group_id = nitc_group_id.as_deref().filter(|s| !s.is_empty());
+        let nitc_participant_type = nitc_participant_type.as_deref().filter(|s| !s.is_empty());
+        let display = db::CategoryDisplay {
+            group_name: group_name.filter(|s| !s.is_empty()),
+            short_name: short_name.filter(|s| !s.is_empty()),
+            icon: icon.filter(|s| !s.is_empty()),
+        };
+        let item = self
+            .app
+            .db()
+            .create_category(
+                None,
+                &name,
+                is_virtual,
+                nitc_group_id,
+                nitc_participant_type,
+                &display,
+            )
+            .await?;
+        Ok(Category::new(item))
+    }
+
+    #[graphql(guard = "AuthGuard::new(AuthRequirement::SuperUser)")]
+    async fn update_category(
+        &self,
+        id: ID,
+        name: String,
+        enabled: bool,
+        is_virtual: bool,
+        nitc_group_id: Option<String>,
+        nitc_participant_type: Option<String>,
+        #[graphql(
+            desc = "Kiosk group name. Omit to leave unchanged, null (or empty) to clear, or a string to set."
+        )]
+        group_name: MaybeUndefined<String>,
+        #[graphql(
+            desc = "Short display name. Omit to leave unchanged, null (or empty) to clear, or a string to set."
+        )]
+        short_name: MaybeUndefined<String>,
+        #[graphql(
+            desc = "Icon name. Omit to leave unchanged, null (or empty) to clear, or a string to set."
+        )]
+        icon: MaybeUndefined<String>,
+    ) -> Result<Category<A>> {
+        let nitc_group_id = nitc_group_id.as_deref().filter(|s| !s.is_empty());
+        let nitc_participant_type = nitc_participant_type.as_deref().filter(|s| !s.is_empty());
+        // The display fields are three-state, so an omitted one keeps what is stored.
+        // The storage layer replaces all three, hence the read-back.
+        let current = self
+            .app
+            .db()
+            .get_categories(&[&id])
+            .await?
+            .into_iter()
+            .next()
+            .flatten()
+            .ok_or_else(|| anyhow!("Category with ID {:?} missing", id))?;
+        let display = db::CategoryDisplay {
+            group_name: merge_display(group_name, current.group_name),
+            short_name: merge_display(short_name, current.short_name),
+            icon: merge_display(icon, current.icon),
+        };
+        self.app
+            .db()
+            .update_category(
+                &id,
+                &name,
+                enabled,
+                is_virtual,
+                nitc_group_id,
+                nitc_participant_type,
+                &display,
+            )
+            .await?;
+
+        let rec = self.app.db().get_categories(&[&id]).await?;
+        Ok(Category::new(rec.into_iter().next().flatten().ok_or_else(
+            || anyhow!("Category with ID {:?} missing", id),
+        )?))
+    }
+}
+
+#[cfg(test)]
+mod category_display_tests {
+    use super::*;
+
+    #[test]
+    fn merge_display_is_three_state() {
+        let cur = || Some("old".to_string());
+        assert_eq!(merge_display(MaybeUndefined::Undefined, cur()), cur());
+        assert_eq!(merge_display(MaybeUndefined::Null, cur()), None);
+        assert_eq!(
+            merge_display(MaybeUndefined::Value(String::new()), cur()),
+            None
+        );
+        assert_eq!(
+            merge_display(MaybeUndefined::Value("new".into()), cur()),
+            Some("new".to_string())
+        );
     }
 }

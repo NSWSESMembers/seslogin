@@ -1,7 +1,17 @@
 //! Members.
 
+use anyhow::{Result, anyhow};
+use async_graphql::connection::{Connection, EmptyFields};
+use async_graphql::dataloader::DataLoader;
+use async_graphql::{Context, ID, Object, SimpleObject};
+use std::collections::HashMap;
+use std::marker::PhantomData;
+use std::sync::Arc;
+use tracing::warn;
+
 use super::auth::{
-    AuthGuard, AuthRequirement, can_write_location, require_location_access, require_person_access,
+    AuthGuard, AuthRequirement, can_write_location, require_location_access,
+    require_location_write_access, require_person_access, require_writable,
 };
 use super::dataloader::DatabaseLoader;
 use super::locations::Location;
@@ -11,23 +21,9 @@ use super::periods::{
     encode_period_cursor,
 };
 use super::{LocationId, PersonId};
-use crate::app::App;
-use crate::app::HasDb;
+use crate::app::{App, HasDb};
 use crate::badges;
-use crate::db;
-use crate::db::{LocationStore, PeriodStore, PersonStore};
-use anyhow::Result;
-use anyhow::anyhow;
-use async_graphql::Context;
-use async_graphql::ID;
-use async_graphql::Object;
-use async_graphql::SimpleObject;
-use async_graphql::connection::{Connection, EmptyFields};
-use async_graphql::dataloader::DataLoader;
-use std::collections::HashMap;
-use std::marker::PhantomData;
-use std::sync::Arc;
-use tracing::warn;
+use crate::db::{self, LocationStore, PeriodStore, PersonStore};
 
 async fn location_name_by_id_for_badges<A: App + HasDb + Send + Sync>(
     app: &Arc<A>,
@@ -500,5 +496,154 @@ impl<A: App + HasDb + Send + Sync + 'static> PeopleQuery<A> {
             id: ID(person_id),
             member_number: registration_number.to_string(),
         }))
+    }
+}
+
+/// `MutationRoot`'s fields for this module.
+pub struct PeopleMutation<A> {
+    pub(super) app: Arc<A>,
+}
+
+impl<A: App + HasDb + Send + Sync + 'static> PeopleMutation<A> {
+    /// Reject the mutation if any non-deleted person already holds `registration_number`.
+    ///
+    /// Registration numbers (member numbers) are intended to be globally unique. DynamoDB cannot
+    /// enforce uniqueness on a non-key attribute, so we check at the application layer before
+    /// writing. Soft-deleted holders do not block reuse — only active duplicates are the problem.
+    ///
+    /// `exclude_person_id` is the id of the record being edited, so that re-saving a person with
+    /// its own unchanged number succeeds.
+    async fn ensure_registration_number_available(
+        &self,
+        registration_number: &str,
+        exclude_person_id: Option<&str>,
+    ) -> Result<()> {
+        let candidate_ids: Vec<String> = self
+            .app
+            .db()
+            .get_person_id_by_registration_number(registration_number)
+            .await?
+            .into_iter()
+            .filter(|id| Some(id.as_str()) != exclude_person_id)
+            .collect();
+
+        if candidate_ids.is_empty() {
+            return Ok(());
+        }
+
+        let has_active_holder = self
+            .app
+            .db()
+            .get_persons(&candidate_ids)
+            .await?
+            .into_iter()
+            .flatten()
+            .any(|person| person.deleted.is_none());
+
+        if has_active_holder {
+            return Err(anyhow!(
+                "A member with member number {registration_number} already exists"
+            ));
+        }
+
+        Ok(())
+    }
+}
+
+#[Object]
+impl<A: App + HasDb + Send + Sync + 'static> PeopleMutation<A> {
+    #[graphql(guard = "AuthGuard::new(AuthRequirement::User)")]
+    async fn create_person(
+        &self,
+        ctx: &Context<'_>,
+        location_id: ID,
+        first_name: String,
+        last_name: String,
+        #[graphql(name = "memberNumber")] registration_number: String,
+    ) -> Result<Person<A>> {
+        require_writable(ctx)?;
+        require_location_write_access(ctx, &location_id)?;
+        self.app
+            .db()
+            .get_locations(&[&location_id])
+            .await?
+            .into_iter()
+            .next()
+            .flatten()
+            .ok_or_else(|| anyhow!("Location {:?} not found", location_id))?;
+
+        self.ensure_registration_number_available(&registration_number, None)
+            .await?;
+
+        let rec = self
+            .app
+            .db()
+            .create_person(&location_id, &first_name, &last_name, &registration_number)
+            .await?;
+
+        Ok(Person::new(rec))
+    }
+
+    #[graphql(guard = "AuthGuard::new(AuthRequirement::User)")]
+    async fn update_person(
+        &self,
+        ctx: &Context<'_>,
+        id: ID,
+        first_name: String,
+        last_name: String,
+        #[graphql(name = "memberNumber")] registration_number: String,
+    ) -> Result<Person<A>> {
+        require_writable(ctx)?;
+        let existing = self
+            .app
+            .db()
+            .get_persons(&[&id])
+            .await?
+            .into_iter()
+            .next()
+            .flatten()
+            .ok_or_else(|| anyhow!("Person with ID {:?} missing", id))?;
+        require_location_write_access(ctx, &existing.location_id)?;
+
+        self.ensure_registration_number_available(&registration_number, Some(id.as_str()))
+            .await?;
+
+        self.app
+            .db()
+            .update_person(
+                &id,
+                db::PersonUpdateShape::Fields {
+                    first_name: &first_name,
+                    last_name: &last_name,
+                    registration_number: &registration_number,
+                },
+            )
+            .await?;
+
+        let mut rec = self.app.db().get_persons(&[&id]).await?;
+        Ok(Person::new(rec.pop().flatten().ok_or_else(|| {
+            anyhow!("Person with ID {:?} missing", id)
+        })?))
+    }
+
+    #[graphql(guard = "AuthGuard::new(AuthRequirement::User)")]
+    async fn delete_person(&self, ctx: &Context<'_>, id: ID) -> Result<bool> {
+        require_writable(ctx)?;
+        let existing = self
+            .app
+            .db()
+            .get_persons(&[&id])
+            .await?
+            .into_iter()
+            .next()
+            .flatten()
+            .ok_or_else(|| anyhow!("Person with ID {:?} missing", id))?;
+        require_location_write_access(ctx, &existing.location_id)?;
+
+        self.app
+            .db()
+            .update_person(&id, db::PersonUpdateShape::Delete)
+            .await?;
+        Ok(true)
     }
 }

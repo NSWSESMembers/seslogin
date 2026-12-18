@@ -1,17 +1,17 @@
 //! OAuth: the consent page's request and the "Connected apps" list.
 
-use super::auth::{AuthGuard, AuthRequirement};
-use crate::app::App;
-use crate::app::HasDb;
-use crate::db;
-use anyhow::Result;
-use anyhow::anyhow;
-use async_graphql::Context;
-use async_graphql::ID;
-use async_graphql::Object;
-use async_graphql::SimpleObject;
+#![allow(clippy::too_many_arguments)]
+
+use anyhow::{Context as _, Result, anyhow};
+use async_graphql::{Context, ID, Object, SimpleObject};
 use std::marker::PhantomData;
 use std::sync::Arc;
+
+use super::auth::{AuthGuard, AuthRequirement, require_not_oauth_grant, require_writable};
+use crate::app::{App, HasDb};
+use crate::auth::{self, AuthInfo};
+use crate::db::{self, EphemeralStateStore, OAuthGrantStore};
+use crate::oauth;
 
 /// What the OAuth consent screen needs to show before a user approves or denies
 /// an authorization request: the client's name, and — the one value that
@@ -134,5 +134,136 @@ impl<A: App + HasDb + Send + Sync + 'static> OAuthGrantsQuery<A> {
             client_name: client.client_name,
             redirect_host,
         })
+    }
+}
+
+/// `MutationRoot`'s fields for this module.
+pub struct OAuthGrantsMutation<A> {
+    pub(super) app: Arc<A>,
+}
+
+#[Object]
+impl<A: App + HasDb + Send + Sync + 'static> OAuthGrantsMutation<A> {
+    /// Approve an OAuth authorization request: the user has seen the consent
+    /// screen (`oauthAuthorizationRequest`) and clicked "Approve". Mints a
+    /// single-use authorization code and returns the client's `redirect_uri`
+    /// with `code` (and `state`, if given) appended — the caller just navigates
+    /// there.
+    ///
+    /// Re-validates the client id and redirect URI itself rather than trusting
+    /// whatever the consent page last read: nothing stops a client from calling
+    /// this directly, so every check the query made is repeated here.
+    #[graphql(guard = "AuthGuard::new(AuthRequirement::User)")]
+    async fn approve_oauth_authorization(
+        &self,
+        ctx: &Context<'_>,
+        client_id: String,
+        redirect_uri: String,
+        code_challenge: String,
+        code_challenge_method: String,
+        scope: Option<String>,
+        resource: Option<String>,
+        state: Option<String>,
+    ) -> Result<String> {
+        require_writable(ctx)?;
+        require_not_oauth_grant(ctx, "Connecting an app")?;
+        let user_id = match ctx.data_opt::<AuthInfo>() {
+            Some(AuthInfo::User { id, .. }) => id.clone(),
+            _ => return Err(anyhow!("Must provide user token")),
+        };
+
+        let client = crate::oauth_clients::resolve_client(
+            &self.app.server_secret().oauth_client_id_key(),
+            &client_id,
+        )
+        .ok_or_else(|| anyhow!("Unknown or invalid client"))?;
+        if client.member_sign_in {
+            return Err(super::tally_sign_in::member_sign_in_client(&client));
+        }
+        super::auth::check_oauth_redirect(ctx, &*self.app, &client, &redirect_uri).await?;
+        // Path only: there's no reliable API base URL here. The token endpoint
+        // checks the full URL; this just refuses early, before a code is minted.
+        if let Some(resource) = &resource
+            && !client.allows_resource_path(resource)
+        {
+            return Err(anyhow!("resource is not available to this client"));
+        }
+        if code_challenge_method != "S256" {
+            return Err(anyhow!("code_challenge_method must be S256"));
+        }
+        // RFC 7636 S256 challenges are exactly the base64url (no padding)
+        // encoding of a 32-byte SHA-256 digest: always 43 characters.
+        if code_challenge.len() != 43
+            || !code_challenge
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        {
+            return Err(anyhow!(
+                "code_challenge does not look like a valid S256 challenge"
+            ));
+        }
+        if let Some(scope) = &scope
+            && scope != oauth::DEFAULT_SCOPE
+        {
+            return Err(anyhow!("Unsupported scope: {scope:?}"));
+        }
+
+        let now = crate::clock::now_sec();
+        let code = crate::nonce::generate_nonce(32);
+        let payload = crate::oauth_http::AuthCodePayload {
+            user_id: Some(user_id),
+            person_id: None,
+            client_id: client_id.clone(),
+            client_name: client.client_name,
+            redirect_uri: redirect_uri.clone(),
+            code_challenge,
+            scope,
+            resource,
+        };
+        let payload_json =
+            serde_json::to_string(&payload).context("serializing authorization code payload")?;
+        self.app
+            .db()
+            .put_ephemeral_state(
+                &crate::oauth_http::oauth_code_state_id(&auth::hash_token(&code)),
+                crate::oauth_http::OAUTH_CODE_STATE_KIND,
+                &payload_json,
+                now + crate::oauth_http::OAUTH_CODE_TTL_S,
+            )
+            .await?;
+
+        let mut url = url::Url::parse(&redirect_uri)
+            .map_err(|_| anyhow!("redirect_uri is not a valid URL"))?;
+        url.query_pairs_mut().append_pair("code", &code);
+        if let Some(state) = &state {
+            url.query_pairs_mut().append_pair("state", state);
+        }
+        Ok(url.to_string())
+    }
+
+    /// Revoke a "connected app". Callers may revoke their own grants; a
+    /// super user may also revoke anyone's. Anything else — including a grant
+    /// that doesn't exist — fails the same "not found" way, so a caller can't
+    /// probe for other users' grant IDs.
+    #[graphql(guard = "AuthGuard::new(AuthRequirement::User)")]
+    async fn revoke_oauth_grant(&self, ctx: &Context<'_>, id: ID) -> Result<bool> {
+        require_writable(ctx)?;
+        let (caller_id, is_super) = match ctx.data_opt::<AuthInfo>() {
+            Some(AuthInfo::User { id, is_super, .. }) => (id.clone(), *is_super),
+            _ => return Err(anyhow!("Not authenticated")),
+        };
+
+        let grant = self
+            .app
+            .db()
+            .get_oauth_grant(&id)
+            .await?
+            .ok_or_else(|| anyhow!("OAuth grant not found"))?;
+        if !is_super && grant.user_id.as_deref() != Some(caller_id.as_str()) {
+            return Err(anyhow!("OAuth grant not found"));
+        }
+
+        self.app.db().delete_oauth_grant(&id).await?;
+        Ok(true)
     }
 }

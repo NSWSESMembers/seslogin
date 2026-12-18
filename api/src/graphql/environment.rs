@@ -1,10 +1,9 @@
 //! Build and deployment information.
 
-use crate::app::App;
-use crate::app::HasDb;
-use async_graphql::Object;
-use async_graphql::SimpleObject;
+use async_graphql::{Object, SimpleObject};
 use std::marker::PhantomData;
+
+use crate::app::{App, HasDb};
 
 /// Build and deployment information about the API server.
 #[derive(SimpleObject, Clone, Debug)]

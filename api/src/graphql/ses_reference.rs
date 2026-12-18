@@ -1,19 +1,16 @@
 //! Reference data read live from the SES API.
 
-use super::auth::{AuthGuard, AuthRequirement};
-use crate::app::App;
-use crate::app::HasDb;
-use crate::db::NitcGroupStore;
-use crate::ses_api;
-use anyhow::Result;
-use anyhow::anyhow;
-use async_graphql::Context;
-use async_graphql::ID;
-use async_graphql::Object;
+use anyhow::{Result, anyhow};
+use async_graphql::{Context, ID, Object};
 use std::marker::PhantomData;
 use std::sync::Arc;
 use tracing::warn;
 use xxhash_rust::xxh64::xxh64;
+
+use super::auth::{AuthGuard, AuthRequirement};
+use crate::app::{App, HasDb};
+use crate::db::NitcGroupStore;
+use crate::ses_api;
 
 #[derive(Clone, Debug)]
 struct SesHeadquarters {

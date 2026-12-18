@@ -8,10 +8,12 @@
 //! same as one that doesn't exist, so a caller can't probe for passkey IDs.
 
 use anyhow::Result;
-use async_graphql::{Context, ID, SimpleObject};
+use async_graphql::{Context, ID, Object, SimpleObject};
 use std::sync::Arc;
 
+use super::auth::{AuthGuard, AuthRequirement, require_not_oauth_grant};
 use super::error::{ApiError, ErrorCode};
+use super::passkeys::PasskeyChallenge;
 use crate::app::{App, HasDb, HasMail};
 use crate::auth::AuthInfo;
 use crate::db::{self, EphemeralStateStore as _, PasskeyStore as _};
@@ -406,4 +408,114 @@ pub(super) async fn finish_setup<A: HasDb>(
     let mut url = url::Url::parse(&read.grant.redirect_uri)?;
     url.query_pairs_mut().append_pair("passkey", "saved");
     Ok(url.to_string())
+}
+
+/// `MutationRoot`'s fields for this module.
+pub struct TallyPasskeysMutation<A> {
+    pub(super) app: Arc<A>,
+}
+
+#[Object]
+impl<A: App + HasDb + HasMail + Send + Sync + 'static> TallyPasskeysMutation<A> {
+    /// Rename one of the passkeys that sign the signed-in member in to Tally
+    /// (`TallyViewer.passkeys`). Tally members only; anyone else's passkey is
+    /// `NOT_FOUND`.
+    #[graphql(guard = "AuthGuard::new(AuthRequirement::Member)")]
+    async fn rename_tally_passkey(
+        &self,
+        ctx: &Context<'_>,
+        id: ID,
+        name: String,
+    ) -> Result<TallyPasskey> {
+        rename(ctx, self.app.as_ref(), &id, &name).await
+    }
+
+    /// Delete one of the passkeys that sign the signed-in member in to Tally
+    /// (`TallyViewer.passkeys`). A user's passkey then no longer signs in to the
+    /// SESLogin site either. Returns its ID. Tally members only; anyone else's
+    /// passkey is `NOT_FOUND`.
+    #[graphql(guard = "AuthGuard::new(AuthRequirement::Member)")]
+    async fn delete_tally_passkey(&self, ctx: &Context<'_>, id: ID) -> Result<ID> {
+        delete(ctx, self.app.as_ref(), &id).await
+    }
+
+    /// A single-use, 10-minute ticket for adding a passkey from Tally: Tally opens
+    /// `/tally/passkey#<ticket>` on its SESLogin site, which confirms an email with
+    /// a code (`sendTallyPasskeySetupCode`, `verifyTallyPasskeySetupCode`) and then
+    /// saves the passkey with `beginTallyPasskeySetup` and `finishTallyPasskeySetup`.
+    /// The passkey is the SESLogin user's when the confirmed email is an enabled
+    /// user's, else the member's own. Tally members only.
+    #[graphql(guard = "AuthGuard::new(AuthRequirement::Member)")]
+    async fn start_tally_passkey_setup(&self, ctx: &Context<'_>) -> Result<String> {
+        start_setup(ctx, self.app.as_ref()).await
+    }
+
+    /// Email a Tally sign-in code to `email` for a ticket from
+    /// `startTallyPasskeySetup`, if that email signs in as the ticket's member.
+    /// Always `true` for a live ticket, so the answer says nothing about the email;
+    /// `BAD_REQUEST` once the ticket has expired, been used, or its Tally sign-in has
+    /// been revoked.
+    async fn send_tally_passkey_setup_code(
+        &self,
+        ctx: &Context<'_>,
+        ticket: String,
+        email: String,
+    ) -> Result<bool> {
+        require_not_oauth_grant(ctx, "Adding a passkey")?;
+        send_setup_code(&*self.app, &ticket, &email).await
+    }
+
+    /// Confirm the email for a passkey setup ticket with the code
+    /// `sendTallyPasskeySetupCode` sent. `BAD_REQUEST` for a wrong, expired or
+    /// used-up code.
+    async fn verify_tally_passkey_setup_code(
+        &self,
+        ctx: &Context<'_>,
+        ticket: String,
+        email: String,
+        code: String,
+    ) -> Result<bool> {
+        require_not_oauth_grant(ctx, "Adding a passkey")?;
+        verify_setup_code(&*self.app, &ticket, &email, &code).await
+    }
+
+    /// Start saving a passkey with a ticket from `startTallyPasskeySetup`, once its
+    /// email is confirmed (`BAD_REQUEST` before). Returns
+    /// the options for `navigator.credentials.create`. The ticket is the
+    /// authority; `BAD_REQUEST` once it has expired, been used, or its Tally
+    /// sign-in has been revoked.
+    async fn begin_tally_passkey_setup(
+        &self,
+        ctx: &Context<'_>,
+        ticket: String,
+    ) -> Result<PasskeyChallenge> {
+        require_not_oauth_grant(ctx, "Adding a passkey")?;
+        let webauthn = ctx.data_unchecked::<Arc<webauthn_rs::prelude::Webauthn>>();
+        let challenge = begin_setup(&*self.app, webauthn, &ticket).await?;
+        Ok(PasskeyChallenge {
+            challenge_id: challenge.challenge_id,
+            options_json: challenge.options_json,
+        })
+    }
+
+    /// Finish saving a passkey with a ticket from `startTallyPasskeySetup`. Uses
+    /// the ticket up and returns the URL to send the browser back to Tally with.
+    async fn finish_tally_passkey_setup(
+        &self,
+        ctx: &Context<'_>,
+        ticket: String,
+        challenge_id: String,
+        credential_json: String,
+    ) -> Result<String> {
+        require_not_oauth_grant(ctx, "Adding a passkey")?;
+        let webauthn = ctx.data_unchecked::<Arc<webauthn_rs::prelude::Webauthn>>();
+        finish_setup(
+            &*self.app,
+            webauthn,
+            &ticket,
+            &challenge_id,
+            &credential_json,
+        )
+        .await
+    }
 }

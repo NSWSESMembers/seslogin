@@ -22,7 +22,9 @@ use std::sync::Arc;
 use tracing::{info, warn};
 
 use super::ClientIp;
+use super::auth::require_not_oauth_grant;
 use super::error::ApiError;
+use super::passkeys::PasskeyChallenge;
 use crate::app::{App, HasDb, HasMail};
 use crate::oauth_clients::Client;
 use crate::tally_sign_in::{self, AuthorizationRequest};
@@ -132,5 +134,122 @@ impl<A: App + HasDb + Send + Sync + 'static> TallySignInQuery<A> {
     ) -> Result<TallySignInRequest> {
         let app = ctx.data_unchecked::<Arc<A>>();
         sign_in_request(&**app, &client_id, &redirect_uri)
+    }
+}
+
+/// `MutationRoot`'s fields for this module.
+pub struct TallySignInMutation<A> {
+    pub(super) app: Arc<A>,
+}
+
+#[Object]
+impl<A: App + HasDb + HasMail + Send + Sync + 'static> TallySignInMutation<A> {
+    /// Email a Tally sign-in code, if that email can sign in to Tally (see
+    /// `tally_sign_in`). Always returns true to avoid email enumeration. Requires a
+    /// valid Cloudflare Turnstile token.
+    async fn request_tally_sign_in_code(
+        &self,
+        ctx: &Context<'_>,
+        email: String,
+        turnstile_token: String,
+    ) -> bool {
+        request_code(ctx, &*self.app, &email, &turnstile_token).await
+    }
+
+    /// Redeem a Tally sign-in code and authorize the app that opened the sign-in page,
+    /// returning the URL (its redirect, with `code` and `state`) to send the browser
+    /// to. Fails the same way for any wrong, expired or used-up code.
+    async fn complete_tally_sign_in(
+        &self,
+        email: String,
+        code: String,
+        request: crate::tally_sign_in::AuthorizationRequest,
+    ) -> Result<String> {
+        complete(&*self.app, &email, &code, request).await
+    }
+
+    /// Redeem a Tally sign-in code. With `canSavePasskey` (the browser can make a
+    /// passkey), someone with no passkey yet is offered one first: the answer is a
+    /// `passkeyTicket` instead of the `redirectUrl`. Fails as `completeTallySignIn`
+    /// does for a wrong code.
+    async fn redeem_tally_sign_in_code(
+        &self,
+        email: String,
+        code: String,
+        request: crate::tally_sign_in::AuthorizationRequest,
+        can_save_passkey: bool,
+    ) -> Result<TallySignInStep> {
+        crate::tally_sign_in::redeem(&*self.app, &email, &code, request, can_save_passkey)
+            .await
+            .map(Into::into)
+    }
+
+    /// Start saving a passkey with a sign-in ticket from `redeemTallySignInCode`:
+    /// the user's who signed in, else the member's. Returns the options for
+    /// `navigator.credentials.create`.
+    async fn begin_tally_passkey_registration(
+        &self,
+        ctx: &Context<'_>,
+        ticket: String,
+    ) -> Result<PasskeyChallenge> {
+        require_not_oauth_grant(ctx, "Adding a passkey")?;
+        let webauthn = ctx.data_unchecked::<Arc<webauthn_rs::prelude::Webauthn>>();
+        let challenge =
+            crate::tally_sign_in::begin_passkey_registration(&*self.app, webauthn, &ticket).await?;
+        Ok(PasskeyChallenge {
+            challenge_id: challenge.challenge_id,
+            options_json: challenge.options_json,
+        })
+    }
+
+    /// Finish saving a passkey with a sign-in ticket. The ticket still has to be
+    /// exchanged with `continueTallySignIn`.
+    async fn finish_tally_passkey_registration(
+        &self,
+        ctx: &Context<'_>,
+        ticket: String,
+        challenge_id: String,
+        credential_json: String,
+    ) -> Result<bool> {
+        require_not_oauth_grant(ctx, "Adding a passkey")?;
+        let webauthn = ctx.data_unchecked::<Arc<webauthn_rs::prelude::Webauthn>>();
+        crate::tally_sign_in::finish_passkey_registration(
+            &*self.app,
+            webauthn,
+            &ticket,
+            &challenge_id,
+            &credential_json,
+        )
+        .await?;
+        Ok(true)
+    }
+
+    /// Exchange a sign-in ticket for the URL to send the browser back to the app
+    /// with, as `completeTallySignIn` returns. Uses the ticket up.
+    async fn continue_tally_sign_in(&self, ticket: String) -> Result<String> {
+        crate::tally_sign_in::continue_sign_in(&*self.app, &ticket).await
+    }
+
+    /// Sign in to Tally with a passkey: verify the assertion for a challenge from
+    /// `beginPasskeyLogin` and authorize the app that opened the sign-in page as the
+    /// passkey's owner, returning the URL to send the browser to as
+    /// `completeTallySignIn` does. A user's passkey signs in as the member that
+    /// user's email would.
+    async fn complete_tally_passkey_sign_in(
+        &self,
+        ctx: &Context<'_>,
+        challenge_id: String,
+        credential_json: String,
+        request: crate::tally_sign_in::AuthorizationRequest,
+    ) -> Result<String> {
+        let webauthn = ctx.data_unchecked::<Arc<webauthn_rs::prelude::Webauthn>>();
+        crate::tally_sign_in::complete_with_passkey(
+            &*self.app,
+            webauthn,
+            &challenge_id,
+            &credential_json,
+            request,
+        )
+        .await
     }
 }

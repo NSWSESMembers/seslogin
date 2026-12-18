@@ -10,7 +10,7 @@
 //! `require_member_location` for a unit other than their primary unit. Only Tally members qualify —
 //! users on their own, kiosk sessions, API tokens and period links are refused — and
 //! only the chosen unit's periods are ever considered, as at a kiosk, which scopes by
-//! location. See `mutations.rs` for `selfSignIn` / `selfSignOut`.
+//! location. `selfSignIn` / `selfSignOut` are in [`SelfSignInMutation`].
 
 use anyhow::{Result, anyhow};
 use async_graphql::{Context, ID, Object, SimpleObject};
@@ -19,15 +19,16 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 use tracing::warn;
 
-use super::auth::require_member_location;
-use super::error::ApiError;
+use super::auth::{require_member_location, require_writable};
+use super::error::{ApiError, ErrorCode};
+use super::events::{enqueue_nitc_export, publish_period_closed, publish_period_opened};
 use super::locations::Location;
 use super::people::Person;
 use super::periods::Period;
 use super::quick_pick::{QuickPick, build_quick_pick};
-use crate::app::{App, HasDb};
+use crate::app::{App, HasDb, HasQueues, HasRealtime};
 use crate::auth::AuthInfo;
-use crate::db::{self, Handler, LocationStore, PersonStore};
+use crate::db::{self, CategoryStore, Handler, LocationStore, PeriodStore, PersonStore};
 
 /// Why a mutation could not find the caller's member.
 const NO_MEMBER: &str = "Your member record is no longer available";
@@ -317,5 +318,152 @@ impl<A: App + HasDb + Send + Sync + 'static> SelfSignInQuery<A> {
             location_id.as_ref().map(|id| id.as_str()),
         )
         .await
+    }
+}
+
+/// How far past the server's clock a self sign-out's end time may be: a little slack
+/// for a phone whose clock runs ahead, no more.
+const SELF_SIGN_OUT_FUTURE_SLACK_SECS: i64 = 60;
+
+/// `MutationRoot`'s fields for this module.
+pub struct SelfSignInMutation<A> {
+    pub(super) app: Arc<A>,
+}
+
+#[Object]
+impl<A: App + HasDb + HasQueues + HasRealtime + Send + Sync + 'static> SelfSignInMutation<A> {
+    /// Sign the member signed in to Tally in at a unit, as typing their member number at
+    /// a kiosk there would: their primary unit, or `locationId` when given, which must be a
+    /// unit they can use in Tally (`FORBIDDEN` otherwise; any unit they belong to
+    /// qualifies). Idempotent: if the member is
+    /// already signed in at that unit, that period is returned unchanged, so a double tap
+    /// never opens two. A period open at another unit is ignored. Tally members only,
+    /// and no location grant is needed at any unit they belong to (being the member is the authority).
+    async fn self_sign_in(&self, ctx: &Context<'_>, location_id: Option<ID>) -> Result<Period<A>> {
+        require_writable(ctx)?;
+        let person = require_linked_person(ctx, self.app.as_ref()).await?;
+        let location_id =
+            sign_in_location_id(ctx, &person, location_id.as_ref().map(|id| id.as_str()))?;
+        if let Some(open) = open_period_at(self.app.db(), &person, &location_id).await? {
+            return Ok(Period::new(open));
+        }
+        if location_id != person.location_id {
+            // The primary unit always exists; any other may have gone.
+            self.app
+                .db()
+                .get_locations(&[&location_id])
+                .await?
+                .into_iter()
+                .next()
+                .flatten()
+                .ok_or_else(|| ApiError::not_found("Location", &location_id))?;
+        }
+        let rec = self
+            .app
+            .db()
+            .start_period_for_person_location(&person.id, &location_id, None, None)
+            .await?;
+        publish_period_opened(self.app.as_ref(), ctx, &location_id, &rec).await;
+        Ok(Period::new(rec))
+    }
+
+    /// Sign the member out of one of their own open periods, at whichever unit, as
+    /// `scanSignOut` does at a kiosk. `expectedVersion` is the period's `version` as
+    /// the app last saw it; if it, or the sign-in, has changed since (e.g. a kiosk
+    /// signed them out first) the write is refused with `CONFLICT` and nothing changes.
+    /// The end cannot be more than a minute in the future, and the category must exist
+    /// and be enabled. Times are Unix seconds.
+    async fn self_sign_out(
+        &self,
+        ctx: &Context<'_>,
+        id: ID,
+        expected_version: i32,
+        start_time: i64,
+        end_time: i64,
+        category_id: ID,
+    ) -> Result<Period<A>> {
+        require_writable(ctx)?;
+        let person = require_linked_person(ctx, self.app.as_ref()).await?;
+
+        // Surfaced to the member in the app, so the messages are written to be read.
+        let mut rec = self
+            .app
+            .db()
+            .get_periods(&[&id])
+            .await?
+            .into_iter()
+            .next()
+            .flatten()
+            .filter(|p| p.deleted.is_none())
+            .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "That sign-in no longer exists"))?;
+        if rec.guest_name.is_some() || rec.person_id.is_none() {
+            return Err(ApiError::bad_request("Not a member sign-in").into());
+        }
+        if rec.person_id.as_deref() != Some(person.id.as_str()) {
+            return Err(ApiError::forbidden("You can only sign yourself out").into());
+        }
+        if rec.end_time.is_some() {
+            return Err(ApiError::new(ErrorCode::Conflict, "Already signed out").into());
+        }
+        let stale = || {
+            ApiError::new(
+                ErrorCode::Conflict,
+                "This sign-in was changed elsewhere; refresh and try again",
+            )
+        };
+        if u64::try_from(expected_version).ok() != Some(rec.version) {
+            return Err(stale().into());
+        }
+        if start_time < 0 || start_time >= end_time {
+            return Err(ApiError::bad_request("Start time must be before end time").into());
+        }
+        if end_time
+            > (crate::clock::now_sec() as i64).saturating_add(SELF_SIGN_OUT_FUTURE_SLACK_SECS)
+        {
+            return Err(ApiError::bad_request("End time can't be in the future").into());
+        }
+        self.app
+            .db()
+            .get_categories(&[&category_id])
+            .await?
+            .into_iter()
+            .next()
+            .flatten()
+            .filter(|c| c.enabled)
+            .ok_or_else(|| ApiError::bad_request("That activity isn't available"))?;
+
+        let new_version = self
+            .app
+            .db()
+            .update_period(
+                &rec.id,
+                db::PeriodUpdateShape::TimeCategory {
+                    start_time,
+                    end_time,
+                    category_id: &category_id,
+                    // Not a kiosk, so there is no session to record.
+                    signed_out_session_id: None,
+                    comment: None,
+                    // Lose cleanly to a kiosk sign-out or an admin edit that raced us.
+                    expected_version: Some(rec.version),
+                },
+            )
+            .await
+            .map_err(|e| match e {
+                db::Error::Conflict(_) => anyhow::Error::from(stale()),
+                db::Error::NotFound(_) => {
+                    ApiError::new(ErrorCode::NotFound, "That sign-in no longer exists").into()
+                }
+                e => e.into(),
+            })?;
+        let old_nitc_event_id = rec.nitc_event_id.clone();
+        rec.start_time = start_time as u64;
+        rec.end_time = Some(end_time as u64);
+        rec.category_id = Some(category_id.to_string());
+        rec.version = new_version;
+
+        enqueue_nitc_export(self.app.as_ref(), &rec.id, old_nitc_event_id.as_deref()).await?;
+        publish_period_closed(self.app.as_ref(), ctx, &rec.location_id, &rec, false).await;
+        Ok(Period::new(rec))
     }
 }

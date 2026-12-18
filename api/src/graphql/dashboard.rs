@@ -1,29 +1,22 @@
 //! A location's dashboard summary and badge leaderboard.
 
+use anyhow::{Result, anyhow};
+use async_graphql::dataloader::DataLoader;
+use async_graphql::{Context, ID, Object, SimpleObject};
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+use tracing::warn;
+
 use super::PersonId;
 use super::auth::require_location_access;
 use super::dataloader::DatabaseLoader;
 use super::locations::Location;
 use super::people::Person;
 use super::sessions::ONLINE_SESSION_SECONDS;
-use crate::app::App;
-use crate::app::HasDb;
-use crate::badges;
-use crate::db;
-use crate::db::ListSessionsQuery;
-use crate::db::{CategoryStore, PeriodStore, PersonStore, SessionStore};
-use crate::trophies;
-use anyhow::Result;
-use anyhow::anyhow;
-use async_graphql::Context;
-use async_graphql::ID;
-use async_graphql::Object;
-use async_graphql::SimpleObject;
-use async_graphql::dataloader::DataLoader;
-use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
-use tracing::warn;
+use crate::app::{App, HasDb};
+use crate::db::{self, CategoryStore, ListSessionsQuery, PeriodStore, PersonStore, SessionStore};
+use crate::{badges, trophies};
 
 #[derive(SimpleObject, Clone, Debug)]
 pub struct DashboardDailyPeriodSummary {

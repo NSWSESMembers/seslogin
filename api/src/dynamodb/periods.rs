@@ -558,7 +558,7 @@ impl db::PeriodStore for Handler {
         }
         // Every shape `ADD v :one` and reads it back via `ReturnValue::UpdatedNew`,
         // so callers that publish a realtime event for this mutation (see
-        // `graphql/mutations.rs`) don't need a second read to learn the new version.
+        // `graphql/events.rs`) don't need a second read to learn the new version.
         let new_version = match change {
             db::PeriodUpdateShape::Fields {
                 person_id,
