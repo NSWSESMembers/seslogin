@@ -7,7 +7,7 @@ mod common;
 
 use common::FakeDb;
 use seslogin::audit::{self, AuditContext, AuditingHandler};
-use seslogin::db::{self, AuditAction, AuditEntityType, Handler as _, RetireReason};
+use seslogin::db::{self, AuditAction, AuditEntityType, RetireReason, SessionStore as _};
 use seslogin::session_retire::{self, GRACE_S};
 
 const DAY: u64 = 86_400;

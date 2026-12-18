@@ -123,7 +123,7 @@ impl Handler {
         values: &[(&str, AttributeValue)],
         not_found: impl Fn() -> String,
     ) -> db::Result<u64> {
-        use db::{Handler as _, KioskKeyStore as _};
+        use db::{KioskKeyStore as _, SessionStore as _};
         const ATTEMPTS: usize = 3;
         let s = AttributeValue::S(id.to_string());
         for _ in 0..ATTEMPTS {
