@@ -200,7 +200,8 @@ fn initialize_result(params: &Value) -> Value {
             member/category/day, `members_last_seen`; durations are seconds), see and manage \
             a location's kiosks (`list_kiosks`, `get_kiosk`, `update_kiosk`, `delete_kiosk`; \
             adding or reactivating a kiosk is done on the admin site's Kiosks page by scanning \
-            its QR code), and read who changed what (`get_audit_log`, per location, or across \
+            its QR code), choose who is emailed when a kiosk goes offline \
+            (`update_kiosk_offline_alert`, from `list_location_users`), and read who changed what (`get_audit_log`, per location, or across \
             everything for a super user). For your own account: your settings \
             (`update_my_settings`: daily summary emails and virtual-period display), the apps \
             you have connected (`list_connected_apps`, `revoke_connected_app`; revoking the one \
