@@ -106,7 +106,26 @@ impl db::SessionStore for FakeDb {
                     enabled,
                     after_secs,
                     user_ids: user_ids.to_vec(),
+                    alerted_last_contact: session.offline_alert.alerted_last_contact,
                 };
+                return Ok(None);
+            }
+            // The same conditions as the real conditional writes.
+            db::SessionUpdateShape::OfflineAlerted { last_contact } => {
+                if !session.active
+                    || session.last_contact != Some(last_contact)
+                    || session.offline_alert.alerted_last_contact.is_some()
+                {
+                    return Err(db::Error::NotFound(format!("session {id} moved on")));
+                }
+                session.offline_alert.alerted_last_contact = Some(last_contact);
+                return Ok(None);
+            }
+            db::SessionUpdateShape::OfflineAlertCleared { last_contact } => {
+                if session.offline_alert.alerted_last_contact != Some(last_contact) {
+                    return Err(db::Error::NotFound(format!("session {id} moved on")));
+                }
+                session.offline_alert.alerted_last_contact = None;
                 return Ok(None);
             }
             db::SessionUpdateShape::Delete => {

@@ -52,9 +52,15 @@ pub(super) fn session_create_changes(s: &Session) -> Vec<AuditFieldChange> {
 }
 
 /// Whether `update_session` with this shape is audited. `Info` is the kiosk's own
-/// `last_contact`/client-info heartbeat and is deliberately not.
+/// `last_contact`/client-info heartbeat, and `OfflineAlerted`/`OfflineAlertCleared` the
+/// offline alert worker's record of what it sent: plumbing, deliberately not audited.
 pub(super) fn session_shape_is_audited(shape: &db::SessionUpdateShape<'_>) -> bool {
-    !matches!(shape, db::SessionUpdateShape::Info { .. })
+    !matches!(
+        shape,
+        db::SessionUpdateShape::Info { .. }
+            | db::SessionUpdateShape::OfflineAlerted { .. }
+            | db::SessionUpdateShape::OfflineAlertCleared { .. }
+    )
 }
 
 pub(super) fn session_update_changes(
@@ -75,7 +81,9 @@ pub(super) fn session_update_changes(
             after.set("config", map(config));
             after.set("healthcheck_url", opt_text(*healthcheck_url));
         }
-        db::SessionUpdateShape::Info { .. } => {}
+        db::SessionUpdateShape::Info { .. }
+        | db::SessionUpdateShape::OfflineAlerted { .. }
+        | db::SessionUpdateShape::OfflineAlertCleared { .. } => {}
         db::SessionUpdateShape::ExtendKey { expires_at, .. } => {
             after.set("key_expires_at", num(*expires_at));
         }
@@ -324,6 +332,7 @@ mod tests {
             enabled: true,
             after_secs: Some(1800),
             user_ids: vec!["u1".to_string()],
+            alerted_last_contact: Some(5),
         };
         let (_, changes) = session_update_changes(
             Some(&on),

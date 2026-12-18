@@ -96,6 +96,10 @@ name = "open-period-notice"
 path = "src/bin/open-period-notice.rs"
 
 [[bin]]
+name = "kiosk-offline"
+path = "src/bin/kiosk-offline.rs"
+
+[[bin]]
 name = "open-period-notice-lambda"
 path = "src/bin/open-period-notice-lambda.rs"
 

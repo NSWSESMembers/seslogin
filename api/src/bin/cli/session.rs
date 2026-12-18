@@ -160,6 +160,10 @@ async fn show_sessions(db: &impl Handler, sessions: &[Session]) {
                     offline_alert.user_ids.join(", ")
                 },
             ),
+            (
+                "offline_alerted_last_contact",
+                opt_ts(offline_alert.alerted_last_contact),
+            ),
             ("version", version.to_string()),
             ("created_at", opt_ts(*created_at)),
             ("updated_at", opt_ts(*updated_at)),

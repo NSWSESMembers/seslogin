@@ -75,6 +75,9 @@ impl TryInto<Session> for Item {
                     ids.sort();
                     ids
                 },
+                alerted_last_contact: self
+                    .i64_field("offline_alerted_last_contact")?
+                    .map(|i| i as u64),
             },
             created_at: self.i64_field("created_at")?.map(|i| i as u64),
             updated_at: self.i64_field("updated_at")?.map(|i| i as u64),
@@ -728,6 +731,51 @@ impl db::SessionStore for Handler {
                     .send()
                     .await
                     .map_err(|e| map_update_err(e, format!("Session {id} not found")))?;
+                record_capacity("update_session", resp.consumed_capacity(), CapKind::Write);
+                Ok(None)
+            }
+            db::SessionUpdateShape::OfflineAlerted { last_contact } => {
+                let resp = self
+                    .client
+                    .update_item()
+                    .table_name(self.table_name("session"))
+                    .key("id", AttributeValue::S(id.to_string()))
+                    .condition_expression(
+                        "attribute_exists(active) AND last_contact = :lc \
+                         AND attribute_not_exists(offline_alerted_last_contact)",
+                    )
+                    .update_expression("SET offline_alerted_last_contact = :lc")
+                    .expression_attribute_values(":lc", AttributeValue::N(last_contact.to_string()))
+                    .return_consumed_capacity(ReturnConsumedCapacity::Total)
+                    .send()
+                    .await
+                    .map_err(|e| {
+                        map_update_err(
+                            e,
+                            format!("Session {id} has checked in or was alerted since it was read"),
+                        )
+                    })?;
+                record_capacity("update_session", resp.consumed_capacity(), CapKind::Write);
+                Ok(None)
+            }
+            db::SessionUpdateShape::OfflineAlertCleared { last_contact } => {
+                let resp = self
+                    .client
+                    .update_item()
+                    .table_name(self.table_name("session"))
+                    .key("id", AttributeValue::S(id.to_string()))
+                    .condition_expression("offline_alerted_last_contact = :lc")
+                    .update_expression("REMOVE offline_alerted_last_contact")
+                    .expression_attribute_values(":lc", AttributeValue::N(last_contact.to_string()))
+                    .return_consumed_capacity(ReturnConsumedCapacity::Total)
+                    .send()
+                    .await
+                    .map_err(|e| {
+                        map_update_err(
+                            e,
+                            format!("Session {id} no longer holds that offline alert"),
+                        )
+                    })?;
                 record_capacity("update_session", resp.consumed_capacity(), CapKind::Write);
                 Ok(None)
             }
