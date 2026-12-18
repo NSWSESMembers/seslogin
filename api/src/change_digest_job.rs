@@ -19,10 +19,62 @@ use tracing::{info, warn};
 use crate::base_url;
 use crate::change_digest::{self, JoinReason, LeaveReason, LocationDigest};
 use crate::db;
+use crate::job::{Job, JobContext};
 use crate::mail;
 
 /// Entries fetched per audit-log page.
 const AUDIT_PAGE_SIZE: i32 = 500;
+
+/// The daily membership changes digest, as a [`Job`]: `seslogin-change-digest` and
+/// the `change-digest` CLI.
+pub struct ChangeDigestJob;
+
+#[derive(clap::Args)]
+pub struct ChangeDigestJobArgs {
+    /// Date to report on (Sydney local time), as YYYY-MM-DD. Defaults to yesterday.
+    #[arg(long)]
+    pub date: Option<NaiveDate>,
+
+    /// Only process this user's configuration (useful for single-user testing).
+    #[arg(long)]
+    pub user_id: Option<String>,
+
+    /// Override the recipient address — sends all emails to this address instead.
+    #[arg(long)]
+    pub override_to: Option<String>,
+}
+
+impl Job for ChangeDigestJob {
+    const NAME: &'static str = "change-digest";
+    const ABOUT: &'static str = "Run the daily membership changes digest email job manually";
+    const APPLY_HELP: &'static str = "Send the emails. Without it this is a dry run, which \
+        prints the email content to stdout instead of sending it";
+    type Args = ChangeDigestJobArgs;
+
+    fn lambda_args() -> ChangeDigestJobArgs {
+        ChangeDigestJobArgs {
+            date: None,
+            user_id: None,
+            override_to: None,
+        }
+    }
+
+    async fn run(ctx: &JobContext, args: ChangeDigestJobArgs) -> Result<()> {
+        let db = ctx.dynamodb().await;
+        let mailer = crate::sesmail::Mailer::new().await;
+        run(
+            &db,
+            &mailer,
+            DigestArgs {
+                date: args.date.unwrap_or_else(yesterday_sydney),
+                dry_run: ctx.mode.is_dry_run(),
+                user_id_filter: args.user_id,
+                override_to: args.override_to,
+            },
+        )
+        .await
+    }
+}
 
 pub struct DigestArgs {
     /// The Sydney calendar day to report on.
