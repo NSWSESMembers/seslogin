@@ -3,7 +3,7 @@ use aws_sdk_sqs::Client as SqsClient;
 use chrono::Timelike as _;
 use lambda_runtime::{Error as LambdaError, LambdaEvent, run, service_fn, tracing};
 use serde_json::{Value, json};
-use seslogin::db::Handler as _;
+use seslogin::db::LocationStore as _;
 use seslogin::dynamodb;
 use seslogin::queue;
 use seslogin::request_metrics::{self, RequestMetrics};

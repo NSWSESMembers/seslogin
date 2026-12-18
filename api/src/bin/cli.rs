@@ -12,9 +12,9 @@ use seslogin::audit::{self, AuditContext, AuditingHandler};
 use seslogin::badges;
 use seslogin::db::{
     self, ApiToken, Category, CategoryDisplay, Handler, KioskKeyStore, ListApiTokensFilter,
-    ListLocationsFilter, ListPeriodsPage, ListSessionsQuery, Location, NitcEvent, NitcGroup,
-    Period, PeriodCursor, PeriodStore, Person, PersonStore, PersonUpdateShape, ScanCursor, Session,
-    SessionStore, SessionUpdateShape, User,
+    ListLocationsFilter, ListPeriodsPage, ListSessionsQuery, Location, LocationStore, NitcEvent,
+    NitcGroup, Period, PeriodCursor, PeriodStore, Person, PersonStore, PersonUpdateShape,
+    ScanCursor, Session, SessionStore, SessionUpdateShape, User,
 };
 use seslogin::dynamodb;
 use seslogin::request_metrics::{self, RequestMetrics};
