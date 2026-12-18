@@ -1,5 +1,5 @@
 use crate::db;
-use crate::db::{ApiToken, Category, User};
+use crate::db::{ApiToken, Category};
 
 mod ephemeral_state;
 mod kiosk_keys;
@@ -14,6 +14,7 @@ mod periods;
 mod sessions;
 mod trophies;
 mod user_tokens;
+mod users;
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Handler;
@@ -31,32 +32,6 @@ impl Handler {
 }
 
 impl db::Handler for Handler {
-    async fn get_users<T: AsRef<str> + Sync>(&self, _ids: &[T]) -> db::Result<Vec<Option<User>>> {
-        Self::unsupported()
-    }
-
-    async fn get_user_id_by_email(&self, _email: &str) -> db::Result<Vec<String>> {
-        Self::unsupported()
-    }
-
-    async fn list_users(&self) -> db::Result<Vec<User>> {
-        Self::unsupported()
-    }
-
-    async fn create_user(
-        &self,
-        _email: &str,
-        _is_super: bool,
-        _location_grants: Vec<String>,
-        _location_read_only_grants: Vec<String>,
-    ) -> db::Result<User> {
-        Self::unsupported()
-    }
-
-    async fn update_user(&self, _id: &str, _change: db::UserUpdateShape<'_>) -> db::Result<()> {
-        Self::unsupported()
-    }
-
     async fn get_api_token(&self, _id: &str) -> db::Result<Option<ApiToken>> {
         Self::unsupported()
     }
