@@ -89,12 +89,11 @@ async fn handler(_event: LambdaEvent<Value>) -> Result<Value, LambdaError> {
 }
 
 /// Compare `kiosk_key` with the session rows, report-only, and alert via SNS on any
-/// disagreement (plans/kiosk-key-binding.md, step 2.3). Returns how many key rows
-/// disagree. Fails only if a table can't be scanned or the alert can't be sent.
+/// disagreement. Returns how many key rows disagree. Fails only if a table can't be scanned or the alert can't be sent.
 ///
 /// Doesn't repair: a disagreement means some writer missed its `kiosk_key` write, and
-/// the phase 3 switch must wait until a person has found out which. Repair it with
-/// `cli kiosk-key reconcile` once understood.
+/// a person should find out which first. Repair it with `cli kiosk-key reconcile` once
+/// understood.
 async fn check_kiosk_keys(db: &impl Handler, sns_topic_arn: &str, now: u64) -> Result<usize> {
     let summary = kiosk_key_reconcile::run(db, now, true).await?;
     let drift = summary.plan.bind.len()
@@ -112,7 +111,7 @@ async fn check_kiosk_keys(db: &impl Handler, sns_topic_arn: &str, now: u64) -> R
         "{report}\nA kiosk set up or removed during the check can show here once: run \
          `cli --dry-run kiosk-key reconcile` against seslogin_prod to see whether it \
          persists. If it does, a writer is missing its kiosk_key write \
-         (plans/kiosk-key-binding.md). `cli kiosk-key reconcile` repairs it."
+         (SCHEMA.md's kiosk_key). `cli kiosk-key reconcile` repairs it."
     );
     tracing::warn!("{message}");
     publish_alert(sns_topic_arn, "SESLogin: kiosk_key drift", &message).await?;

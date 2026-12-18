@@ -1,5 +1,5 @@
-//! The `kiosk_key` table (plans/kiosk-key-binding.md): what each writer leaves in it,
-//! the phase 2 reads that fall back to the old records, and the phase 3 binds it decides.
+//! The `kiosk_key` table (SCHEMA.md): what each writer leaves in it, the reads of a
+//! device's request, and the binds it decides.
 
 mod common;
 
@@ -362,7 +362,7 @@ async fn a_deleted_row_is_recorded_again() {
     assert!(row.is_requested(seslogin::clock::now_sec()));
 }
 
-// Phase 3: the `kiosk_key` row decides binds.
+// The `kiosk_key` row decides binds.
 
 /// The session to release comes from the key row: the one it names gives the key up,
 /// and the new kiosk takes it.

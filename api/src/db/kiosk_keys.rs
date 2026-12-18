@@ -2,10 +2,9 @@
 //! bound to and whether the device is asking to be set up. The row type and
 //! [`KioskKeyStore`], the slice of the database that stores them.
 //!
-//! Being introduced by `plans/kiosk-key-binding.md`. Since phase 3 it decides binds:
-//! a device is set up only by using up the request in its row, and the session the row
-//! names is the one that gives the key up. Sign-in reads it first and still falls back
-//! to `session.key_fingerprint` until phase 4.
+//! It decides binds: a device is set up only by using up the request in its row, and the
+//! session the row names is the one that gives the key up. Sign-in finds a key's session
+//! through its row alone (SCHEMA.md's `kiosk_key`).
 //!
 //! Binding and unbinding a key are not methods here: they happen inside the session
 //! writes that change `session.key_fingerprint` ([`super::SessionStore::bind_session_key`],

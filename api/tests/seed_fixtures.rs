@@ -473,7 +473,7 @@ fn identifiers_hard_coded_in_the_examples_exist() {
 
 /// Each key-enrolled kiosk has its `kiosk_key` row bound to it, as a bind leaves it, and
 /// every row names a kiosk holding its key. The row decides which kiosk a key is
-/// (plans/kiosk-key-binding.md): without it the set-up page doesn't recognise the
+/// (SCHEMA.md's `kiosk_key`): without it the set-up page doesn't recognise the
 /// computer and it can't sign in.
 #[test]
 fn keyed_kiosks_have_their_kiosk_key_rows() {

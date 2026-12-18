@@ -36,7 +36,7 @@ import { type KioskStatus, describeStatus, kioskStatus } from "./kioskStatus";
  * carries the device's public-key fingerprint.
  *
  * It says what the computer is now, then makes it a new kiosk or an existing one, both
- * through `bindKioskDevice` (plans/kiosk-key-binding.md). Choosing the kiosk the
+ * through `bindKioskDevice`. Choosing the kiosk the
  * computer already is brings it back after it expired; choosing another moves that kiosk
  * here, for a computer that lost its key. The kiosk the computer is now is only named
  * when it is at a location the admin can see: the QR code is not a way to look up
