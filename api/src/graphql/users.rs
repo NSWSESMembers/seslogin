@@ -7,7 +7,6 @@ use async_graphql::dataloader::DataLoader;
 use async_graphql::{Context, ID, Object};
 use std::marker::PhantomData;
 use std::sync::Arc;
-use tracing::warn;
 
 use super::auth::{AuthGuard, AuthRequirement, require_location_access, require_writable};
 use super::dataloader::DatabaseLoader;
@@ -307,6 +306,36 @@ pub struct UsersMutation<A> {
 }
 
 impl<A: App + HasDb + Send + Sync + 'static> UsersMutation<A> {
+    /// Refuse an email another user has. Email-code sign-in refuses an address more than
+    /// one user has, and can't say so, so a duplicate silently locks them all out.
+    ///
+    /// Ignores case, and counts disabled users, as sign-in does. `exclude_user_id` is the
+    /// user being updated. This is a check before the write, not a constraint: two
+    /// requests at the same moment could both pass, which the daily `db_check` would
+    /// report.
+    async fn ensure_email_available(
+        &self,
+        email: &str,
+        exclude_user_id: Option<&str>,
+    ) -> Result<()> {
+        let key = db::email_key(email);
+        let holder = self
+            .app
+            .db()
+            .list_users()
+            .await?
+            .into_iter()
+            .find(|u| Some(u.id.as_str()) != exclude_user_id && db::email_key(&u.email) == key);
+        if let Some(holder) = holder {
+            let disabled = if holder.enabled { "" } else { " (disabled)" };
+            return Err(anyhow!(
+                "A user with the email {} already exists{disabled}. Edit that user instead.",
+                holder.email
+            ));
+        }
+        Ok(())
+    }
+
     /// Validate the two per-location grant lists of a user: every location must exist,
     /// and no location may appear in both (a user is Admin or Read only at a location,
     /// never both).
@@ -350,10 +379,12 @@ impl<A: App + HasDb + Send + Sync + 'static> UsersMutation<A> {
         let read_only_location_grants = read_only_location_grants.unwrap_or_default();
         self.validate_user_grants(&location_grants, &read_only_location_grants)
             .await?;
+        let email = email.trim();
+        self.ensure_email_available(email, None).await?;
         let rec = self
             .app
             .db()
-            .create_user(&email, is_super, location_grants, read_only_location_grants)
+            .create_user(email, is_super, location_grants, read_only_location_grants)
             .await?;
 
         // TODO: email user with setup instructions
@@ -378,42 +409,44 @@ impl<A: App + HasDb + Send + Sync + 'static> UsersMutation<A> {
         )]
         read_only_location_grants: Option<Vec<String>>,
     ) -> Result<User<A>> {
+        let db = self.app.db();
+        let stored = db
+            .get_users(&[&id])
+            .await?
+            .into_iter()
+            .next()
+            .flatten()
+            .ok_or_else(|| anyhow!("User with ID {:?} missing", id))?;
+
         // When the read-only list is omitted it stays as stored, so the new admin list
         // must still be checked against the stored one.
         let effective_read_only = match &read_only_location_grants {
             Some(grants) => grants.clone(),
             None if location_grants.is_empty() => Vec::new(),
-            None => self
-                .app
-                .db()
-                .get_users(&[&id])
-                .await?
-                .into_iter()
-                .next()
-                .flatten()
-                .map(|u| u.location_read_only_grants)
-                .unwrap_or_default(),
+            None => stored.location_read_only_grants,
         };
         self.validate_user_grants(&location_grants, &effective_read_only)
             .await?;
-        self.app
-            .db()
-            .update_user(
-                &id,
-                db::UserUpdateShape::Fields {
-                    email: &email,
-                    is_super,
-                    is_dev,
-                    enabled,
-                    location_grants,
-                    location_read_only_grants: read_only_location_grants,
-                },
-            )
-            .await
-            .map_err(|e| {
-                warn!("db error: {:?}", e);
-                e
-            })?;
+
+        let email = email.trim();
+        // Only a change of email needs the check: without this, two users who already
+        // share one could not be edited or disabled to sort it out.
+        if email != stored.email {
+            self.ensure_email_available(email, Some(id.as_str()))
+                .await?;
+        }
+        db.update_user(
+            &id,
+            db::UserUpdateShape::Fields {
+                email,
+                is_super,
+                is_dev,
+                enabled,
+                location_grants,
+                location_read_only_grants: read_only_location_grants,
+            },
+        )
+        .await?;
 
         let rec = self.app.db().get_users(&[&id]).await?;
 

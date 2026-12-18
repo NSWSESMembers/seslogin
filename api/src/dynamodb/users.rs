@@ -79,7 +79,12 @@ impl db::UserStore for Handler {
     async fn list_users(&self) -> db::Result<Vec<User>> {
         // WARNING: using scan - fine while table remains small
         scan_all("list_users", || {
-            self.client.scan().table_name(self.table_name("user"))
+            // Strongly consistent so the duplicate email check sees a user created a
+            // moment ago.
+            self.client
+                .scan()
+                .table_name(self.table_name("user"))
+                .consistent_read(true)
         })
         .await
     }
