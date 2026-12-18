@@ -10,6 +10,7 @@ mod passkeys;
 
 mod categories;
 mod locations;
+mod nitc_groups;
 mod people;
 mod periods;
 mod sessions;
@@ -112,44 +113,6 @@ impl db::Handler for Handler {
         _limit: i32,
     ) -> db::Result<db::ScanPage<db::NitcEvent>> {
         Self::unsupported()
-    }
-
-    async fn get_nitc_group(&self, _id: &str) -> db::Result<Option<db::NitcGroup>> {
-        Self::unsupported()
-    }
-
-    async fn list_nitc_groups(&self) -> db::Result<Vec<db::NitcGroup>> {
-        Self::unsupported()
-    }
-
-    async fn create_nitc_group(
-        &self,
-        _id: Option<&str>,
-        _nitc_type: &str,
-        _nitc_tag_ids: &[i32],
-    ) -> db::Result<db::NitcGroup> {
-        Self::unsupported()
-    }
-
-    async fn update_nitc_group(
-        &self,
-        _id: &str,
-        _nitc_type: &str,
-        _nitc_tag_ids: &[i32],
-    ) -> db::Result<()> {
-        Self::unsupported()
-    }
-
-    async fn delete_nitc_group(&self, _id: &str) -> db::Result<()> {
-        Self::unsupported()
-    }
-
-    async fn list_nitc_tags(&self) -> db::Result<Vec<db::NitcTag>> {
-        Ok(vec![])
-    }
-
-    async fn put_nitc_tag(&self, _tag: &db::NitcTag) -> db::Result<()> {
-        Ok(())
     }
 
     async fn bump_nitc_event_version(&self, _event_id: &str) -> db::Result<u64> {

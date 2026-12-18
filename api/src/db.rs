@@ -30,6 +30,8 @@ mod users;
 pub use users::*;
 mod categories;
 pub use categories::*;
+mod nitc_groups;
+pub use nitc_groups::*;
 
 const NANOID_ALPHABET: [char; 62] = [
     '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I',
@@ -213,29 +215,6 @@ impl HasID for NitcEvent {
     fn id(&self) -> &str {
         &self.id
     }
-}
-
-/// NITC topic group configuration: type, tags. Location fields are fetched separately.
-#[derive(Clone, Debug)]
-pub struct NitcGroup {
-    pub id: String,
-    pub nitc_type: String,
-    pub nitc_tag_ids: Vec<i32>,
-    pub created_at: Option<u64>,
-    pub updated_at: Option<u64>,
-}
-
-impl HasID for NitcGroup {
-    fn id(&self) -> &str {
-        &self.id
-    }
-}
-
-#[derive(Clone, Debug)]
-pub struct NitcTag {
-    pub id: i32,
-    pub name: String,
-    pub primary_activity_name: String,
 }
 
 // ── Audit log ────────────────────────────────────────────────────────────────
@@ -506,6 +485,7 @@ pub struct ListAuditEntriesQuery {
 /// | Locations (units) | [`LocationStore`] | `locations.rs` |
 /// | Users | [`UserStore`] | `users.rs` |
 /// | Activity categories | [`CategoryStore`] | `categories.rs` |
+/// | NITC groups and tags | [`NitcGroupStore`] | `nitc_groups.rs` |
 ///
 /// The file of that name under `db/` holds the row types and the trait; the ones under
 /// `dynamodb/`, `audit/`, `mockdb/` and `tests/common/` hold each implementation.
@@ -535,6 +515,7 @@ pub trait Handler:
     + LocationStore
     + UserStore
     + CategoryStore
+    + NitcGroupStore
 {
     fn list_test_pagination(
         &self,
@@ -642,27 +623,6 @@ pub trait Handler:
         cursor: Option<ScanCursor>,
         limit: i32,
     ) -> impl Future<Output = Result<ScanPage<NitcEvent>>> + Send;
-
-    /// Fetch NITC group configuration (type, tags) by ID.
-    fn get_nitc_group(&self, id: &str) -> impl Future<Output = Result<Option<NitcGroup>>> + Send;
-
-    fn list_nitc_groups(&self) -> impl Future<Output = Result<Vec<NitcGroup>>> + Send;
-    fn create_nitc_group(
-        &self,
-        id: Option<&str>,
-        nitc_type: &str,
-        nitc_tag_ids: &[i32],
-    ) -> impl Future<Output = Result<NitcGroup>> + Send;
-    fn update_nitc_group(
-        &self,
-        id: &str,
-        nitc_type: &str,
-        nitc_tag_ids: &[i32],
-    ) -> impl Future<Output = Result<()>> + Send;
-    fn delete_nitc_group(&self, id: &str) -> impl Future<Output = Result<()>> + Send;
-
-    fn list_nitc_tags(&self) -> impl Future<Output = Result<Vec<NitcTag>>> + Send;
-    fn put_nitc_tag(&self, tag: &NitcTag) -> impl Future<Output = Result<()>> + Send;
 
     /// Atomically increment nitc_event.version and return the new value.
     fn bump_nitc_event_version(&self, event_id: &str) -> impl Future<Output = Result<u64>> + Send;
