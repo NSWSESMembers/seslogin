@@ -1,7 +1,7 @@
 use anyhow::{Result, anyhow};
 use clap::Parser;
 use seslogin::audit::{self, AuditContext, AuditingHandler};
-use seslogin::db::{self, Handler};
+use seslogin::db::{self, NitcGroupStore};
 use seslogin::dynamodb;
 use seslogin::ses_api;
 
