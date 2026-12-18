@@ -57,6 +57,7 @@ resource "aws_iam_role_policy" "github_lambda_deploy" {
         aws_lambda_function.badge_congrats.arn,
         aws_lambda_function.honeycomb.arn,
         aws_lambda_function.open_period_notice.arn,
+        aws_lambda_function.kiosk_offline.arn,
       ]
     }]
   })

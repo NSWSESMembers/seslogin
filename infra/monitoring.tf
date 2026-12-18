@@ -107,3 +107,49 @@ resource "aws_cloudwatch_metric_alarm" "open_period_notice_errors" {
     FunctionName = aws_lambda_function.open_period_notice.function_name
   }
 }
+
+# Once the Health Check URL is retired, nothing outside SESLogin watches kiosks, so
+# this job failing or not running at all has to reach a human.
+resource "aws_cloudwatch_metric_alarm" "kiosk_offline_errors" {
+  alarm_name          = "seslogin-kiosk-offline-errors"
+  comparison_operator = "GreaterThanThreshold"
+  evaluation_periods  = 1
+  metric_name         = "Errors"
+  namespace           = "AWS/Lambda"
+  period              = 900
+  statistic           = "Sum"
+  threshold           = 0
+  alarm_description   = "Kiosk offline lambda is erroring: kiosk offline alerts may not be reaching the people chosen for them"
+  treat_missing_data  = "notBreaching"
+
+  alarm_actions = [aws_sns_topic.member_sync_alerts.arn]
+  ok_actions    = [aws_sns_topic.member_sync_alerts.arn]
+
+  dimensions = {
+    FunctionName = aws_lambda_function.kiosk_offline.function_name
+  }
+}
+
+# Scheduled every 5 minutes, so 15 minutes without an invocation means the schedule
+# or the function is gone. Missing data is the failure here, so it breaches. Off while
+# background jobs are, when the schedule is disabled on purpose.
+resource "aws_cloudwatch_metric_alarm" "kiosk_offline_not_running" {
+  alarm_name          = "seslogin-kiosk-offline-not-running"
+  comparison_operator = "LessThanThreshold"
+  evaluation_periods  = 1
+  metric_name         = "Invocations"
+  namespace           = "AWS/Lambda"
+  period              = 900
+  statistic           = "Sum"
+  threshold           = 1
+  alarm_description   = "Kiosk offline lambda has not run for 15 minutes: no kiosk offline alerts are being sent"
+  treat_missing_data  = "breaching"
+  actions_enabled     = var.background_jobs_enabled
+
+  alarm_actions = [aws_sns_topic.member_sync_alerts.arn]
+  ok_actions    = [aws_sns_topic.member_sync_alerts.arn]
+
+  dimensions = {
+    FunctionName = aws_lambda_function.kiosk_offline.function_name
+  }
+}

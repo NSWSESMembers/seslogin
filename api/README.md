@@ -983,7 +983,7 @@ in `offline_alert`). `kiosk_offline::run` does the emailing: it scans the sessio
 emails each kiosk's recipients once when its `last_contact` passes its threshold, and once
 more when it is back, re-checking each recipient's access just before their email. If no
 kiosk anywhere has checked in for 30 minutes it emails nobody and reports that instead,
-for one SNS alert. Nothing on the GraphQL path takes part. To see what a run would send:
+for one SNS alert. It runs as `seslogin-kiosk-offline` every 5 minutes. Nothing on the GraphQL path takes part. To see what a run would send:
 
 ```bash
 cargo run --bin kiosk-offline --                         # dry run: prints the emails

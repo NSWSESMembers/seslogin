@@ -62,6 +62,26 @@ resource "aws_scheduler_schedule" "open_period_notice_hourly" {
   }
 }
 
+resource "aws_scheduler_schedule" "kiosk_offline" {
+  name       = "seslogin-kiosk-offline"
+  group_name = "default"
+  state      = var.background_jobs_enabled ? "ENABLED" : "DISABLED"
+
+  flexible_time_window {
+    mode = "OFF"
+  }
+
+  # Every 5 minutes, at any hour: the shortest threshold is 15 minutes (preprod), so
+  # an alert is at most 5 minutes late.
+  schedule_expression = "rate(5 minutes)"
+
+  target {
+    arn      = aws_lambda_function.kiosk_offline.arn
+    role_arn = aws_iam_role.scheduler.arn
+    input    = "{}"
+  }
+}
+
 resource "aws_scheduler_schedule" "activity_summary_nightly" {
   name       = "seslogin-activity-summary-nightly"
   group_name = "default"
