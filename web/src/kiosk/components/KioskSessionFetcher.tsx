@@ -39,6 +39,17 @@ export const LIVE_SESSION_REFRESH_INTERVAL_MS = DEV
 /** How often it retries until the server first answers, eg at boot before the network is up. */
 export const UNREACHABLE_RETRY_MS = 15 * 1000;
 
+/**
+ * How soon it tries again after a refresh fails once the kiosk is on screen,
+ * instead of waiting for the next ordinary poll (up to 16.5 minutes on prod while
+ * pushes are live). Splayed by up to 10% like the polls, so always within 2
+ * minutes: one network blip then leaves `last_contact` at most a couple of
+ * minutes staler than usual, well inside any offline alert's threshold.
+ */
+export const FAILED_REFRESH_RETRY_MS = DEV
+  ? 20 * 1000 // dev: 20 seconds
+  : 90 * 1000; // prod: 90 seconds
+
 // `environment` is handed to setEnvironmentInfo() whole rather than read field by
 // field, so the lint rule can't see the usage. See the same disable in
 // admin/components/UserInfoProvider.tsx.
@@ -115,14 +126,17 @@ export default function startKioskSessionFetcher({
     }, delayMs);
   };
 
-  const scheduleRefresh = () => {
+  const scheduleRefresh = (afterFailure = false) => {
     if (isCancelled) {
       return;
     }
 
-    const intervalMs = pushLive
+    const pollMs = pushLive
       ? LIVE_SESSION_REFRESH_INTERVAL_MS
       : SESSION_REFRESH_INTERVAL_MS;
+    const intervalMs = afterFailure
+      ? Math.min(pollMs, FAILED_REFRESH_RETRY_MS)
+      : pollMs;
     const splayAmountMs = intervalMs * 0.1;
     const splayMultiplier = Math.random() * 2 - 1;
     scheduleIn(Math.max(0, intervalMs + splayAmountMs * splayMultiplier));
@@ -195,16 +209,18 @@ export default function startKioskSessionFetcher({
           onUnreachable?.(dueAt);
           return;
         }
-        scheduleNext();
+        // Already on screen: try again soon rather than at the next ordinary
+        // poll, so one failed check-in can't leave the next a full interval away.
+        scheduleNext(true);
       });
   };
 
-  const scheduleNext = () => {
+  const scheduleNext = (afterFailure = false) => {
     if (refreshAgain) {
       refreshAgain = false;
       refresh();
     } else {
-      scheduleRefresh();
+      scheduleRefresh(afterFailure);
     }
   };
 
