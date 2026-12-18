@@ -1,4 +1,5 @@
 use anyhow::Result;
+use async_graphql::SDLExportOptions;
 use std::sync::Arc;
 
 use seslogin::app;
@@ -25,7 +26,9 @@ async fn main() -> Result<()> {
     let webauthn = Arc::new(app::build_webauthn()?);
     let schema = graphql::build_schema(app, webauthn);
 
-    print!("{}", schema.sdl());
+    // Sorted, so that which module a root field's resolver lives in doesn't show up here.
+    let options = SDLExportOptions::new().sorted_fields();
+    print!("{}", schema.sdl_with_options(options));
 
     Ok(())
 }

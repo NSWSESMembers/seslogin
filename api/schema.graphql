@@ -10,25 +10,25 @@ Unix-epoch-*milliseconds* timestamp doesn't fit. `ttl` (a fixed one hour in
 milliseconds) does fit comfortably and stays an `Int`.
 """
 type AblyTokenRequest {
-	keyName: String!
-	ttl: Int!
 	capability: String!
 	clientId: String!
-	timestamp: Float!
-	nonce: String!
+	keyName: String!
 	mac: String!
+	nonce: String!
+	timestamp: Float!
+	ttl: Int!
 }
 
 type ApiToken {
-	id: ID!
-	name: String!
-	locationGrants: [String!]!
-	readOnly: Boolean!
 	createdAt: Int!
 	createdByUserId: ID!
 	expiresAt: Int
-	revokedAt: Int
+	id: ID!
 	lastUsedAt: Int
+	locationGrants: [String!]!
+	name: String!
+	readOnly: Boolean!
+	revokedAt: Int
 }
 
 """
@@ -42,13 +42,20 @@ enum AuditAction {
 }
 
 type AuditActor {
-	kind: AuditActorKind!
 	"""
 	The actor's ID: a user, member, kiosk session or API token ID, the period ID of an edit
 	link, or the job name for `SYSTEM` (`member-sync`, `cli`, …). Null when none was
 	recorded.
 	"""
 	id: String
+	kind: AuditActorKind!
+	"""
+	A name for the actor, looked up now rather than recorded: a user's email, a member's
+	name, a kiosk's
+	name, an API token's name, the job name for `SYSTEM`, "Period edit link" for an
+	edit link. Null when there is nothing to show or the record no longer exists.
+	"""
+	label: String
 	"""
 	How a user acted when not through an ordinary web login: `oauth_grant:<id>` (a
 	connected app: an AI client over MCP, or one of SESLogin's own apps over
@@ -58,13 +65,6 @@ type AuditActor {
 	the change was made.
 	"""
 	via: String
-	"""
-	A name for the actor, looked up now rather than recorded: a user's email, a member's
-	name, a kiosk's
-	name, an API token's name, the job name for `SYSTEM`, "Period edit link" for an
-	edit link. Null when there is nothing to show or the record no longer exists.
-	"""
-	label: String
 }
 
 """
@@ -139,17 +139,13 @@ enum AuditEntityType {
 }
 
 type AuditEntry {
-	"""
-	Unique per entry *in a view*. A write that touched two locations is two entries
-	(one in each location's log) with different IDs.
-	"""
-	id: ID!
-	"""
-	When the write happened, in Unix seconds.
-	"""
-	timestamp: Int!
 	action: AuditAction!
-	entityType: AuditEntityType!
+	actor: AuditActor!
+	"""
+	The fields the write changed, before and after. Empty when the write has no
+	field-level detail to show.
+	"""
+	changes: [AuditFieldChange!]!
 	"""
 	The ID of the record that was changed.
 	"""
@@ -159,6 +155,17 @@ type AuditEntry {
 	name), so the entry still reads sensibly after the record is renamed or deleted.
 	"""
 	entityLabel: String
+	entityType: AuditEntityType!
+	"""
+	Unique per entry *in a view*. A write that touched two locations is two entries
+	(one in each location's log) with different IDs.
+	"""
+	id: ID!
+	"""
+	The client IP address of the request. Super users only; null for everyone else,
+	because an IP address is personal data.
+	"""
+	ip: String
 	"""
 	The location this entry belongs to. In a location's log, that location. In the
 	all-locations view, the first location the write touched (a write that moved a
@@ -166,24 +173,13 @@ type AuditEntry {
 	category, …) and if the location no longer exists.
 	"""
 	location: Location
-	actor: AuditActor!
 	"""
-	The client IP address of the request. Super users only; null for everyone else,
-	because an IP address is personal data.
+	When the write happened, in Unix seconds.
 	"""
-	ip: String
-	"""
-	The fields the write changed, before and after. Empty when the write has no
-	field-level detail to show.
-	"""
-	changes: [AuditFieldChange!]!
+	timestamp: Int!
 }
 
 type AuditEntryConnection {
-	"""
-	Information to aid in pagination.
-	"""
-	pageInfo: PageInfo!
 	"""
 	A list of edges.
 	"""
@@ -192,6 +188,10 @@ type AuditEntryConnection {
 	A list of nodes.
 	"""
 	nodes: [AuditEntry!]!
+	"""
+	Information to aid in pagination.
+	"""
+	pageInfo: PageInfo!
 }
 
 """
@@ -199,13 +199,13 @@ An edge in a connection.
 """
 type AuditEntryEdge {
 	"""
-	The item at the end of the edge
-	"""
-	node: AuditEntry!
-	"""
 	A cursor for use in pagination
 	"""
 	cursor: String!
+	"""
+	The item at the end of the edge
+	"""
+	node: AuditEntry!
 }
 
 """
@@ -213,9 +213,10 @@ One field a write changed.
 """
 type AuditFieldChange {
 	"""
-	The field's name as stored, e.g. `first_name`.
+	The value after the write, or null if the field was removed. Same encoding as
+	`before`.
 	"""
-	field: String!
+	after: String
 	"""
 	The value before the write, or null if the field was absent (or the entity was just
 	created). A JSON string is returned as its raw text, anything else as compact JSON
@@ -224,93 +225,92 @@ type AuditFieldChange {
 	"""
 	before: String
 	"""
-	The value after the write, or null if the field was removed. Same encoding as
-	`before`.
+	The field's name as stored, e.g. `first_name`.
 	"""
-	after: String
+	field: String!
 }
 
 type BadgeAward {
+	description: String!
+	icon: String!
 	id: String!
 	name: String!
-	description: String!
 	tier: String!
-	icon: String!
 }
 
 type BadgeTierCount {
-	tier: String!
 	count: Int!
+	tier: String!
 }
 
 type Category {
-	id: ID!
-	name: String!
+	createdAt: Int!
 	enabled: Boolean!
-	isVirtual: Boolean!
-	nitcGroupId: String
-	nitcParticipantType: String
 	"""
 	The kiosk group the category appears under, e.g. "Training".
 	"""
 	groupName: String
 	"""
-	The short name the kiosk shows, e.g. "AIIMS".
-	"""
-	shortName: String
-	"""
 	The kiosk icon's name, e.g. "aiims". Only the name: no image is served.
 	"""
 	icon: String
+	id: ID!
+	isVirtual: Boolean!
+	name: String!
 	nitcGroup: NitcGroup
-	createdAt: Int!
+	nitcGroupId: String
+	nitcParticipantType: String
+	"""
+	The short name the kiosk shows, e.g. "AIIMS".
+	"""
+	shortName: String
 	updatedAt: Int!
 }
 
 type CategoryMemberPeriodSummary {
-	categoryId: ID!
 	category: Category!
-	totalTime: Int!
+	categoryId: ID!
 	members: [MemberPeriodSummary!]!
+	totalTime: Int!
 }
 
 type CategoryPeriodSummary {
-	categoryId: ID!
 	category: Category!
+	categoryId: ID!
 	totalTime: Int!
 }
 
 type CreateApiTokenResult {
 	"""
-	The newly-created api token record (no secret).
-	"""
-	token: ApiToken!
-	"""
 	The plaintext secret. Returned only once at creation — never again.
 	"""
 	secret: String!
+	"""
+	The newly-created api token record (no secret).
+	"""
+	token: ApiToken!
 }
 
 type DashboardCategoryPeriodSummary {
 	categoryId: String
 	categoryName: String!
+	isVirtual: Boolean!
 	periodCount: Int!
 	totalTime: Int!
-	isVirtual: Boolean!
 }
 
 type DashboardDailyPeriodSummary {
 	dayStart: Int!
 	periodCount: Int!
-	totalTime: Int!
 	periodCountVirtual: Int!
+	totalTime: Int!
 	totalTimeVirtual: Int!
 }
 
 type DayCategoryPeriodSummary {
+	categories: [CategoryMemberPeriodSummary!]!
 	date: String!
 	totalTime: Int!
-	categories: [CategoryMemberPeriodSummary!]!
 }
 
 type DayMemberPeriodSummary {
@@ -336,12 +336,12 @@ type Environment {
 An existing kiosk for the device to become.
 """
 input ExistingKioskInput {
-	id: ID!
 	"""
 	The kiosk's `version` when the admin chose it. Refused if it has changed since,
 	so the admin decides with what is true now (eg that it isn't back online).
 	"""
 	expectedVersion: Int!
+	id: ID!
 }
 
 """
@@ -353,8 +353,8 @@ scalar JSON
 What `bindKioskDevice` makes the device: exactly one of a new kiosk or an existing one.
 """
 input KioskBindTarget @oneOf {
-	new: NewKioskInput
 	existing: ExistingKioskInput
+	new: NewKioskInput
 }
 
 """
@@ -378,14 +378,6 @@ type KioskRealtimeToken {
 }
 
 type Location {
-	id: ID!
-	name: String!
-	enabled: Boolean!
-	"""
-	Whether the current caller may make changes at this location. False for Read
-	only users, so a client can hide edit controls rather than let them fail.
-	"""
-	viewerCanEdit: Boolean!
 	"""
 	A record of changes made at this location — who changed what, and when — newest
 	first. Visible to every user with access to the location, Admin or Read only (and
@@ -403,47 +395,33 @@ type Location {
 		"""
 		entityTypes: [AuditEntityType!]
 	): AuditEntryConnection!
-	nitcEnabled: Int
-	"""
-	Whether NITC events exported for this location are marked completed in SES.
-	"""
-	nitcCompleteOnExport: Boolean!
-	"""
-	Whether members of this location earn badges.
-	"""
-	gamificationEnabled: Boolean!
 	"""
 	Whether members of this location are emailed each morning about the badges they
 	earned and the trophies they took. Needs gamification on too.
 	"""
 	badgeEmailsEnabled: Boolean!
-	"""
-	Whether anyone still signed in here after 12 hours is emailed a link to enter
-	their finish time. In beta.
-	"""
-	signOutRemindersEnabled: Boolean!
-	sesApiHeadquartersId: String
-	lastSuccessfulMemberSync: Int
+	badgeLeaderboard(limit: Int): [LocationBadgeLeaderboardEntry!]!
 	"""
 	The unit's SES code. Users and API tokens with access to this location only.
 	"""
 	code: String
-	"""
-	The SES zone this unit is in, itself a location. Units only. Same access as
-	`code`; the zone's own fields keep their own checks.
-	"""
-	zone: Location
-	"""
-	The SES intranet directory entity this unit resolved to. Same access as `code`.
-	"""
-	sesDirectoryEntityId: String
 	createdAt: Int!
-	updatedAt: Int!
+	dashboardSummary(asOf: Int): LocationDashboardSummary!
+	enabled: Boolean!
+	"""
+	Whether members of this location earn badges.
+	"""
+	gamificationEnabled: Boolean!
+	id: ID!
+	lastSuccessfulMemberSync: Int
+	name: String!
+	"""
+	Whether NITC events exported for this location are marked completed in SES.
+	"""
+	nitcCompleteOnExport: Boolean!
+	nitcEnabled: Int
 	people: [Person!]!
-	periods(onlyActive: Boolean, startTime: Int, endTime: Int, categories: [ID!], after: String, before: String, first: Int, last: Int): PeriodConnection!
-	periodSummaryByMember(startTime: Int!, endTime: Int!, categories: [ID!]): [MemberPeriodSummary!]!
 	periodSummaryByCategory(startTime: Int!, endTime: Int!): [CategoryPeriodSummary!]!
-	periodSummaryByMemberByCategory(startTime: Int!, endTime: Int!): [MemberCategoryPeriodSummary!]!
 	periodSummaryByCategoryByMember(startTime: Int!, endTime: Int!): [CategoryMemberPeriodSummary!]!
 	periodSummaryByDayByCategoryByMember(startTime: Int!, endTime: Int!): [DayCategoryPeriodSummary!]!
 	"""
@@ -457,19 +435,43 @@ type Location {
 	other day-bucketed resolver.
 	"""
 	periodSummaryByDayByMember(startTime: Int!, endTime: Int!, categories: [ID!]): [DayMemberPeriodSummary!]!
+	periodSummaryByMember(startTime: Int!, endTime: Int!, categories: [ID!]): [MemberPeriodSummary!]!
+	periodSummaryByMemberByCategory(startTime: Int!, endTime: Int!): [MemberCategoryPeriodSummary!]!
+	periods(onlyActive: Boolean, startTime: Int, endTime: Int, categories: [ID!], after: String, before: String, first: Int, last: Int): PeriodConnection!
+	sesApiHeadquartersId: String
+	"""
+	The SES intranet directory entity this unit resolved to. Same access as `code`.
+	"""
+	sesDirectoryEntityId: String
 	sessions: [Session!]!
-	dashboardSummary(asOf: Int): LocationDashboardSummary!
+	"""
+	Whether anyone still signed in here after 12 hours is emailed a link to enter
+	their finish time. In beta.
+	"""
+	signOutRemindersEnabled: Boolean!
 	"""
 	The unit's perpetual trophies, in cabinet order, each with its holder if it has
 	one. Every trophy is listed, held or not.
 	"""
 	trophies: [Trophy!]!
-	badgeLeaderboard(limit: Int): [LocationBadgeLeaderboardEntry!]!
+	updatedAt: Int!
+	"""
+	Whether the current caller may make changes at this location. False for Read
+	only users, so a client can hide edit controls rather than let them fail.
+	"""
+	viewerCanEdit: Boolean!
+	"""
+	The SES zone this unit is in, itself a location. Units only. Same access as
+	`code`; the zone's own fields keep their own checks.
+	"""
+	zone: Location
 }
 
 type LocationBadgeLeaderboardEntry {
-	personId: ID!
+	badgeCount: Int!
+	latestBadgeAwardAt: Int!
 	person: Person!
+	personId: ID!
 	"""
 	1-based place on the board, ordered as The Sash is decided: most badges, then on
 	the same number more gold badges, then silver, then bronze. Members level on all
@@ -478,40 +480,38 @@ type LocationBadgeLeaderboardEntry {
 	listed first.
 	"""
 	rank: Int!
-	badgeCount: Int!
 	recentBadgeCount7D: Int!
-	latestBadgeAwardAt: Int!
 	tierCounts: [BadgeTierCount!]!
 }
 
 type LocationDashboardSummary {
-	asOf: Int!
-	totalMembers: Int!
 	activeMembers24H: Int!
-	activeMembers24HVirtual: Int!
 	activeMembers24HNonVirtual: Int!
+	activeMembers24HVirtual: Int!
 	activeMembers30D: Int!
+	asOf: Int!
+	avgCompletedDuration7D: Int!
+	avgCompletedDuration7DNonVirtual: Int!
+	avgCompletedDuration7DVirtual: Int!
 	checkIns24H: Int!
 	checkIns24HVirtual: Int!
 	checkIns7D: Int!
 	checkIns7DVirtual: Int!
-	totalTime7D: Int!
-	totalTime7DVirtual: Int!
-	avgCompletedDuration7D: Int!
-	avgCompletedDuration7DVirtual: Int!
-	avgCompletedDuration7DNonVirtual: Int!
-	totalKiosks: Int!
+	dailyPeriods7D: [DashboardDailyPeriodSummary!]!
+	lastSuccessfulMemberSync: Int
 	onlineKiosks: Int!
 	recentlyActiveKiosks: Int!
-	lastSuccessfulMemberSync: Int
-	dailyPeriods7D: [DashboardDailyPeriodSummary!]!
 	topCategories7D: [DashboardCategoryPeriodSummary!]!
+	totalKiosks: Int!
+	totalMembers: Int!
+	totalTime7D: Int!
+	totalTime7DVirtual: Int!
 }
 
 type LocationRecentCategory {
 	category: Category!
-	periodCount: Int!
 	lastUsedAt: Int!
+	periodCount: Int!
 	"""
 	Up to 3 people who most recently used this category at this location,
 	most-recent first.
@@ -520,22 +520,22 @@ type LocationRecentCategory {
 }
 
 type MemberCategoryPeriodSummary {
-	personId: ID!
-	person: Person!
-	totalTime: Int!
 	categories: [CategoryPeriodSummary!]!
+	person: Person!
+	personId: ID!
+	totalTime: Int!
 }
 
 type MemberDayPeriodSummary {
-	personId: ID!
-	person: Person!
-	totalTime: Int!
 	periodCount: Int!
+	person: Person!
+	personId: ID!
+	totalTime: Int!
 }
 
 type MemberPeriodSummary {
-	personId: ID!
 	person: Person!
+	personId: ID!
 	totalTime: Int!
 	totalTimeVirtual: Int
 }
@@ -544,76 +544,46 @@ type MemberPeriodSummary {
 A member's own settings, as their settings page shows them.
 """
 type MemberSettings {
-	firstName: String!
-	lastName: String!
-	"""
-	The email SESLogin has for them (their service email, from the SES directory).
-	"""
-	email: String
-	"""
-	Whether they get an email when they've forgotten to sign out.
-	"""
-	signedInReminders: Boolean!
 	"""
 	Whether they get an email when they earn a badge or take a trophy, should
 	one of their units send them.
 	"""
 	badgeEmails: Boolean!
+	"""
+	The email SESLogin has for them (their service email, from the SES directory).
+	"""
+	email: String
+	firstName: String!
+	lastName: String!
+	"""
+	Whether they get an email when they've forgotten to sign out.
+	"""
+	signedInReminders: Boolean!
 }
 
 type MutationRoot {
 	"""
-	Publish a kiosk's public key as a request to be set up (public-key/QR flow),
-	recorded in the key's `kiosk_key` row. The kiosk re-submits every ~10 min while
-	on its QR screen; an admin then scans the kiosk's QR code and binds the device
-	with [`bind_kiosk_device`]. Returns the server-computed key fingerprint (hex
-	SHA-256 of the SPKI DER) that the QR code carries.
+	Approve an OAuth authorization request: the user has seen the consent
+	screen (`oauthAuthorizationRequest`) and clicked "Approve". Mints a
+	single-use authorization code and returns the client's `redirect_uri`
+	with `code` (and `state`, if given) appended — the caller just navigates
+	there.
 	
-	Intentionally unauthenticated and cheap to serve: the input is strictly validated
-	(must be a well-formed P-256 SPKI ≤200 bytes) and writes are keyed by fingerprint,
-	so a flood from one key only ever touches one item. A short-lived record already
-	present is not rewritten (write-suppression below).
+	Re-validates the client id and redirect URI itself rather than trusting
+	whatever the consent page last read: nothing stops a client from calling
+	this directly, so every check the query made is repeated here.
 	"""
-	submitEnrollmentKey(publicKey: String!): String!
+	approveOauthAuthorization(clientId: String!, redirectUri: String!, codeChallenge: String!, codeChallengeMethod: String!, scope: String, resource: String, state: String): String!
 	"""
-	Email a member settings sign-in code, if exactly one member has that email
-	(see `member_settings`). Always returns true to avoid email enumeration.
-	Requires a valid Cloudflare Turnstile token.
+	Start a discoverable passkey login (no username required).
+	Returns a JSON challenge to pass to the browser's WebAuthn API.
 	"""
-	requestMemberSettingsCode(email: String!, turnstileToken: String!): Boolean!
+	beginPasskeyLogin: PasskeyChallenge!
 	"""
-	Redeem a member settings sign-in code for an `slms_` token to the member's
-	settings page. Fails the same way for any wrong, expired or used-up code.
+	Start passkey registration for the authenticated user.
+	Returns a JSON challenge to pass to the browser's WebAuthn API.
 	"""
-	signInToMemberSettings(email: String!, code: String!): String!
-	"""
-	Change a member's own settings, by the `slms_` token for their settings page.
-	Each setting left out is left as it is.
-	"""
-	updateMemberSettings(token: String!, signedInReminders: Boolean, badgeEmails: Boolean): MemberSettings!
-	"""
-	End an `slms_` token, signing out of the member settings page. Always true.
-	"""
-	signOutOfMemberSettings(token: String!): Boolean!
-	"""
-	Email a Tally sign-in code, if that email can sign in to Tally (see
-	`tally_sign_in`). Always returns true to avoid email enumeration. Requires a
-	valid Cloudflare Turnstile token.
-	"""
-	requestTallySignInCode(email: String!, turnstileToken: String!): Boolean!
-	"""
-	Redeem a Tally sign-in code and authorize the app that opened the sign-in page,
-	returning the URL (its redirect, with `code` and `state`) to send the browser
-	to. Fails the same way for any wrong, expired or used-up code.
-	"""
-	completeTallySignIn(email: String!, code: String!, request: TallyAuthorizationInput!): String!
-	"""
-	Redeem a Tally sign-in code. With `canSavePasskey` (the browser can make a
-	passkey), someone with no passkey yet is offered one first: the answer is a
-	`passkeyTicket` instead of the `redirectUrl`. Fails as `completeTallySignIn`
-	does for a wrong code.
-	"""
-	redeemTallySignInCode(email: String!, code: String!, request: TallyAuthorizationInput!, canSavePasskey: Boolean!): TallySignInStep!
+	beginPasskeyRegistration: PasskeyChallenge!
 	"""
 	Start saving a passkey with a sign-in ticket from `redeemTallySignInCode`:
 	the user's who signed in, else the member's. Returns the options for
@@ -621,79 +591,13 @@ type MutationRoot {
 	"""
 	beginTallyPasskeyRegistration(ticket: String!): PasskeyChallenge!
 	"""
-	Finish saving a passkey with a sign-in ticket. The ticket still has to be
-	exchanged with `continueTallySignIn`.
+	Start saving a passkey with a ticket from `startTallyPasskeySetup`, once its
+	email is confirmed (`BAD_REQUEST` before). Returns
+	the options for `navigator.credentials.create`. The ticket is the
+	authority; `BAD_REQUEST` once it has expired, been used, or its Tally
+	sign-in has been revoked.
 	"""
-	finishTallyPasskeyRegistration(ticket: String!, challengeId: String!, credentialJson: String!): Boolean!
-	"""
-	Exchange a sign-in ticket for the URL to send the browser back to the app
-	with, as `completeTallySignIn` returns. Uses the ticket up.
-	"""
-	continueTallySignIn(ticket: String!): String!
-	"""
-	Sign in to Tally with a passkey: verify the assertion for a challenge from
-	`beginPasskeyLogin` and authorize the app that opened the sign-in page as the
-	passkey's owner, returning the URL to send the browser to as
-	`completeTallySignIn` does. A user's passkey signs in as the member that
-	user's email would.
-	"""
-	completeTallyPasskeySignIn(challengeId: String!, credentialJson: String!, request: TallyAuthorizationInput!): String!
-	"""
-	Request an email login code. Always returns true to avoid email enumeration.
-	Requires a valid Cloudflare Turnstile token.
-	"""
-	requestAuthCode(email: String!, turnstileToken: String!): Boolean!
-	"""
-	Verify an email login code and return an opaque session token on success.
-	"""
-	verifyAuthCode(email: String!, code: String!): String
-	"""
-	Revoke the current user's opaque session token (no-op when not signed in with one).
-	"""
-	logout: Boolean!
-	createUser(		email: String!,		isSuper: Boolean!,
-		"""
-		Locations where the user is an Admin (read and write).
-		"""
-		locationGrants: [String!]!,
-		"""
-		Locations where the user is Read only: can view but not change. Must not overlap `locationGrants`. Omitted means none.
-		"""
-		readOnlyLocationGrants: [String!]
-	): User!
-	updateUser(		id: ID!,		email: String!,		isSuper: Boolean!,		isDev: Boolean!,		enabled: Boolean!,
-		"""
-		Locations where the user is an Admin (read and write).
-		"""
-		locationGrants: [String!]!,
-		"""
-		Locations where the user is Read only: can view but not change. Must not overlap `locationGrants`. Omitted leaves the user's existing read-only locations unchanged.
-		"""
-		readOnlyLocationGrants: [String!]
-	): User!
-	createPerson(locationId: ID!, firstName: String!, lastName: String!, memberNumber: String!): Person!
-	updatePerson(id: ID!, firstName: String!, lastName: String!, memberNumber: String!): Person!
-	deletePerson(id: ID!): Boolean!
-	createPeriod(personId: ID!, locationId: ID!, categoryId: ID!, startTime: Int!, endTime: Int!, comment: String): Period!
-	updatePeriod(id: ID!, personId: ID!, locationId: ID!, categoryId: ID!, startTime: Int!, endTime: Int!, comment: String): Period!
-	updatePeriodTimeCategory(id: ID!, startTime: Int!, endTime: Int!, categoryId: ID!, comment: String): Period!
-	"""
-	Admin edit of a guest (non-member) period: name, times, and comment.
-	A guest period has no person and no category, so those are never touched
-	here — member periods go through `update_period` /
-	`update_period_time_category`, which reject guests.
-	"""
-	updateGuestPeriod(id: ID!, guestName: String!, startTime: Int!, endTime: Int!, comment: String): Period!
-	"""
-	Email the member a reminder to check one of their time entries, with a
-	short-lived link that lets them correct it themselves.
-	
-	Issues a fresh `slp_` token each time, so a member who lost or expired an
-	earlier link just needs another press. Returns the address it was sent to
-	(useful confirmation for the admin who pressed the button).
-	"""
-	sendPeriodEditLink(id: ID!): String!
-	deletePeriod(id: ID!): Boolean!
+	beginTallyPasskeySetup(ticket: String!): PasskeyChallenge!
 	"""
 	Set up the device on a kiosk's QR screen (identified by its key fingerprint, from
 	the QR code) as a new kiosk or an existing one. This is the one way a device is
@@ -715,69 +619,26 @@ type MutationRoot {
 		"""
 		expectedKeyVersion: Int!,		target: KioskBindTarget!
 	): Session!
+	"""
+	Sign in to Tally with a passkey: verify the assertion for a challenge from
+	`beginPasskeyLogin` and authorize the app that opened the sign-in page as the
+	passkey's owner, returning the URL to send the browser to as
+	`completeTallySignIn` does. A user's passkey signs in as the member that
+	user's email would.
+	"""
+	completeTallyPasskeySignIn(challengeId: String!, credentialJson: String!, request: TallyAuthorizationInput!): String!
+	"""
+	Redeem a Tally sign-in code and authorize the app that opened the sign-in page,
+	returning the URL (its redirect, with `code` and `state`) to send the browser
+	to. Fails the same way for any wrong, expired or used-up code.
+	"""
+	completeTallySignIn(email: String!, code: String!, request: TallyAuthorizationInput!): String!
+	"""
+	Exchange a sign-in ticket for the URL to send the browser back to the app
+	with, as `completeTallySignIn` returns. Uses the ticket up.
+	"""
+	continueTallySignIn(ticket: String!): String!
 	createApiToken(name: String!, locationGrants: [String!]!, readOnly: Boolean!, expiresAt: Int): CreateApiTokenResult!
-	updateApiToken(id: ID!, name: String!, locationGrants: [String!]!, readOnly: Boolean!, expiresAt: Int): ApiToken!
-	revokeApiToken(id: ID!): Boolean!
-	updateSession(id: ID!, name: String!, config: String, healthcheckUrl: String): Session!
-	"""
-	Rename one of the passkeys that sign the signed-in member in to Tally
-	(`TallyViewer.passkeys`). Tally members only; anyone else's passkey is
-	`NOT_FOUND`.
-	"""
-	renameTallyPasskey(id: ID!, name: String!): TallyPasskey!
-	"""
-	Delete one of the passkeys that sign the signed-in member in to Tally
-	(`TallyViewer.passkeys`). A user's passkey then no longer signs in to the
-	SESLogin site either. Returns its ID. Tally members only; anyone else's
-	passkey is `NOT_FOUND`.
-	"""
-	deleteTallyPasskey(id: ID!): ID!
-	"""
-	Sign one of the member's devices out of Tally (`TallyViewer.signIns`): its
-	grant is deleted, so it can't refresh, and its access token stops working.
-	This device's own may be revoked too. Returns its ID. Tally members only;
-	anyone else's sign-in is `NOT_FOUND`.
-	"""
-	revokeTallySignIn(id: ID!): ID!
-	"""
-	A single-use, 10-minute ticket for adding a passkey from Tally: Tally opens
-	`/tally/passkey#<ticket>` on its SESLogin site, which confirms an email with
-	a code (`sendTallyPasskeySetupCode`, `verifyTallyPasskeySetupCode`) and then
-	saves the passkey with `beginTallyPasskeySetup` and `finishTallyPasskeySetup`.
-	The passkey is the SESLogin user's when the confirmed email is an enabled
-	user's, else the member's own. Tally members only.
-	"""
-	startTallyPasskeySetup: String!
-	"""
-	Email a Tally sign-in code to `email` for a ticket from
-	`startTallyPasskeySetup`, if that email signs in as the ticket's member.
-	Always `true` for a live ticket, so the answer says nothing about the email;
-	`BAD_REQUEST` once the ticket has expired, been used, or its Tally sign-in has
-	been revoked.
-	"""
-	sendTallyPasskeySetupCode(ticket: String!, email: String!): Boolean!
-	"""
-	Confirm the email for a passkey setup ticket with the code
-	`sendTallyPasskeySetupCode` sent. `BAD_REQUEST` for a wrong, expired or
-	used-up code.
-	"""
-	verifyTallyPasskeySetupCode(ticket: String!, email: String!, code: String!): Boolean!
-	"""
-	Start saving a passkey with a ticket from `startTallyPasskeySetup`, once its
-	email is confirmed (`BAD_REQUEST` before). Returns
-	the options for `navigator.credentials.create`. The ticket is the
-	authority; `BAD_REQUEST` once it has expired, been used, or its Tally
-	sign-in has been revoked.
-	"""
-	beginTallyPasskeySetup(ticket: String!): PasskeyChallenge!
-	"""
-	Finish saving a passkey with a ticket from `startTallyPasskeySetup`. Uses
-	the ticket up and returns the URL to send the browser back to Tally with.
-	"""
-	finishTallyPasskeySetup(ticket: String!, challengeId: String!, credentialJson: String!): String!
-	deleteSession(id: ID!): Boolean!
-	createLocation(name: String!, nitcEnabled: Int): Location!
-	updateLocation(id: ID!, name: String!, enabled: Boolean!, nitcEnabled: Int, nitcCompleteOnExport: Boolean, gamificationEnabled: Boolean, badgeEmailsEnabled: Boolean, signOutRemindersEnabled: Boolean): Location!
 	createCategory(		name: String!,		isVirtual: Boolean!,		nitcGroupId: String,		nitcParticipantType: String,
 		"""
 		Kiosk group the category appears under, e.g. "Training".
@@ -792,23 +653,117 @@ type MutationRoot {
 		"""
 		icon: String
 	): Category!
-	updateCategory(		id: ID!,		name: String!,		enabled: Boolean!,		isVirtual: Boolean!,		nitcGroupId: String,		nitcParticipantType: String,
-		"""
-		Kiosk group name. Omit to leave unchanged, null (or empty) to clear, or a string to set.
-		"""
-		groupName: String,
-		"""
-		Short display name. Omit to leave unchanged, null (or empty) to clear, or a string to set.
-		"""
-		shortName: String,
-		"""
-		Icon name. Omit to leave unchanged, null (or empty) to clear, or a string to set.
-		"""
-		icon: String
-	): Category!
+	createLocation(name: String!, nitcEnabled: Int): Location!
 	createNitcGroup(id: String, nitcType: String!, nitcTagIds: [Int!]!): NitcGroup!
-	updateNitcGroup(id: ID!, nitcType: String!, nitcTagIds: [Int!]!): NitcGroup!
+	createPeriod(personId: ID!, locationId: ID!, categoryId: ID!, startTime: Int!, endTime: Int!, comment: String): Period!
+	createPerson(locationId: ID!, firstName: String!, lastName: String!, memberNumber: String!): Person!
+	createUser(		email: String!,		isSuper: Boolean!,
+		"""
+		Locations where the user is an Admin (read and write).
+		"""
+		locationGrants: [String!]!,
+		"""
+		Locations where the user is Read only: can view but not change. Must not overlap `locationGrants`. Omitted means none.
+		"""
+		readOnlyLocationGrants: [String!]
+	): User!
 	deleteNitcGroup(id: ID!): Boolean!
+	"""
+	Delete one of the authenticated user's passkeys.
+	"""
+	deletePasskey(id: String!): Boolean!
+	deletePeriod(id: ID!): Boolean!
+	deletePerson(id: ID!): Boolean!
+	deleteSession(id: ID!): Boolean!
+	"""
+	Delete one of the passkeys that sign the signed-in member in to Tally
+	(`TallyViewer.passkeys`). A user's passkey then no longer signs in to the
+	SESLogin site either. Returns its ID. Tally members only; anyone else's
+	passkey is `NOT_FOUND`.
+	"""
+	deleteTallyPasskey(id: ID!): ID!
+	enqueueMemberSync(locationId: ID!): Boolean!
+	"""
+	Finish passkey login: verify the browser response and return an opaque session token.
+	"""
+	finishPasskeyLogin(challengeId: String!, credentialJson: String!): String
+	"""
+	Finish passkey registration: verify the browser response and store the credential.
+	"""
+	finishPasskeyRegistration(challengeId: String!, credentialJson: String!, name: String!): PasskeyInfo!
+	"""
+	Finish saving a passkey with a sign-in ticket. The ticket still has to be
+	exchanged with `continueTallySignIn`.
+	"""
+	finishTallyPasskeyRegistration(ticket: String!, challengeId: String!, credentialJson: String!): Boolean!
+	"""
+	Finish saving a passkey with a ticket from `startTallyPasskeySetup`. Uses
+	the ticket up and returns the URL to send the browser back to Tally with.
+	"""
+	finishTallyPasskeySetup(ticket: String!, challengeId: String!, credentialJson: String!): String!
+	"""
+	Revoke the current user's opaque session token (no-op when not signed in with one).
+	"""
+	logout: Boolean!
+	"""
+	Redeem a Tally sign-in code. With `canSavePasskey` (the browser can make a
+	passkey), someone with no passkey yet is offered one first: the answer is a
+	`passkeyTicket` instead of the `redirectUrl`. Fails as `completeTallySignIn`
+	does for a wrong code.
+	"""
+	redeemTallySignInCode(email: String!, code: String!, request: TallyAuthorizationInput!, canSavePasskey: Boolean!): TallySignInStep!
+	"""
+	Rename one of the authenticated user's passkeys.
+	"""
+	renamePasskey(id: String!, name: String!): PasskeyInfo!
+	"""
+	Rename one of the passkeys that sign the signed-in member in to Tally
+	(`TallyViewer.passkeys`). Tally members only; anyone else's passkey is
+	`NOT_FOUND`.
+	"""
+	renameTallyPasskey(id: ID!, name: String!): TallyPasskey!
+	"""
+	Request an email login code. Always returns true to avoid email enumeration.
+	Requires a valid Cloudflare Turnstile token.
+	"""
+	requestAuthCode(email: String!, turnstileToken: String!): Boolean!
+	"""
+	Email a member settings sign-in code, if exactly one member has that email
+	(see `member_settings`). Always returns true to avoid email enumeration.
+	Requires a valid Cloudflare Turnstile token.
+	"""
+	requestMemberSettingsCode(email: String!, turnstileToken: String!): Boolean!
+	"""
+	Email a Tally sign-in code, if that email can sign in to Tally (see
+	`tally_sign_in`). Always returns true to avoid email enumeration. Requires a
+	valid Cloudflare Turnstile token.
+	"""
+	requestTallySignInCode(email: String!, turnstileToken: String!): Boolean!
+	revokeApiToken(id: ID!): Boolean!
+	"""
+	Revoke a "connected app". Callers may revoke their own grants; a
+	super user may also revoke anyone's. Anything else — including a grant
+	that doesn't exist — fails the same "not found" way, so a caller can't
+	probe for other users' grant IDs.
+	"""
+	revokeOauthGrant(id: ID!): Boolean!
+	"""
+	Sign one of the member's devices out of Tally (`TallyViewer.signIns`): its
+	grant is deleted, so it can't refresh, and its access token stops working.
+	This device's own may be revoked too. Returns its ID. Tally members only;
+	anyone else's sign-in is `NOT_FOUND`.
+	"""
+	revokeTallySignIn(id: ID!): ID!
+	"""
+	Sign in a guest (non-member) at the kiosk. Creates an open period with no
+	person and no category, so it never enters per-person views or the NITC export.
+	"""
+	scanGuestSignIn(name: String!, reason: String): Period!
+	"""
+	Sign out a guest period from the kiosk. Only closes guest periods (no person,
+	no category), so it can never be used to close a member period.
+	"""
+	scanGuestSignOut(id: ID!): Period!
 	scanRegister2(		memberNumber: String!,
 		"""
 		Also compute the sign-out quick-pick shortcuts (see RegisterResult.quickPick). Opt-in: it costs extra reads, and a kiosk with the quick-pick screen turned off has no use for them.
@@ -819,6 +774,13 @@ type MutationRoot {
 		"""
 		confirmVisitor: Boolean
 	): RegisterResult!
+	scanSignOut(id: ID!, startTime: Int!, endTime: Int!, categoryId: ID!): Period!
+	"""
+	`scanSignOut` for a kiosk that celebrates badges: the same sign-out, plus the
+	badges the member has earned and not yet seen. Empty unless the kiosk, its
+	location and at least one of the member's units all have gamification on.
+	"""
+	scanSignOutWithBadges(id: ID!, startTime: Int!, endTime: Int!, categoryId: ID!): ScanSignOutResult!
 	"""
 	Start signing out one specific open member period, picked from the kiosk's
 	signed-in list rather than by scanning a member number. Returns the same
@@ -837,13 +799,6 @@ type MutationRoot {
 		"""
 		quickPick: Boolean
 	): RegisterResult!
-	scanSignOut(id: ID!, startTime: Int!, endTime: Int!, categoryId: ID!): Period!
-	"""
-	`scanSignOut` for a kiosk that celebrates badges: the same sign-out, plus the
-	badges the member has earned and not yet seen. Empty unless the kiosk, its
-	location and at least one of the member's units all have gamification on.
-	"""
-	scanSignOutWithBadges(id: ID!, startTime: Int!, endTime: Int!, categoryId: ID!): ScanSignOutResult!
 	"""
 	Sign the member signed in to Tally in at a unit, as typing their member number at
 	a kiosk there would: their primary unit, or `locationId` when given, which must be a
@@ -864,16 +819,53 @@ type MutationRoot {
 	"""
 	selfSignOut(id: ID!, expectedVersion: Int!, startTime: Int!, endTime: Int!, categoryId: ID!): Period!
 	"""
-	Sign in a guest (non-member) at the kiosk. Creates an open period with no
-	person and no category, so it never enters per-person views or the NITC export.
+	Email the member a reminder to check one of their time entries, with a
+	short-lived link that lets them correct it themselves.
+	
+	Issues a fresh `slp_` token each time, so a member who lost or expired an
+	earlier link just needs another press. Returns the address it was sent to
+	(useful confirmation for the admin who pressed the button).
 	"""
-	scanGuestSignIn(name: String!, reason: String): Period!
+	sendPeriodEditLink(id: ID!): String!
 	"""
-	Sign out a guest period from the kiosk. Only closes guest periods (no person,
-	no category), so it can never be used to close a member period.
+	Email a Tally sign-in code to `email` for a ticket from
+	`startTallyPasskeySetup`, if that email signs in as the ticket's member.
+	Always `true` for a live ticket, so the answer says nothing about the email;
+	`BAD_REQUEST` once the ticket has expired, been used, or its Tally sign-in has
+	been revoked.
 	"""
-	scanGuestSignOut(id: ID!): Period!
-	enqueueMemberSync(locationId: ID!): Boolean!
+	sendTallyPasskeySetupCode(ticket: String!, email: String!): Boolean!
+	"""
+	Redeem a member settings sign-in code for an `slms_` token to the member's
+	settings page. Fails the same way for any wrong, expired or used-up code.
+	"""
+	signInToMemberSettings(email: String!, code: String!): String!
+	"""
+	End an `slms_` token, signing out of the member settings page. Always true.
+	"""
+	signOutOfMemberSettings(token: String!): Boolean!
+	"""
+	A single-use, 10-minute ticket for adding a passkey from Tally: Tally opens
+	`/tally/passkey#<ticket>` on its SESLogin site, which confirms an email with
+	a code (`sendTallyPasskeySetupCode`, `verifyTallyPasskeySetupCode`) and then
+	saves the passkey with `beginTallyPasskeySetup` and `finishTallyPasskeySetup`.
+	The passkey is the SESLogin user's when the confirmed email is an enabled
+	user's, else the member's own. Tally members only.
+	"""
+	startTallyPasskeySetup: String!
+	"""
+	Publish a kiosk's public key as a request to be set up (public-key/QR flow),
+	recorded in the key's `kiosk_key` row. The kiosk re-submits every ~10 min while
+	on its QR screen; an admin then scans the kiosk's QR code and binds the device
+	with [`bind_kiosk_device`]. Returns the server-computed key fingerprint (hex
+	SHA-256 of the SPKI DER) that the QR code carries.
+	
+	Intentionally unauthenticated and cheap to serve: the input is strictly validated
+	(must be a well-formed P-256 SPKI ≤200 bytes) and writes are keyed by fingerprint,
+	so a flood from one key only ever touches one item. A short-lived record already
+	present is not rewritten (write-suppression below).
+	"""
+	submitEnrollmentKey(publicKey: String!): String!
 	"""
 	Send feedback or a help request to the SESLogin team, as a ticket in
 	Toolbox. Replies go to the caller's own email address, which is read from
@@ -882,66 +874,74 @@ type MutationRoot {
 	`Query.feedbackAvailable`).
 	"""
 	submitFeedback(subject: String!, message: String!): SubmittedFeedback!
-	updateMyEmailConfig(dailyLocationIds: [String!]!, weeklyBadgeLocationIds: [String!], dailyChangesLocationIds: [String!]): User!
+	updateApiToken(id: ID!, name: String!, locationGrants: [String!]!, readOnly: Boolean!, expiresAt: Int): ApiToken!
+	updateCategory(		id: ID!,		name: String!,		enabled: Boolean!,		isVirtual: Boolean!,		nitcGroupId: String,		nitcParticipantType: String,
+		"""
+		Kiosk group name. Omit to leave unchanged, null (or empty) to clear, or a string to set.
+		"""
+		groupName: String,
+		"""
+		Short display name. Omit to leave unchanged, null (or empty) to clear, or a string to set.
+		"""
+		shortName: String,
+		"""
+		Icon name. Omit to leave unchanged, null (or empty) to clear, or a string to set.
+		"""
+		icon: String
+	): Category!
+	"""
+	Admin edit of a guest (non-member) period: name, times, and comment.
+	A guest period has no person and no category, so those are never touched
+	here — member periods go through `update_period` /
+	`update_period_time_category`, which reject guests.
+	"""
+	updateGuestPeriod(id: ID!, guestName: String!, startTime: Int!, endTime: Int!, comment: String): Period!
+	updateLocation(id: ID!, name: String!, enabled: Boolean!, nitcEnabled: Int, nitcCompleteOnExport: Boolean, gamificationEnabled: Boolean, badgeEmailsEnabled: Boolean, signOutRemindersEnabled: Boolean): Location!
+	"""
+	Change a member's own settings, by the `slms_` token for their settings page.
+	Each setting left out is left as it is.
+	"""
+	updateMemberSettings(token: String!, signedInReminders: Boolean, badgeEmails: Boolean): MemberSettings!
 	updateMyDisaggregateVirtualPeriods(value: Boolean!): User!
+	updateMyEmailConfig(dailyLocationIds: [String!]!, weeklyBadgeLocationIds: [String!], dailyChangesLocationIds: [String!]): User!
+	updateNitcGroup(id: ID!, nitcType: String!, nitcTagIds: [Int!]!): NitcGroup!
+	updatePeriod(id: ID!, personId: ID!, locationId: ID!, categoryId: ID!, startTime: Int!, endTime: Int!, comment: String): Period!
+	updatePeriodTimeCategory(id: ID!, startTime: Int!, endTime: Int!, categoryId: ID!, comment: String): Period!
+	updatePerson(id: ID!, firstName: String!, lastName: String!, memberNumber: String!): Person!
+	updateSession(id: ID!, name: String!, config: String, healthcheckUrl: String): Session!
+	updateUser(		id: ID!,		email: String!,		isSuper: Boolean!,		isDev: Boolean!,		enabled: Boolean!,
+		"""
+		Locations where the user is an Admin (read and write).
+		"""
+		locationGrants: [String!]!,
+		"""
+		Locations where the user is Read only: can view but not change. Must not overlap `locationGrants`. Omitted leaves the user's existing read-only locations unchanged.
+		"""
+		readOnlyLocationGrants: [String!]
+	): User!
 	"""
-	Start passkey registration for the authenticated user.
-	Returns a JSON challenge to pass to the browser's WebAuthn API.
+	Verify an email login code and return an opaque session token on success.
 	"""
-	beginPasskeyRegistration: PasskeyChallenge!
+	verifyAuthCode(email: String!, code: String!): String
 	"""
-	Finish passkey registration: verify the browser response and store the credential.
+	Confirm the email for a passkey setup ticket with the code
+	`sendTallyPasskeySetupCode` sent. `BAD_REQUEST` for a wrong, expired or
+	used-up code.
 	"""
-	finishPasskeyRegistration(challengeId: String!, credentialJson: String!, name: String!): PasskeyInfo!
-	"""
-	Start a discoverable passkey login (no username required).
-	Returns a JSON challenge to pass to the browser's WebAuthn API.
-	"""
-	beginPasskeyLogin: PasskeyChallenge!
-	"""
-	Finish passkey login: verify the browser response and return an opaque session token.
-	"""
-	finishPasskeyLogin(challengeId: String!, credentialJson: String!): String
-	"""
-	Rename one of the authenticated user's passkeys.
-	"""
-	renamePasskey(id: String!, name: String!): PasskeyInfo!
-	"""
-	Delete one of the authenticated user's passkeys.
-	"""
-	deletePasskey(id: String!): Boolean!
-	"""
-	Approve an OAuth authorization request: the user has seen the consent
-	screen (`oauthAuthorizationRequest`) and clicked "Approve". Mints a
-	single-use authorization code and returns the client's `redirect_uri`
-	with `code` (and `state`, if given) appended — the caller just navigates
-	there.
-	
-	Re-validates the client id and redirect URI itself rather than trusting
-	whatever the consent page last read: nothing stops a client from calling
-	this directly, so every check the query made is repeated here.
-	"""
-	approveOauthAuthorization(clientId: String!, redirectUri: String!, codeChallenge: String!, codeChallengeMethod: String!, scope: String, resource: String, state: String): String!
-	"""
-	Revoke a "connected app". Callers may revoke their own grants; a
-	super user may also revoke anyone's. Anything else — including a grant
-	that doesn't exist — fails the same "not found" way, so a caller can't
-	probe for other users' grant IDs.
-	"""
-	revokeOauthGrant(id: ID!): Boolean!
+	verifyTallyPasskeySetupCode(ticket: String!, email: String!, code: String!): Boolean!
 }
 
 """
 A kiosk to create for the device.
 """
 input NewKioskInput {
-	locationId: ID!
-	name: String!
 	"""
 	JSON object of kiosk settings.
 	"""
 	config: String
 	healthcheckUrl: String
+	locationId: ID!
+	name: String!
 }
 
 enum NitcExportStatus {
@@ -950,10 +950,10 @@ enum NitcExportStatus {
 }
 
 type NitcGroup {
+	createdAt: Int
 	id: String!
 	nitcType: String!
 	sesTags: [SesNonIncidentTag!]!
-	createdAt: Int
 	updatedAt: Int
 }
 
@@ -966,27 +966,35 @@ self-claimed — the host it will redirect back to.
 type OauthAuthorizationRequest {
 	clientName: String!
 	"""
-	Host of the redirect URI. Meaningless for a first-party app's custom
-	scheme (`tally://oauth/callback` gives `oauth`), so show
-	`isFirstParty` instead when it's true.
+	A development build of a first-party app, redirecting to the Expo server
+	on a developer's machine (`redirectHost`, with its port). Only a developer
+	account gets this far; anyone else is refused.
 	"""
-	redirectHost: String!
+	isDevelopmentBuild: Boolean!
 	"""
 	One of SESLogin's own apps (`oauth_clients::STATIC_CLIENTS`), whose name
 	and redirect are fixed in code, rather than a self-registered client.
 	"""
 	isFirstParty: Boolean!
 	"""
-	A development build of a first-party app, redirecting to the Expo server
-	on a developer's machine (`redirectHost`, with its port). Only a developer
-	account gets this far; anyone else is refused.
+	Host of the redirect URI. Meaningless for a first-party app's custom
+	scheme (`tally://oauth/callback` gives `oauth`), so show
+	`isFirstParty` instead when it's true.
 	"""
-	isDevelopmentBuild: Boolean!
+	redirectHost: String!
 }
 
 type OauthGrant {
-	id: ID!
 	clientName: String!
+	createdAt: Int!
+	id: ID!
+	"""
+	Granted to one of SESLogin's own apps (`oauth_clients::STATIC_CLIENTS`)
+	at one of its registered redirects. False for a self-registered client,
+	and for a development build's grant, which shows its address instead.
+	"""
+	isFirstParty: Boolean!
+	lastUsedAt: Int
 	"""
 	Host the client's tokens redirect back to. Shown instead of the
 	(unauthenticated, self-claimed) client name alone, same as on the
@@ -994,21 +1002,13 @@ type OauthGrant {
 	"""
 	redirectHost: String!
 	"""
-	Granted to one of SESLogin's own apps (`oauth_clients::STATIC_CLIENTS`)
-	at one of its registered redirects. False for a self-registered client,
-	and for a development build's grant, which shows its address instead.
-	"""
-	isFirstParty: Boolean!
-	scope: String!
-	createdAt: Int!
-	lastUsedAt: Int
-	"""
 	When this grant's refresh token stops working if it's never used
 	again. Sliding: it moves out on every refresh, up to `expires_at`
 	(the grant's absolute cap, not exposed here since it isn't a useful
 	signal to show — a grant in active use never approaches it).
 	"""
 	refreshExpiresAt: Int!
+	scope: String!
 }
 
 """
@@ -1016,21 +1016,21 @@ Information about pagination in a connection
 """
 type PageInfo {
 	"""
-	When paginating backwards, are there more items?
+	When paginating forwards, the cursor to continue.
 	"""
-	hasPreviousPage: Boolean!
+	endCursor: String
 	"""
 	When paginating forwards, are there more items?
 	"""
 	hasNextPage: Boolean!
 	"""
+	When paginating backwards, are there more items?
+	"""
+	hasPreviousPage: Boolean!
+	"""
 	When paginating backwards, the cursor to continue.
 	"""
 	startCursor: String
-	"""
-	When paginating forwards, the cursor to continue.
-	"""
-	endCursor: String
 }
 
 type PasskeyChallenge {
@@ -1042,44 +1042,60 @@ type PasskeyChallenge {
 Metadata for a stored passkey credential (never returns the private key material).
 """
 type PasskeyInfo {
-	id: String!
-	name: String!
 	createdAt: Int!
+	id: String!
 	lastUsedAt: Int
+	name: String!
 }
 
 type PendingEnrollmentKey {
-	fingerprint: String!
-	"""
-	When the device stops asking, unless it publishes its key again.
-	"""
-	expiresAt: Int!
-	"""
-	The device key's version: pass it back as `bindKioskDevice`'s
-	`expectedKeyVersion`, so a page left open after someone else set the device up
-	can't move it again.
-	"""
-	version: Int!
 	"""
 	The kiosk this computer is now, if it is one at a location you can see. A
 	computer that is a kiosk you can't see reads as no kiosk: scanning a QR code is
 	not a lookup tool for another location's kiosks.
 	"""
 	currentKiosk: Session
+	"""
+	When the device stops asking, unless it publishes its key again.
+	"""
+	expiresAt: Int!
+	fingerprint: String!
+	"""
+	The device key's version: pass it back as `bindKioskDevice`'s
+	`expectedKeyVersion`, so a page left open after someone else set the device up
+	can't move it again.
+	"""
+	version: Int!
 }
 
 type Period {
-	id: ID!
-	personId: ID
-	person: Person
-	guestName: String
-	comment: String
-	locationId: ID!
-	location: Location!
-	categoryId: ID
 	category: Category
-	startTime: Int!
+	categoryId: ID
+	comment: String
+	createdAt: Int
 	endTime: Int
+	guestName: String
+	id: ID!
+	location: Location!
+	locationId: ID!
+	nitcEventId: String
+	nitcExportStatus: NitcExportStatus
+	person: Person
+	personId: ID
+	"""
+	The kiosk session that signed this period in, if recorded. `None` for
+	periods with no recorded sign-in session (older or admin-created periods).
+	"""
+	signedInSession: Session
+	signedInSessionId: ID
+	"""
+	The kiosk session that signed this period out, if recorded. `None` for
+	periods that are still open or were signed out/edited by an admin.
+	"""
+	signedOutSession: Session
+	signedOutSessionId: ID
+	startTime: Int!
+	updatedAt: Int
 	"""
 	Bumped on every mutation of this period (create, sign-out, admin edit,
 	delete). Lets a kiosk applying realtime `period.opened`/`period.closed`
@@ -1088,29 +1104,9 @@ type Period {
 	the same write.
 	"""
 	version: Int!
-	createdAt: Int
-	updatedAt: Int
-	signedInSessionId: ID
-	"""
-	The kiosk session that signed this period in, if recorded. `None` for
-	periods with no recorded sign-in session (older or admin-created periods).
-	"""
-	signedInSession: Session
-	signedOutSessionId: ID
-	"""
-	The kiosk session that signed this period out, if recorded. `None` for
-	periods that are still open or were signed out/edited by an admin.
-	"""
-	signedOutSession: Session
-	nitcEventId: String
-	nitcExportStatus: NitcExportStatus
 }
 
 type PeriodConnection {
-	"""
-	Information to aid in pagination.
-	"""
-	pageInfo: PageInfo!
 	"""
 	A list of edges.
 	"""
@@ -1119,6 +1115,10 @@ type PeriodConnection {
 	A list of nodes.
 	"""
 	nodes: [Period!]!
+	"""
+	Information to aid in pagination.
+	"""
+	pageInfo: PageInfo!
 }
 
 """
@@ -1126,86 +1126,16 @@ An edge in a connection.
 """
 type PeriodEdge {
 	"""
-	The item at the end of the edge
-	"""
-	node: Period!
-	"""
 	A cursor for use in pagination
 	"""
 	cursor: String!
+	"""
+	The item at the end of the edge
+	"""
+	node: Period!
 }
 
 type Person {
-	id: ID!
-	"""
-	this will be "" if missing
-	"""
-	firstName: String!
-	"""
-	this will be "" if missing
-	"""
-	lastName: String!
-	"""
-	this can be null
-	"""
-	registrationNumber: String
-	"""
-	for backwards compatibility
-	"""
-	memberNumber: String
-	"""
-	this can be null
-	"""
-	sesApiPersonId: String
-	"""
-	this can be null
-	"""
-	email: String
-	"""
-	The SES directory's preferred name. Users and API tokens with access to any of
-	the member's units only; never a kiosk.
-	"""
-	preferredName: String
-	"""
-	The SES directory entities the member is assigned to, primary first and then by
-	name. Same access as `preferredName`.
-	"""
-	units: [PersonUnitAssignment!]!
-	deleted: Boolean!
-	"""
-	Set when member sync has observed this person missing from their location's SES
-	payload. They are soft-deleted once the marker ages past the grace window, unless
-	a later sync sees them again and clears it.
-	"""
-	missingSince: Int
-	createdAt: Int
-	updatedAt: Int
-	"""
-	The member's primary unit: the one that owns the record, and the only one whose
-	admins may edit or delete it. A member who also volunteers at other units is
-	listed there too (`isMemberOf`), but `locationId` stays this one.
-	"""
-	locationId: ID!
-	"""
-	Whether this person is a member of the given unit: their primary unit, or one they
-	hold a Volunteer assignment at. Says nothing about who may edit them: that is
-	`viewerCanEdit`.
-	"""
-	isMemberOf(locationId: ID!): Boolean!
-	"""
-	Whether the current caller may edit or delete this person. This is write access
-	at the member's PRIMARY unit, matching `updatePerson` and `deletePerson`: a secondary
-	unit's admins can see the member but not change the record. False for Read only
-	users, kiosks and edit links.
-	"""
-	viewerCanEdit: Boolean!
-	location: Location!
-	"""
-	Earned badges for this person across all locations.
-	
-	`location_id` is used only for access control.
-	"""
-	badges(locationId: ID!): [PersonBadge!]!
 	"""
 	Full badge catalog with earned status for this person across all
 	locations.
@@ -1213,39 +1143,99 @@ type Person {
 	`location_id` is used only for access control.
 	"""
 	badgeProgress(locationId: ID!): [PersonBadgeProgress!]!
-	periods(categories: [ID!], after: String, before: String, first: Int, last: Int): PeriodConnection!
+	"""
+	Earned badges for this person across all locations.
+	
+	`location_id` is used only for access control.
+	"""
+	badges(locationId: ID!): [PersonBadge!]!
+	createdAt: Int
+	deleted: Boolean!
+	"""
+	this can be null
+	"""
+	email: String
+	"""
+	this will be "" if missing
+	"""
+	firstName: String!
+	id: ID!
+	"""
+	Whether this person is a member of the given unit: their primary unit, or one they
+	hold a Volunteer assignment at. Says nothing about who may edit them: that is
+	`viewerCanEdit`.
+	"""
+	isMemberOf(locationId: ID!): Boolean!
+	"""
+	this will be "" if missing
+	"""
+	lastName: String!
 	"""
 	The person's most recent period (by start time), or null if they have none.
 	"""
 	lastPeriod: Period
+	location: Location!
+	"""
+	The member's primary unit: the one that owns the record, and the only one whose
+	admins may edit or delete it. A member who also volunteers at other units is
+	listed there too (`isMemberOf`), but `locationId` stays this one.
+	"""
+	locationId: ID!
+	"""
+	for backwards compatibility
+	"""
+	memberNumber: String
+	"""
+	Set when member sync has observed this person missing from their location's SES
+	payload. They are soft-deleted once the marker ages past the grace window, unless
+	a later sync sees them again and clears it.
+	"""
+	missingSince: Int
+	periods(categories: [ID!], after: String, before: String, first: Int, last: Int): PeriodConnection!
+	"""
+	The SES directory's preferred name. Users and API tokens with access to any of
+	the member's units only; never a kiosk.
+	"""
+	preferredName: String
+	"""
+	this can be null
+	"""
+	registrationNumber: String
+	"""
+	this can be null
+	"""
+	sesApiPersonId: String
+	"""
+	The SES directory entities the member is assigned to, primary first and then by
+	name. Same access as `preferredName`.
+	"""
+	units: [PersonUnitAssignment!]!
+	updatedAt: Int
+	"""
+	Whether the current caller may edit or delete this person. This is write access
+	at the member's PRIMARY unit, matching `updatePerson` and `deletePerson`: a secondary
+	unit's admins can see the member but not change the record. False for Read only
+	users, kiosks and edit links.
+	"""
+	viewerCanEdit: Boolean!
 }
 
 type PersonBadge {
+	awardedAt: Int!
+	badgeId: String!
+	description: String!
+	icon: String!
 	"""
 	Globally unique per (person, badge) pair; use `badge_id` for the badge type.
 	"""
 	id: String!
-	badgeId: String!
 	name: String!
-	description: String!
 	tier: String!
-	icon: String!
-	awardedAt: Int!
 }
 
 type PersonBadgeProgress {
-	"""
-	Globally unique per (person, badge) pair; use `badge_id` for the badge type.
-	"""
-	id: String!
-	badgeId: String!
-	name: String!
-	description: String!
-	tier: String!
-	icon: String!
-	source: String!
-	earned: Boolean!
 	awardedAt: Int
+	badgeId: String!
 	"""
 	Current progress toward `target`, when this badge's rule tracks a
 	countable metric. Null when the badge has no meaningful running total
@@ -1253,13 +1243,23 @@ type PersonBadgeProgress {
 	should show a plain locked/earned state instead of a progress bar.
 	"""
 	current: Int
+	description: String!
+	earned: Boolean!
+	icon: String!
+	"""
+	Globally unique per (person, badge) pair; use `badge_id` for the badge type.
+	"""
+	id: String!
+	name: String!
+	source: String!
 	target: Int
+	tier: String!
 }
 
 type PersonRecentCategory {
 	category: Category!
-	periodCount: Int!
 	lastUsedAt: Int!
+	periodCount: Int!
 }
 
 """
@@ -1281,21 +1281,61 @@ type PersonRef {
 A directory entity (unit, cluster, team, section, ...) a member is assigned to.
 """
 type PersonUnitAssignment {
+	entityCode: String
 	entityId: String!
 	entityName: String
-	entityCode: String
-	"""
-	The location this entity is, when it is one of ours.
-	"""
-	locationId: ID
 	"""
 	Whether this is the member's primary location.
 	"""
 	isPrimary: Boolean!
+	"""
+	The location this entity is, when it is one of ours.
+	"""
+	locationId: ID
 	updatedAt: Int
 }
 
 type QueryRoot {
+	apiToken(id: ID!): ApiToken!
+	apiTokens: [ApiToken!]!
+	"""
+	The audit log across every location, newest first, with each write listed once —
+	including writes to global records (users, categories, API tokens, …) that belong
+	to no location. Super users only; location admins use `Location.auditLog`.
+	"""
+	auditLog(		first: Int,		after: String,		last: Int,		before: String,
+		"""
+		Only entries about this kind of record
+		"""
+		entityType: AuditEntityType @deprecated(reason: "Use `entityTypes`"),
+		"""
+		Only entries about any of these kinds of record. Omitted or empty means every kind
+		"""
+		entityTypes: [AuditEntityType!]
+	): AuditEntryConnection!
+	categories: [Category!]!
+	category(
+		"""
+		ID for the category to look up
+		"""
+		id: ID!
+	): Category!
+	"""
+	A signed Ably token request, subscribe-only, for the enrollment channel
+	(`kiosk-enroll:<db_prefix>:<fingerprint>`) of a kiosk waiting to be
+	enrolled, so it is told `enrollment.completed` instead of polling.
+	
+	Unauthenticated — the kiosk has no credentials yet. The fingerprint is
+	derived server-side from the validated `publicKey` (never accepted from
+	the caller), and a live pending enrollment for it must exist (i.e. the
+	kiosk has already called `submitEnrollmentKey`), otherwise this errors.
+	That gate stops anyone minting Ably tokens for arbitrary channels: you can
+	only get one for a key that has a live pending enrollment, and it grants
+	only the content-free signal for that one key.
+	
+	`None` means realtime is disabled server-side; the kiosk should poll.
+	"""
+	enrollmentRealtimeToken(publicKey: String!): KioskRealtimeToken
 	"""
 	Build and deployment information about this API server.
 	
@@ -1306,18 +1346,74 @@ type QueryRoot {
 	`DB_PREFIX`.
 	"""
 	environment: Environment!
-	user(
-		"""
-		ID for the user to look up
-		"""
-		id: ID
-	): User!
+	"""
+	Whether `submitFeedback` can send anything: Toolbox is configured on this
+	server (`TOOLBOX_GRAPHQL_URL` and `TOOLBOX_API_TOKEN`). The help page
+	checks this before showing its form, so nobody types a message only to
+	have it refused.
+	"""
+	feedbackAvailable: Boolean!
+	"""
+	A signed Ably token request scoped to exactly this kiosk's own
+	location channel (`kiosk:<db_prefix>:<location_id>`, subscribe-only).
+	The location comes from the caller's own session record, never from an
+	argument, and the capability is covered by the MAC, so a kiosk cannot
+	widen it to another location's channel. Hand
+	`tokenRequest` straight to ably-js's `authCallback`.
+	
+	`None` means realtime publishing is disabled server-side (no
+	`ABLY_API_KEY` configured); the kiosk should fall back to polling.
+	"""
+	kioskRealtimeToken: KioskRealtimeToken
+	"""
+	The single period the caller's edit-link token grants access to.
+	
+	This is the entry point for member-facing edit links delivered by SMS/email.
+	The `slp_` token in the `Authorization` header *is* the scope, so there is no
+	id argument and no other period is reachable — the caller only ever learns
+	about the one period their link was issued for.
+	"""
+	linkedPeriod: Period!
 	location(
 		"""
 		ID for the location to look up
 		"""
 		id: ID!
 	): Location!
+	locations: [Location!]!
+	"""
+	A member's own settings, for their member settings page, by the `slms_` token
+	from a reminder email or from signing in with a code. Needs no sign-in: the
+	token is the credential, and fails with `UNAUTHENTICATED` once it has expired.
+	"""
+	memberSettings(token: String!): MemberSettings!
+	nitcGroup(
+		"""
+		ID for the NITC group to look up
+		"""
+		id: ID!
+	): NitcGroup!
+	nitcGroups: [NitcGroup!]!
+	"""
+	Look up an OAuth client + redirect URI before showing the consent
+	screen. Deliberately returns nothing about the client beyond its
+	(self-claimed, DCR is unauthenticated) name and the redirect host — the
+	consent page shows the host prominently precisely because the name alone
+	can't be trusted.
+	"""
+	oauthAuthorizationRequest(clientId: String!, redirectUri: String!): OauthAuthorizationRequest!
+	"""
+	Look up a device asking to be set up as a kiosk, by its key fingerprint (from the
+	QR code). Returns `None` if it never asked or has stopped — the admin
+	SessionEnroll page uses this to tell the operator to rescan.
+	"""
+	pendingEnrollmentKey(fingerprint: String!): PendingEnrollmentKey
+	period(
+		"""
+		ID for the period to look up
+		"""
+		id: ID!
+	): Period!
 	person(
 		"""
 		ID for the person to look up
@@ -1336,31 +1432,6 @@ type QueryRoot {
 		"""
 		memberNumber: String!
 	): PersonRef
-	period(
-		"""
-		ID for the period to look up
-		"""
-		id: ID!
-	): Period!
-	"""
-	The single period the caller's edit-link token grants access to.
-	
-	This is the entry point for member-facing edit links delivered by SMS/email.
-	The `slp_` token in the `Authorization` header *is* the scope, so there is no
-	id argument and no other period is reachable — the caller only ever learns
-	about the one period their link was issued for.
-	"""
-	linkedPeriod: Period!
-	"""
-	The member signed in to Tally, and the units they can use there. Tally members
-	only; see `graphql::tally`.
-	"""
-	tallyViewer: TallyViewer!
-	"""
-	One unit's shared Tally tools — tasks, notes, map, calendar, equipment, on call
-	and who is sharing their position. Tally members only, at a unit they can use.
-	"""
-	tallyLocation(id: ID!): TallyLocation!
 	"""
 	The signed-in member's own sign-in state at a unit, for the Tally app: their primary
 	unit, or `locationId` when given, which must be a unit they can use in Tally
@@ -1369,6 +1440,10 @@ type QueryRoot {
 	authority (see `graphql::self_sign_in`).
 	"""
 	selfSignInStatus(locationId: ID): SelfSignInStatus
+	ses_headquarters: [SesHeadquarters!]!
+	ses_nonincident_tags: [SesNonIncidentTag!]!
+	ses_nonincident_types: [String!]!
+	ses_participant_types: [String!]!
 	session(
 		"""
 		ID for the session to look up
@@ -1376,102 +1451,27 @@ type QueryRoot {
 		id: ID
 	): Session!
 	"""
-	A signed Ably token request scoped to exactly this kiosk's own
-	location channel (`kiosk:<db_prefix>:<location_id>`, subscribe-only).
-	The location comes from the caller's own session record, never from an
-	argument, and the capability is covered by the MAC, so a kiosk cannot
-	widen it to another location's channel. Hand
-	`tokenRequest` straight to ably-js's `authCallback`.
-	
-	`None` means realtime publishing is disabled server-side (no
-	`ABLY_API_KEY` configured); the kiosk should fall back to polling.
+	One unit's shared Tally tools — tasks, notes, map, calendar, equipment, on call
+	and who is sharing their position. Tally members only, at a unit they can use.
 	"""
-	kioskRealtimeToken: KioskRealtimeToken
-	"""
-	A signed Ably token request, subscribe-only, for the enrollment channel
-	(`kiosk-enroll:<db_prefix>:<fingerprint>`) of a kiosk waiting to be
-	enrolled, so it is told `enrollment.completed` instead of polling.
-	
-	Unauthenticated — the kiosk has no credentials yet. The fingerprint is
-	derived server-side from the validated `publicKey` (never accepted from
-	the caller), and a live pending enrollment for it must exist (i.e. the
-	kiosk has already called `submitEnrollmentKey`), otherwise this errors.
-	That gate stops anyone minting Ably tokens for arbitrary channels: you can
-	only get one for a key that has a live pending enrollment, and it grants
-	only the content-free signal for that one key.
-	
-	`None` means realtime is disabled server-side; the kiosk should poll.
-	"""
-	enrollmentRealtimeToken(publicKey: String!): KioskRealtimeToken
-	"""
-	Whether `submitFeedback` can send anything: Toolbox is configured on this
-	server (`TOOLBOX_GRAPHQL_URL` and `TOOLBOX_API_TOKEN`). The help page
-	checks this before showing its form, so nobody types a message only to
-	have it refused.
-	"""
-	feedbackAvailable: Boolean!
-	"""
-	Look up a device asking to be set up as a kiosk, by its key fingerprint (from the
-	QR code). Returns `None` if it never asked or has stopped — the admin
-	SessionEnroll page uses this to tell the operator to rescan.
-	"""
-	pendingEnrollmentKey(fingerprint: String!): PendingEnrollmentKey
-	category(
-		"""
-		ID for the category to look up
-		"""
-		id: ID!
-	): Category!
-	locations: [Location!]!
-	"""
-	The audit log across every location, newest first, with each write listed once —
-	including writes to global records (users, categories, API tokens, …) that belong
-	to no location. Super users only; location admins use `Location.auditLog`.
-	"""
-	auditLog(		first: Int,		after: String,		last: Int,		before: String,
-		"""
-		Only entries about this kind of record
-		"""
-		entityType: AuditEntityType @deprecated(reason: "Use `entityTypes`"),
-		"""
-		Only entries about any of these kinds of record. Omitted or empty means every kind
-		"""
-		entityTypes: [AuditEntityType!]
-	): AuditEntryConnection!
-	users: [User!]!
-	categories: [Category!]!
-	nitcGroups: [NitcGroup!]!
-	nitcGroup(
-		"""
-		ID for the NITC group to look up
-		"""
-		id: ID!
-	): NitcGroup!
-	apiTokens: [ApiToken!]!
-	apiToken(id: ID!): ApiToken!
-	ses_headquarters: [SesHeadquarters!]!
-	ses_nonincident_types: [String!]!
-	ses_nonincident_tags: [SesNonIncidentTag!]!
-	ses_participant_types: [String!]!
-	"""
-	A member's own settings, for their member settings page, by the `slms_` token
-	from a reminder email or from signing in with a code. Needs no sign-in: the
-	token is the credential, and fails with `UNAUTHENTICATED` once it has expired.
-	"""
-	memberSettings(token: String!): MemberSettings!
+	tallyLocation(id: ID!): TallyLocation!
 	"""
 	Check the link the Tally sign-in page was opened with: a member sign-in client
 	and one of its redirects. Needs no sign-in.
 	"""
 	tallySignInRequest(clientId: String!, redirectUri: String!): TallySignInRequest!
 	"""
-	Look up an OAuth client + redirect URI before showing the consent
-	screen. Deliberately returns nothing about the client beyond its
-	(self-claimed, DCR is unauthenticated) name and the redirect host — the
-	consent page shows the host prominently precisely because the name alone
-	can't be trusted.
+	The member signed in to Tally, and the units they can use there. Tally members
+	only; see `graphql::tally`.
 	"""
-	oauthAuthorizationRequest(clientId: String!, redirectUri: String!): OauthAuthorizationRequest!
+	tallyViewer: TallyViewer!
+	user(
+		"""
+		ID for the user to look up
+		"""
+		id: ID
+	): User!
+	users: [User!]!
 }
 
 """
@@ -1493,8 +1493,19 @@ type QuickPick {
 }
 
 type RegisterResult {
-	state: RegisterState!
+	"""
+	Badges to celebrate on this sign-in: everything the member has earned and not
+	yet seen. Empty unless the kiosk, its location and at least one of the member's
+	units (primary or secondary) all have gamification on, and always empty for a
+	sign-out pending.
+	"""
+	awardedBadges: [BadgeAward!]!
 	period: Period
+	"""
+	Who the member number belongs to. Only populated when `state` is
+	`CONFIRM_VISITOR`; otherwise read it from `period.person`.
+	"""
+	person: Person
 	"""
 	Shortcuts for the sign-out category screen, saving the kiosk a round trip.
 	
@@ -1505,18 +1516,7 @@ type RegisterResult {
 	category tree rather than failing the scan.
 	"""
 	quickPick: QuickPick
-	"""
-	Who the member number belongs to. Only populated when `state` is
-	`CONFIRM_VISITOR`; otherwise read it from `period.person`.
-	"""
-	person: Person
-	"""
-	Badges to celebrate on this sign-in: everything the member has earned and not
-	yet seen. Empty unless the kiosk, its location and at least one of the member's
-	units (primary or secondary) all have gamification on, and always empty for a
-	sign-out pending.
-	"""
-	awardedBadges: [BadgeAward!]!
+	state: RegisterState!
 	"""
 	Unit trophies this sign-in took, and those the member took or lost since their
 	last scan. Under the same conditions as `awardedBadges`; always empty for a
@@ -1538,11 +1538,11 @@ enum RegisterState {
 }
 
 type ScanSignOutResult {
-	period: Period!
 	"""
 	Badges to celebrate on this sign-out; see `RegisterResult.awardedBadges`.
 	"""
 	awardedBadges: [BadgeAward!]!
+	period: Period!
 	"""
 	Unit trophies the member took or lost since their last scan; see
 	`RegisterResult.trophyChanges`.
@@ -1555,10 +1555,6 @@ A member's own sign-in state at one unit: their primary unit, or the one asked f
 """
 type SelfSignInStatus {
 	"""
-	The member.
-	"""
-	person: Person!
-	"""
 	The unit this status is for, where `selfSignIn` with the same `locationId`
 	signs in: the member's primary unit unless another was asked for.
 	"""
@@ -1568,6 +1564,10 @@ type SelfSignInStatus {
 	period open at another unit is not shown.
 	"""
 	openPeriod: Period
+	"""
+	The member.
+	"""
+	person: Person!
 	"""
 	The same sign-out shortcuts a kiosk gets. Only computed when selected; null
 	if they could not be built.
@@ -1581,14 +1581,14 @@ type SelfSignInStatus {
 }
 
 type SesHeadquarters {
-	id: ID!
-	sesId: ID!
-	name: String
 	code: String
+	id: ID!
 	latitude: Float
 	longitude: Float
-	type: String
+	name: String
+	sesId: ID!
 	status: String
+	type: String
 	zone: SesHeadquarters
 }
 
@@ -1599,29 +1599,16 @@ type SesNonIncidentTag {
 }
 
 type Session {
-	id: ID!
-	lastContact: Int
-	"""
-	Increases whenever an admin changes this session or its key is released or it
-	is deleted — not on heartbeats. Lets a kiosk tell a stale realtime message or
-	refetch from a fresh one.
-	"""
-	version: Int!
-	clientVersion: String
 	"""
 	What this kiosk last reported about itself. Null for one that has never reported —
 	an old client, or a kiosk that has not authenticated since this was deployed.
 	"""
 	clientInfo: SessionClientInfo
-	"""
-	When this kiosk's enrolled key stops authenticating. Null once its key was released.
-	"""
-	keyExpiresAt: Int
-	name: String!
-	locationId: ID!
-	location: Location!
-	healthcheckUrl: String
+	clientVersion: String
 	config: JSON!
+	createdAt: Int
+	healthcheckUrl: String
+	id: ID!
 	"""
 	Whether this kiosk holds an enrolled key. False only for a leftover whose key was
 	released (see `keyReleasedAt`), and for a kiosk once set up with the removed
@@ -1629,12 +1616,9 @@ type Session {
 	"""
 	keyEnrolled: Boolean!
 	"""
-	When this kiosk's key was released because its device was set up again by scanning
-	its QR code, which moved the key onto a new kiosk entry. Non-null only for such a
-	leftover: it no longer authenticates, can never come back online, and is safe to
-	delete. Null for every working kiosk.
+	When this kiosk's enrolled key stops authenticating. Null once its key was released.
 	"""
-	keyReleasedAt: Int
+	keyExpiresAt: Int
 	"""
 	Hex SHA-256 of the kiosk's enrolled public key (SPKI DER), or null once its key
 	was released. The kiosk shows the same value under its enrollment QR
@@ -1642,16 +1626,52 @@ type Session {
 	"""
 	keyFingerprint: String
 	"""
+	When this kiosk's key was released because its device was set up again by scanning
+	its QR code, which moved the key onto a new kiosk entry. Non-null only for such a
+	leftover: it no longer authenticates, can never come back online, and is safe to
+	delete. Null for every working kiosk.
+	"""
+	keyReleasedAt: Int
+	lastContact: Int
+	location: Location!
+	locationId: ID!
+	name: String!
+	"""
 	Whether scanning the kiosk's QR code would bring it back right now: a QR-enrolled
 	kiosk that has expired *and* is currently switched on showing its QR screen, so
 	`bindKioskDevice` with it as the existing target would reactivate it.
 	"""
 	reactivatable: Boolean!
-	createdAt: Int
 	updatedAt: Int
+	"""
+	Increases whenever an admin changes this session or its key is released or it
+	is deleted — not on heartbeats. Lets a kiosk tell a stale realtime message or
+	refetch from a fresh one.
+	"""
+	version: Int!
 }
 
 type SessionClientInfo {
+	"""
+	The GraphQL endpoint the client believes it is talking to. A mismatch against
+	`origin` means a front-end pointed at another environment's API.
+	"""
+	apiUrl: String
+	"""
+	Client clock minus server clock, in seconds; negative means the client is behind.
+	A large value predicts signed-key auth failures, whose timestamp window this
+	breaks before anything else does.
+	"""
+	clockSkewSecs: Int
+	"""
+	Failed server contacts since the page loaded.
+	"""
+	contactFailures: Int
+	"""
+	`standalone`, `fullscreen`, `minimal-ui` or `browser` — whether the kiosk is
+	installed as intended or running in a normal browser tab.
+	"""
+	displayMode: String
 	"""
 	Build channel the client was deployed from: `prod`, `preprod`, `qa`, `test` or
 	`dev`. Worth watching: `preprod` and `qa` builds run against the production
@@ -1664,56 +1684,36 @@ type SessionClientInfo {
 	"""
 	origin: String
 	"""
-	The GraphQL endpoint the client believes it is talking to. A mismatch against
-	`origin` means a front-end pointed at another environment's API.
+	A newer build the client has seen but not yet reloaded into — the reason a
+	`clientVersion` can look stale on a perfectly healthy kiosk.
 	"""
-	apiUrl: String
+	pendingVersion: String
 	"""
 	Kiosk profile from the `/kiosk/:profile` route — which stored identity a shared
 	device is running under.
 	"""
 	profile: String
 	"""
-	Browser and OS, taken from the request's `User-Agent` rather than self-reported.
-	"""
-	userAgent: String
-	"""
 	Viewport as `<width>x<height>@<devicePixelRatio>`.
 	"""
 	screen: String
-	"""
-	`standalone`, `fullscreen`, `minimal-ui` or `browser` — whether the kiosk is
-	installed as intended or running in a normal browser tab.
-	"""
-	displayMode: String
 	"""
 	IANA zone name the client's browser is set to.
 	"""
 	timezone: String
 	"""
-	Client clock minus server clock, in seconds; negative means the client is behind.
-	A large value predicts signed-key auth failures, whose timestamp window this
-	breaks before anything else does.
+	When this snapshot was written, in Unix seconds.
 	"""
-	clockSkewSecs: Int
+	updatedAt: Int
 	"""
 	Seconds since the client page loaded. A kiosk whose uptime keeps resetting is
 	reloading or crash-looping.
 	"""
 	uptimeSecs: Int
 	"""
-	A newer build the client has seen but not yet reloaded into — the reason a
-	`clientVersion` can look stale on a perfectly healthy kiosk.
+	Browser and OS, taken from the request's `User-Agent` rather than self-reported.
 	"""
-	pendingVersion: String
-	"""
-	Failed server contacts since the page loaded.
-	"""
-	contactFailures: Int
-	"""
-	When this snapshot was written, in Unix seconds.
-	"""
-	updatedAt: Int
+	userAgent: String
 }
 
 """
@@ -1737,11 +1737,11 @@ it (camel-cased in GraphQL).
 """
 input TallyAuthorizationInput {
 	clientId: String!
-	redirectUri: String!
 	codeChallenge: String!
 	codeChallengeMethod: String!
-	scope: String
+	redirectUri: String!
 	resource: String
+	scope: String
 	state: String
 }
 
@@ -1759,19 +1759,19 @@ type TallyLocation {
 A passkey that signs the member in to Tally. Never carries key material.
 """
 type TallyPasskey {
-	id: ID!
-	"""
-	What its owner called it.
-	"""
-	name: String!
 	"""
 	Unix seconds.
 	"""
 	createdAt: Int!
+	id: ID!
 	"""
 	Unix seconds; null if it has never been used to sign in.
 	"""
 	lastUsedAt: Int
+	"""
+	What its owner called it.
+	"""
+	name: String!
 	"""
 	Whether it is the passkey of the SESLogin user signed in alongside the
 	member, and so also signs in to the SESLogin site. False for the member's
@@ -1784,7 +1784,6 @@ type TallyPasskey {
 A device the member is signed in to Tally on.
 """
 type TallySignIn {
-	id: ID!
 	"""
 	The app, as SESLogin lists it ("Tally").
 	"""
@@ -1793,6 +1792,11 @@ type TallySignIn {
 	When they signed in, Unix seconds.
 	"""
 	createdAt: Int!
+	id: ID!
+	"""
+	Whether it is the sign-in making this request: this device.
+	"""
+	isCurrent: Boolean!
 	"""
 	When it was last used, Unix seconds; null if never since signing in.
 	"""
@@ -1801,10 +1805,6 @@ type TallySignIn {
 	When it signs out by itself if not used again, Unix seconds.
 	"""
 	refreshExpiresAt: Int!
-	"""
-	Whether it is the sign-in making this request: this device.
-	"""
-	isCurrent: Boolean!
 }
 
 """
@@ -1825,49 +1825,26 @@ offer to save a passkey (`passkeyTicket`, for `beginTallyPasskeyRegistration`,
 `finishTallyPasskeyRegistration` and `continueTallySignIn`). Exactly one is set.
 """
 type TallySignInStep {
-	redirectUrl: String
 	passkeyTicket: String
+	redirectUrl: String
 }
 
 type TallyViewer {
-	"""
-	The member.
-	"""
-	member: Person!
-	"""
-	"First Last".
-	"""
-	name: String!
-	"""
-	The member's primary unit: the one member sync lists them at in SES.
-	"""
-	primaryLocationId: ID!
 	"""
 	The member's primary unit. Kept for Tally builds that predate
 	`primaryLocationId`.
 	"""
 	homeLocationId: ID! @deprecated(reason: "Use `primaryLocationId`.")
 	"""
-	Every unit the member belongs to: their primary unit first, then their secondary
-	units. Unlike `locations`, this leaves out units reached only through the user
-	signed in alongside them, so Tally can tell "my units" from those.
+	Whether the user signed in alongside the member is a developer (`User.isDev`), so
+	Tally offers them its environment picker. False when no user signed in alongside them.
 	"""
-	memberLocationIds: [ID!]!
-	"""
-	The email of the SESLogin user signed in alongside the member, when their email
-	matched one; null otherwise.
-	"""
-	userEmail: String
+	isDev: Boolean!
 	"""
 	Whether the user signed in alongside the member is a super user, and so can use
 	every unit. False when no user signed in alongside them.
 	"""
 	isSuper: Boolean!
-	"""
-	Whether the user signed in alongside the member is a developer (`User.isDev`), so
-	Tally offers them its environment picker. False when no user signed in alongside them.
-	"""
-	isDev: Boolean!
 	"""
 	Every unit the member can use in Tally, by name: every unit they belong to (primary
 	or secondary), plus the units the user signed in alongside them holds either role
@@ -1876,47 +1853,73 @@ type TallyViewer {
 	"""
 	locations: [TallyLocation!]!
 	"""
+	The member.
+	"""
+	member: Person!
+	"""
+	Every unit the member belongs to: their primary unit first, then their secondary
+	units. Unlike `locations`, this leaves out units reached only through the user
+	signed in alongside them, so Tally can tell "my units" from those.
+	"""
+	memberLocationIds: [ID!]!
+	"""
+	"First Last".
+	"""
+	name: String!
+	"""
 	The passkeys that sign the member in to Tally, most recently added first: the
 	member's own, and those of the user signed in alongside them (which also sign
 	in to the SESLogin site). See `graphql::tally_passkeys`.
 	"""
 	passkeys: [TallyPasskey!]!
 	"""
+	The member's primary unit: the one member sync lists them at in SES.
+	"""
+	primaryLocationId: ID!
+	"""
 	The devices the member is signed in to Tally on (one per sign-in), this one
 	first, then most recently used. See `graphql::tally_sign_ins`.
 	"""
 	signIns: [TallySignIn!]!
+	"""
+	The email of the SESLogin user signed in alongside the member, when their email
+	matched one; null otherwise.
+	"""
+	userEmail: String
 }
 
 type Trophy {
 	"""
+	Unix seconds when the holder took it.
+	"""
+	heldSince: Int
+	"""
+	Who holds it; null while it is vacant.
+	"""
+	holder: Person
+	"""
 	The trophy's ID, e.g. `kettle`; the same at every unit.
 	"""
 	id: ID!
-	name: String!
-	"""
-	One line about who holds it.
-	"""
-	tagline: String!
-	"""
-	Exactly what it takes to win it from the holder.
-	"""
-	rule: String!
 	kind: TrophyKind!
 	"""
 	The least score or claim that can take it, e.g. `3 busy days`; null when any
 	score counts (The Odometer: any trip).
 	"""
 	minimumLabel: String
+	name: String!
 	"""
-	How far back scores or claims count, in days; null for The Chain, a current
-	streak, and The Sash, which counts every badge ever earned.
+	Earlier holders, newest first: at most `first` (default 10, at most 50).
 	"""
-	windowDays: Int
+	reigns(first: Int): [TrophyReign!]!
 	"""
-	Who holds it; null while it is vacant.
+	Exactly what it takes to win it from the holder.
 	"""
-	holder: Person
+	rule: String!
+	"""
+	One line about who holds it.
+	"""
+	tagline: String!
 	"""
 	The holder's current score or claim, in the trophy's own unit.
 	"""
@@ -1926,40 +1929,37 @@ type Trophy {
 	"""
 	valueLabel: String
 	"""
-	Unix seconds when the holder took it.
+	How far back scores or claims count, in days; null for The Chain, a current
+	streak, and The Sash, which counts every badge ever earned.
 	"""
-	heldSince: Int
-	"""
-	Earlier holders, newest first: at most `first` (default 10, at most 50).
-	"""
-	reigns(first: Int): [TrophyReign!]!
+	windowDays: Int
 }
 
 """
 A change to one of a unit's perpetual trophies, for the kiosk to show the member.
 """
 type TrophyChange {
+	kind: TrophyChangeKind!
 	"""
-	The trophy's ID, e.g. `kettle`.
+	The unit the trophy belongs to.
 	"""
-	trophyId: ID!
+	locationName: String!
 	"""
 	e.g. `The Kettle`.
 	"""
 	name: String!
-	kind: TrophyChangeKind!
-	"""
-	The winning score or claim, e.g. `9 busy days` or `212 days away`.
-	"""
-	valueLabel: String!
 	"""
 	Who they took it from, or who took it from them, by name; null if nobody held it.
 	"""
 	otherPersonName: String
 	"""
-	The unit the trophy belongs to.
+	The trophy's ID, e.g. `kettle`.
 	"""
-	locationName: String!
+	trophyId: ID!
+	"""
+	The winning score or claim, e.g. `9 busy days` or `212 days away`.
+	"""
+	valueLabel: String!
 }
 
 """
@@ -2005,24 +2005,11 @@ enum TrophyKind {
 }
 
 type TrophyReign {
-	"""
-	Who held it; null if they can no longer be found.
-	"""
-	holder: Person
-	"""
-	The best score or claim they reached while holding it.
-	"""
-	value: Float!
-	valueLabel: String!
-	"""
-	Unix seconds.
-	"""
-	startedAt: Int!
+	endReason: TrophyEndReason!
 	"""
 	Unix seconds.
 	"""
 	endedAt: Int!
-	endReason: TrophyEndReason!
 	"""
 	Who took it; null when it went vacant.
 	"""
@@ -2032,41 +2019,48 @@ type TrophyReign {
 	vacant.
 	"""
 	endedByValueLabel: String
+	"""
+	Who held it; null if they can no longer be found.
+	"""
+	holder: Person
+	"""
+	Unix seconds.
+	"""
+	startedAt: Int!
+	"""
+	The best score or claim they reached while holding it.
+	"""
+	value: Float!
+	valueLabel: String!
 }
 
 type User {
-	id: ID!
-	email: String!
-	"""
-	defaults to false if missing
-	"""
-	isSuper: Boolean!
-	isDev: Boolean!
-	enabled: Boolean!
-	disaggregateVirtualPeriods: Boolean!
 	accessTime: Int
-	createdAt: Int!
-	updatedAt: Int!
-	emailSummaryLocationIds: [String!]!
 	"""
 	Locations this user has opted into the weekly badge digest email for.
 	See `badge_digest.rs`'s `weekly_badge_opted_in_location_ids`, which
 	reads the same `email_config` shape — keep them in sync.
 	"""
 	badgeWeeklyDigestLocationIds: [String!]!
+	createdAt: Int!
 	"""
 	Locations this user has opted into the daily membership changes email
 	for. See `change_digest_job.rs`'s `daily_changes_opted_in_location_ids`,
 	which reads the same `email_config` shape — keep them in sync.
 	"""
 	dailyChangesLocationIds: [String!]!
+	disaggregateVirtualPeriods: Boolean!
+	email: String!
+	emailSummaryLocationIds: [String!]!
+	enabled: Boolean!
+	id: ID!
+	isDev: Boolean!
+	"""
+	defaults to false if missing
+	"""
+	isSuper: Boolean!
 	locationGrantIds: [ID!]!
-	"""
-	Locations where the user is Read only (can view but not change).
-	"""
-	readOnlyLocationGrantIds: [ID!]!
 	locations: [Location!]!
-	passkeys: [PasskeyInfo!]!
 	"""
 	This user's connected apps (OAuth grants) — the "Connected apps"
 	list. Only the user themselves or a super user may see it, same as
@@ -2074,6 +2068,12 @@ type User {
 	deletion lags behind expiry), newest first.
 	"""
 	oauthGrants: [OauthGrant!]!
+	passkeys: [PasskeyInfo!]!
+	"""
+	Locations where the user is Read only (can view but not change).
+	"""
+	readOnlyLocationGrantIds: [ID!]!
+	updatedAt: Int!
 }
 
 """
@@ -2081,23 +2081,23 @@ One open sign-in at the unit, as the kiosk's Who's here list shows it. Deliberat
 narrow: no guest reason, member number or other period fields.
 """
 type WhosHereEntry {
+	guest: Boolean!
 	"""
 	The period id.
 	"""
 	id: ID!
 	"""
+	This is the calling member's own period.
+	"""
+	isMe: Boolean!
+	"""
 	"First Last" for a member, the guest's name for a guest ("Guest" if blank).
 	"""
 	name: String!
-	guest: Boolean!
 	"""
 	Unix seconds.
 	"""
 	startTime: Int!
-	"""
-	This is the calling member's own period.
-	"""
-	isMe: Boolean!
 }
 
 """
