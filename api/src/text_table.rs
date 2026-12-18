@@ -1,6 +1,6 @@
 //! Plain-text table and detail-block rendering for the CLI binaries.
 //!
-//! Extracted from `bin/cli.rs` so more than one binary can render output in the same
+//! Extracted from `bin/cli` so more than one binary can render output in the same
 //! shape. Each renderer comes in two forms: `render_*` returns the text, and `print_*`
 //! writes it to stdout. Tools that assemble a report in memory (rather than printing as
 //! they go) use the `render_*` form.
