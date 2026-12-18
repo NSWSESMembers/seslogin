@@ -4,6 +4,7 @@ use lambda_runtime::{Error as LambdaError, LambdaEvent, run, service_fn, tracing
 use serde_json::{Value, json};
 use seslogin::audit::{self, AuditContext, AuditingHandler};
 use seslogin::db::Handler;
+use seslogin::db_check::{self, Severity};
 use seslogin::dynamodb;
 use seslogin::kiosk_key_reconcile;
 use seslogin::request_metrics::{self, RequestMetrics};
@@ -13,9 +14,10 @@ use std::sync::Arc;
 const STALE_THRESHOLD_SECS: u64 = 30 * 3600;
 
 /// The daily housekeeping run: retire dead kiosk sessions, check the `kiosk_key` table
-/// agrees with the session rows, then alert on locations whose member sync has gone
-/// stale. They are independent — a failed retirement must not suppress the sync alert —
-/// so all of them always run, and the invocation fails afterwards if one did.
+/// agrees with the session rows, alert on locations whose member sync has gone stale,
+/// then check the whole database is consistent. They are independent — a failed
+/// retirement must not suppress the sync alert — so all of them always run, and the
+/// invocation fails afterwards if one did.
 async fn handler(_event: LambdaEvent<Value>) -> Result<Value, LambdaError> {
     let metrics = Arc::new(RequestMetrics::default());
     let result = request_metrics::METRICS
@@ -59,9 +61,22 @@ async fn handler(_event: LambdaEvent<Value>) -> Result<Value, LambdaError> {
                 tracing::error!("kiosk_key check failed: {e}");
             }
 
-            let mut out = check_member_sync(&db, &sns_topic_arn, now).await?;
+            let member_sync = check_member_sync(&db, &sns_topic_arn, now).await;
+            if let Err(e) = &member_sync {
+                tracing::error!("member sync check failed: {e}");
+            }
+
+            // Last, because it is by far the slowest: if it ever runs into the Lambda
+            // timeout, everything else has been done.
+            let db_findings = check_database(&db, &sns_topic_arn).await;
+            if let Err(e) = &db_findings {
+                tracing::error!("database check failed: {e:#}");
+            }
+
+            let mut out = member_sync?;
             out["sessions_retired"] = json!(retired?);
             out["kiosk_key_drift"] = json!(kiosk_key_drift?);
+            out["db_check_findings"] = json!(db_findings?);
             Ok::<_, anyhow::Error>(out)
         })
         .await;
@@ -102,6 +117,31 @@ async fn check_kiosk_keys(db: &impl Handler, sns_topic_arn: &str, now: u64) -> R
     tracing::warn!("{message}");
     publish_alert(sns_topic_arn, "SESLogin: kiosk_key drift", &message).await?;
     Ok(drift)
+}
+
+/// Run `db-check` with its default settings, report-only, and alert via SNS on any
+/// finding that is a warning or worse. Returns how many there were. Fails only if the
+/// check couldn't run or the alert can't be sent.
+async fn check_database(db: &impl Handler, sns_topic_arn: &str) -> Result<usize> {
+    let config = db_check::Config {
+        // SNS refuses a message over 256 KB, and the counts show when there are more.
+        max_findings_per_kind: 10,
+        ..db_check::Config::default()
+    };
+    let report = db_check::run(db, config).await?;
+    let findings = report.count_at_or_above(Severity::Warning);
+    if findings == 0 {
+        tracing::info!("database check found nothing wrong: {:?}", report.stats);
+        return Ok(0);
+    }
+    let message = format!(
+        "{}\nRun `cargo run --bin db-check -- --db-prefix seslogin_prod` for the full \
+         report; it only reads.",
+        report.render_text(Severity::Warning)
+    );
+    tracing::warn!("{message}");
+    publish_alert(sns_topic_arn, "SESLogin: database check findings", &message).await?;
+    Ok(findings)
 }
 
 async fn publish_alert(sns_topic_arn: &str, subject: &str, message: &str) -> Result<()> {
