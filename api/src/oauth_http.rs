@@ -8,7 +8,7 @@
 //!
 //! The consent step (deciding whether a user grants an authorization request) is
 //! *not* here — that's `oauthAuthorizationRequest`/`approveOauthAuthorization` in
-//! `graphql/query.rs`/`graphql/mutations.rs`, reachable only with a user's own
+//! `graphql/oauth_grants.rs`/`graphql/mutations.rs`, reachable only with a user's own
 //! GraphQL auth. This module only ever sees an already-issued authorization code
 //! or refresh token; it has no notion of "who is logged in".
 

@@ -12,7 +12,11 @@ use crate::db::{
     UserStore,
 };
 
-use super::query::{Category, Location, Person, Session, User};
+use super::categories::Category;
+use super::locations::Location;
+use super::people::Person;
+use super::sessions::Session;
+use super::users::User;
 use super::{ApiTokenNameId, CategoryId, LocationId, NitcEventId, PersonId, SessionId, UserId};
 
 pub struct DatabaseLoader<A: App + HasDb + Send + Sync> {

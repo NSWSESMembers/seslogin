@@ -12,17 +12,21 @@
 //! Two attributes are personal data and shown to super users only: the client IP and the
 //! `via` of an actor (which OAuth grant / user token acted).
 
+#![allow(clippy::too_many_arguments)]
+
+use super::auth::{AuthGuard, AuthRequirement};
 use anyhow::{Result, anyhow};
 use async_graphql::connection::{Connection, EmptyFields};
 use async_graphql::dataloader::DataLoader;
 use async_graphql::{Context, Enum, ID, Object, SimpleObject};
+use std::marker::PhantomData;
 use std::sync::Arc;
 
 use super::auth::require_location_access;
 use super::dataloader::DatabaseLoader;
 use super::error::ApiError;
+use super::locations::Location;
 use super::pagination::{build_connection, pagination_args};
-use super::query::Location;
 use super::{ApiTokenNameId, LocationId, PersonId, SessionId, UserId};
 use crate::app::{App, HasDb};
 use crate::auth::AuthInfo;
@@ -520,6 +524,44 @@ pub(super) fn merge_entity_types(
         .into_iter()
         .chain(entity_type)
         .collect()
+}
+
+/// `QueryRoot`'s fields for this module.
+pub struct AuditLogQuery<A>(pub(super) PhantomData<A>);
+
+#[Object]
+impl<A: App + HasDb + Send + Sync + 'static> AuditLogQuery<A> {
+    /// The audit log across every location, newest first, with each write listed once —
+    /// including writes to global records (users, categories, API tokens, …) that belong
+    /// to no location. Super users only; location admins use `Location.auditLog`.
+    #[graphql(guard = "AuthGuard::new(AuthRequirement::SuperUser)")]
+    async fn audit_log(
+        &self,
+        ctx: &Context<'_>,
+        first: Option<i32>,
+        after: Option<String>,
+        last: Option<i32>,
+        before: Option<String>,
+        #[graphql(
+            desc = "Only entries about this kind of record",
+            deprecation = "Use `entityTypes`"
+        )]
+        entity_type: Option<AuditEntityType>,
+        #[graphql(desc = "Only entries about any of these kinds of record. Omitted or \
+                          empty means every kind")]
+        entity_types: Option<Vec<AuditEntityType>>,
+    ) -> Result<AuditEntryConnection<A>> {
+        audit_log_connection(
+            ctx,
+            db::AuditScope::All,
+            first,
+            after,
+            last,
+            before,
+            merge_entity_types(entity_type, entity_types),
+        )
+        .await
+    }
 }
 
 #[cfg(test)]

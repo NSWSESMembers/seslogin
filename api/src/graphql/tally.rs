@@ -11,13 +11,14 @@
 use anyhow::{Result, anyhow};
 use async_graphql::dataloader::DataLoader;
 use async_graphql::{Context, ID, Object};
+use std::marker::PhantomData;
 use std::sync::Arc;
 
 use super::LocationId;
 use super::auth::require_member_location;
 use super::dataloader::DatabaseLoader;
 use super::error::ApiError;
-use super::query::Person;
+use super::people::Person;
 use super::tally_passkeys::{self, TallyPasskey};
 use super::tally_sign_ins::{self, TallySignIn};
 use crate::app::{App, HasDb};
@@ -250,4 +251,22 @@ pub(super) async fn location<A: App + HasDb + Send + Sync + 'static>(
         .flatten()
         .ok_or_else(|| ApiError::not_found("Location", id))?;
     Ok(TallyLocation::new(location.rec))
+}
+
+/// `QueryRoot`'s fields for this module.
+pub struct TallyQuery<A>(pub(super) PhantomData<A>);
+
+#[Object]
+impl<A: App + HasDb + Send + Sync + 'static> TallyQuery<A> {
+    /// The member signed in to Tally, and the units they can use there. Tally members
+    /// only; see `graphql::tally`.
+    async fn tally_viewer(&self, ctx: &Context<'_>) -> Result<TallyViewer<A>> {
+        viewer(ctx).await
+    }
+
+    /// One unit's shared Tally tools — tasks, notes, map, calendar, equipment, on call
+    /// and who is sharing their position. Tally members only, at a unit they can use.
+    async fn tally_location(&self, ctx: &Context<'_>, id: ID) -> Result<TallyLocation<A>> {
+        location(ctx, &id).await
+    }
 }

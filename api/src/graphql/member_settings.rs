@@ -11,8 +11,11 @@
 //!   a setting left out is left as it is.
 //! - `signOutOfMemberSettings(token)` ends a token.
 
+use crate::app::App;
 use anyhow::Result;
-use async_graphql::{Context, SimpleObject};
+use async_graphql::{Context, Object, SimpleObject};
+use std::marker::PhantomData;
+use std::sync::Arc;
 use tracing::{info, warn};
 
 use super::ClientIp;
@@ -165,4 +168,18 @@ fn turned_off_at(on: bool, current: Option<u64>) -> Option<u64> {
 pub(super) async fn sign_out<A: HasDb>(app: &A, token: &str) -> Result<bool> {
     member_settings::revoke_token(app.db(), token).await?;
     Ok(true)
+}
+
+/// `QueryRoot`'s fields for this module.
+pub struct MemberSettingsQuery<A>(pub(super) PhantomData<A>);
+
+#[Object]
+impl<A: App + HasDb + Send + Sync + 'static> MemberSettingsQuery<A> {
+    /// A member's own settings, for their member settings page, by the `slms_` token
+    /// from a reminder email or from signing in with a code. Needs no sign-in: the
+    /// token is the credential, and fails with `UNAUTHENTICATED` once it has expired.
+    async fn member_settings(&self, ctx: &Context<'_>, token: String) -> Result<MemberSettings> {
+        let app = ctx.data_unchecked::<Arc<A>>();
+        settings(&**app, &token).await
+    }
 }

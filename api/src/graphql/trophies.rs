@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use super::PersonId;
 use super::dataloader::DatabaseLoader;
-use super::query::Person;
+use super::people::Person;
 use crate::app::{App, HasDb};
 use crate::db::{self, TrophyStore};
 use crate::trophies::{self, TrophyDefinition};

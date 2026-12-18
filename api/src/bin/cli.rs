@@ -2760,7 +2760,7 @@ async fn run_ses(cmd: &SesCmd) -> Result<()> {
 }
 
 /// Build an SES API client from env vars, same defaults as the GraphQL resolvers'
-/// own `make_ses_client` (see `graphql/query.rs`).
+/// own `make_ses_client` (see `graphql/ses_reference.rs`).
 fn ses_client() -> Result<ses_api::SesClient> {
     let base_url =
         std::env::var("SES_API_BASE_URL").map_err(|_| anyhow!("SES_API_BASE_URL is required"))?;

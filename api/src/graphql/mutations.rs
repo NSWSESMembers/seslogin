@@ -46,7 +46,7 @@ use super::auth::{
 };
 use super::dataloader::DatabaseLoader;
 use super::error::{ApiError, ErrorCode};
-use super::query::{QuickPick, build_quick_pick};
+use super::quick_pick::{QuickPick, build_quick_pick};
 use super::self_sign_in::{open_period_at, require_linked_person, sign_in_location_id};
 use super::{
     ApiToken, Category, Location, NitcGroup, PasskeyInfo, Period, Person, PersonId, Session, User,
