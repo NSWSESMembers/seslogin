@@ -24,6 +24,10 @@ name = "sync-directory-lambda"
 path = "src/bin/sync-directory-lambda.rs"
 
 [[bin]]
+name = "dispatcher"
+path = "src/bin/dispatcher.rs"
+
+[[bin]]
 name = "dispatcher-lambda"
 path = "src/bin/dispatcher-lambda.rs"
 

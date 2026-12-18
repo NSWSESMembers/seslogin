@@ -16,6 +16,7 @@ pub mod clock;
 pub mod db;
 pub mod db_check;
 pub mod directory_sync;
+pub mod dispatcher;
 pub mod dynamodb;
 pub mod environment;
 pub mod expire;
