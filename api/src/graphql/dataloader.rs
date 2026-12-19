@@ -1,6 +1,6 @@
 use anyhow::anyhow;
 use async_graphql::dataloader::Loader;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::iter::zip;
 use std::sync::Arc;
 
@@ -8,8 +8,8 @@ use crate::app::App;
 use crate::app::HasDb;
 use crate::db;
 use crate::db::{
-    ApiTokenStore, CategoryStore, LocationStore, NitcEventStore, PersonStore, SessionStore,
-    UserStore,
+    ApiTokenStore, CategoryStore, LocationStore, NitcEventStore, NitcGroupStore, PersonStore,
+    SessionStore, UserStore,
 };
 
 use super::categories::Category;
@@ -17,7 +17,10 @@ use super::locations::Location;
 use super::people::Person;
 use super::sessions::Session;
 use super::users::User;
-use super::{ApiTokenNameId, CategoryId, LocationId, NitcEventId, PersonId, SessionId, UserId};
+use super::{
+    ApiTokenNameId, CategoryId, LocationId, NitcEventId, NitcGroupId, NitcTagId, PersonId,
+    SessionId, UserId,
+};
 
 pub struct DatabaseLoader<A: App + HasDb + Send + Sync> {
     app: Arc<A>,
@@ -162,6 +165,53 @@ impl<A: App + HasDb + Send + Sync + 'static> Loader<NitcEventId> for DatabaseLoa
             .map(|rec| (NitcEventId(rec.id.clone()), rec))
             .collect();
         Ok(map)
+    }
+}
+
+impl<A: App + HasDb + Send + Sync + 'static> Loader<NitcGroupId> for DatabaseLoader<A> {
+    type Value = db::NitcGroup;
+    type Error = Arc<anyhow::Error>;
+
+    async fn load(
+        &self,
+        keys: &[NitcGroupId],
+    ) -> std::result::Result<HashMap<NitcGroupId, db::NitcGroup>, Arc<anyhow::Error>> {
+        let ids = keys.iter().map(|k| k.0.as_str()).collect::<Vec<&str>>();
+        let recs = self
+            .app
+            .db()
+            .get_nitc_groups(&ids)
+            .await
+            .map_err(|e| Arc::new(anyhow!("DB error: {:?}", e)))?;
+        Ok(recs
+            .into_iter()
+            .flatten()
+            .map(|rec| (NitcGroupId(rec.id.clone()), rec))
+            .collect())
+    }
+}
+
+impl<A: App + HasDb + Send + Sync + 'static> Loader<NitcTagId> for DatabaseLoader<A> {
+    type Value = db::NitcTag;
+    type Error = Arc<anyhow::Error>;
+
+    async fn load(
+        &self,
+        keys: &[NitcTagId],
+    ) -> std::result::Result<HashMap<NitcTagId, db::NitcTag>, Arc<anyhow::Error>> {
+        // The tag table is small, so read it once per batch and keep what was asked for.
+        let tags = self
+            .app
+            .db()
+            .list_nitc_tags()
+            .await
+            .map_err(|e| Arc::new(anyhow!("DB error: {:?}", e)))?;
+        let wanted: HashSet<i32> = keys.iter().map(|k| k.0).collect();
+        Ok(tags
+            .into_iter()
+            .filter(|tag| wanted.contains(&tag.id))
+            .map(|tag| (NitcTagId(tag.id), tag))
+            .collect())
     }
 }
 
