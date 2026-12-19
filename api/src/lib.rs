@@ -38,6 +38,7 @@ pub mod mockmail;
 pub mod mockqueue;
 pub mod mockrealtime;
 pub mod nitc_export;
+pub mod nitc_export_job;
 pub mod nonce;
 pub mod oauth;
 pub mod oauth_clients;
