@@ -1,6 +1,7 @@
 use crate::audit::AuditingHandler;
 use crate::db::{self, ListLocationsFilter, LocationStore as _};
 use crate::dynamodb;
+use crate::job::{Job, JobContext, Runner};
 use crate::ses_api::{
     SesAccreditation, SesAddress, SesClient, SesDirectoryEntity, SesHeadquarters, SesSearchClient,
 };
@@ -8,6 +9,144 @@ use anyhow::{Context, Result, anyhow, bail};
 use serde::Serialize;
 use std::collections::HashMap;
 use tracing::{error, info, warn};
+
+/// Location sync, as a [`Job`]: `seslogin-sync-locations` and the `sync-locations` CLI.
+///
+/// Every flag falls back to its environment variable, so the Lambda (which passes
+/// none) is configured entirely from the environment. [`run`] audits its writes as
+/// `system: location-sync`.
+pub struct LocationJob;
+
+#[derive(clap::Args)]
+pub struct LocationJobArgs {
+    /// SES API base URL, for example https://example.ses.api
+    #[arg(long)]
+    pub ses_api_base_url: Option<String>,
+
+    /// SES API key sent as x-api-key header.
+    #[arg(long)]
+    pub ses_api_key: Option<String>,
+
+    /// SES intranet directory search URL, for location addresses and contact details.
+    /// Without it (and the key), those are left as stored.
+    #[arg(long)]
+    pub ses_intranet_search_api_base_url: Option<String>,
+
+    /// SES intranet directory key, sent as the Ocp-Apim-Subscription-Key header.
+    #[arg(long)]
+    pub ses_intranet_search_api_key: Option<String>,
+
+    /// DynamoDB table prefix (e.g. "seslogin-test-").
+    #[arg(long)]
+    pub db_prefix: Option<String>,
+
+    /// Max retries for transient SES failures.
+    #[arg(long)]
+    pub max_retries: Option<usize>,
+
+    /// Abort before applying when total planned changes exceed this limit.
+    #[arg(long)]
+    pub max_updates: Option<usize>,
+}
+
+/// Both halves must be set and non-blank, or the directory is skipped.
+fn directory_config(base_url: Option<String>, api_key: Option<String>) -> Option<DirectoryConfig> {
+    let non_blank = |v: Option<String>| v.filter(|s| !s.trim().is_empty());
+    Some(DirectoryConfig {
+        base_url: non_blank(base_url)?,
+        api_key: non_blank(api_key)?,
+    })
+}
+
+impl Job for LocationJob {
+    const NAME: &'static str = "sync-locations";
+    const ABOUT: &'static str = "Sync SES headquarters units into seslogin locations";
+    const APPLY_HELP: &'static str = "Write the planned changes to the DB. Without it this \
+        is a dry run, which computes and prints the changes without writing";
+    type Args = LocationJobArgs;
+    type Output = RunStats;
+
+    fn lambda_args() -> LocationJobArgs {
+        LocationJobArgs {
+            ses_api_base_url: None,
+            ses_api_key: None,
+            ses_intranet_search_api_base_url: None,
+            ses_intranet_search_api_key: None,
+            db_prefix: None,
+            max_retries: None,
+            max_updates: None,
+        }
+    }
+
+    fn lambda_response(stats: &RunStats) -> serde_json::Value {
+        serde_json::json!({
+            "ok": true,
+            "ses_units_seen": stats.ses_units_seen,
+            "creates": stats.creates,
+            "name_updates": stats.name_updates,
+            "details_updates": stats.details_updates,
+            "accreditation_updates": stats.accreditation_updates,
+            "entities_unresolved": stats.entities_unresolved,
+            "noops": stats.noops,
+        })
+    }
+
+    async fn run(ctx: &JobContext, args: LocationJobArgs) -> Result<RunStats> {
+        let or_env = |flag: Option<String>, key: &str| flag.or_else(|| std::env::var(key).ok());
+        let required = |flag: Option<String>, key: &str| {
+            or_env(flag, key).ok_or_else(|| anyhow!("{key} is required (flag or env var)"))
+        };
+        let env_usize = |key: &str| std::env::var(key).ok().and_then(|v| v.parse().ok());
+        let config = SyncConfig {
+            dry_run: ctx.mode.is_dry_run(),
+            ses_api_base_url: required(args.ses_api_base_url, "SES_API_BASE_URL")?,
+            ses_api_key: required(args.ses_api_key, "SES_API_KEY")?,
+            // Optional: without it, location directory details are left as stored.
+            directory: directory_config(
+                or_env(
+                    args.ses_intranet_search_api_base_url,
+                    "SES_INTRANET_SEARCH_API_BASE_URL",
+                ),
+                or_env(
+                    args.ses_intranet_search_api_key,
+                    "SES_INTRANET_SEARCH_API_KEY",
+                ),
+            ),
+            db_prefix: required(
+                args.db_prefix.or_else(|| ctx.db_prefix.clone()),
+                "DB_PREFIX",
+            )?,
+            max_retries: args
+                .max_retries
+                .or_else(|| env_usize("SES_SYNC_MAX_RETRIES"))
+                .unwrap_or(3),
+            max_updates: args
+                .max_updates
+                .or_else(|| env_usize("LOCATION_SYNC_MAX_UPDATES"))
+                .unwrap_or(5),
+        };
+
+        let stats = run(config).await?;
+        if ctx.runner == Runner::Cli {
+            println!(
+                "location sync complete mode={} ses_units_seen={} creates={} name_updates={} details_updates={} accreditation_updates={} entities_unresolved={} noops={}",
+                if ctx.mode.is_dry_run() {
+                    "dry-run"
+                } else {
+                    "apply"
+                },
+                stats.ses_units_seen,
+                stats.creates,
+                stats.name_updates,
+                stats.details_updates,
+                stats.accreditation_updates,
+                stats.entities_unresolved,
+                stats.noops,
+            );
+        }
+        Ok(stats)
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct SyncConfig {
