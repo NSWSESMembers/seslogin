@@ -184,6 +184,8 @@ pub fn cli_command<J: Job>() -> Command {
         Arg::new("apply")
             .long("apply")
             .action(ArgAction::SetTrue)
+            // Global, so a job with subcommands takes it after one too.
+            .global(true)
             .help(J::APPLY_HELP),
     );
     J::Args::augment_args(command)
