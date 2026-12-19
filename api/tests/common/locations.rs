@@ -1,5 +1,7 @@
 //! [`FakeDb`]'s locations.
 
+use std::sync::atomic::Ordering;
+
 use seslogin::db::{self, Location};
 
 use super::{FakeDb, unsupported};
@@ -36,6 +38,7 @@ impl db::LocationStore for FakeDb {
         &self,
         ids: &[T],
     ) -> db::Result<Vec<Option<db::Location>>> {
+        self.get_locations_calls.fetch_add(1, Ordering::Relaxed);
         let locations = self.locations.lock().unwrap();
         Ok(ids
             .iter()
