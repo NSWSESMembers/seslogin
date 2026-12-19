@@ -21,6 +21,7 @@
 use crate::audit::AuditingHandler;
 use crate::db::{self, LocationStore as _, PersonStore as _};
 use crate::dynamodb;
+use crate::job::{Job, JobContext, Runner};
 use crate::ses_api::{SesAssignment, SesContactDetail, SesSearchClient, SesSearchResult};
 use anyhow::{Context, Result, anyhow};
 use serde::Serialize;
@@ -30,6 +31,134 @@ use tracing::{error, info, warn};
 pub const DEFAULT_MAX_MUTATIONS: usize = 500;
 /// The directory held 12,232 people when this was written; far fewer means a bad fetch.
 pub const DEFAULT_MIN_PEOPLE: usize = 10_000;
+
+/// Directory sync, as a [`Job`]: `seslogin-sync-directory`, daily at 04:00 Sydney, and
+/// the `sync-directory` CLI.
+///
+/// Every flag falls back to its environment variable, so the Lambda (which passes
+/// none) is configured entirely from the environment. [`run`] audits its writes as
+/// `system: directory-sync`.
+pub struct DirectoryJob;
+
+#[derive(clap::Args)]
+pub struct DirectoryJobArgs {
+    /// SES intranet directory search URL.
+    #[arg(long)]
+    pub ses_intranet_search_api_base_url: Option<String>,
+
+    /// SES intranet directory key, sent as the Ocp-Apim-Subscription-Key header.
+    #[arg(long)]
+    pub ses_intranet_search_api_key: Option<String>,
+
+    /// DynamoDB table prefix (e.g. "seslogin_test").
+    #[arg(long)]
+    pub db_prefix: Option<String>,
+
+    /// Max retries for transient SES failures.
+    #[arg(long)]
+    pub max_retries: Option<usize>,
+
+    /// Abort before writing anything when more writes than this are planned.
+    #[arg(long)]
+    pub max_mutations: Option<usize>,
+
+    /// Abort when the directory returns fewer people than this.
+    #[arg(long)]
+    pub min_people: Option<usize>,
+}
+
+impl Job for DirectoryJob {
+    const NAME: &'static str = "sync-directory";
+    const ABOUT: &'static str =
+        "Sync members' contact details and unit assignments from the SES intranet directory";
+    const APPLY_HELP: &'static str = "Write the planned changes to the DB. Without it this \
+        is a dry run, which computes and prints the changes without writing";
+    type Args = DirectoryJobArgs;
+    type Output = RunStats;
+
+    fn lambda_args() -> DirectoryJobArgs {
+        DirectoryJobArgs {
+            ses_intranet_search_api_base_url: None,
+            ses_intranet_search_api_key: None,
+            db_prefix: None,
+            max_retries: None,
+            max_mutations: None,
+            min_people: None,
+        }
+    }
+
+    fn lambda_response(stats: &RunStats) -> serde_json::Value {
+        serde_json::json!({
+            "ok": true,
+            "directory_people": stats.directory_people,
+            "matched": stats.matched,
+            "unmatched": stats.unmatched,
+            "local_absent": stats.local_absent,
+            "duplicate_registration_numbers": stats.duplicate_registration_numbers,
+            "contact_updates": stats.contact_updates,
+            "unit_updates": stats.unit_updates,
+            "orphan_unit_deletes": stats.orphan_unit_deletes,
+            "multi_unit_people": stats.multi_unit_people,
+        })
+    }
+
+    async fn run(ctx: &JobContext, args: DirectoryJobArgs) -> Result<RunStats> {
+        let required = |flag: Option<String>, key: &str| {
+            flag.or_else(|| std::env::var(key).ok())
+                .ok_or_else(|| anyhow!("{key} is required (flag or env var)"))
+        };
+        let env_usize = |key: &str| std::env::var(key).ok().and_then(|v| v.parse().ok());
+        let config = SyncConfig {
+            dry_run: ctx.mode.is_dry_run(),
+            ses_intranet_search_api_base_url: required(
+                args.ses_intranet_search_api_base_url,
+                "SES_INTRANET_SEARCH_API_BASE_URL",
+            )?,
+            ses_intranet_search_api_key: required(
+                args.ses_intranet_search_api_key,
+                "SES_INTRANET_SEARCH_API_KEY",
+            )?,
+            db_prefix: required(
+                args.db_prefix.or_else(|| ctx.db_prefix.clone()),
+                "DB_PREFIX",
+            )?,
+            max_retries: args
+                .max_retries
+                .or_else(|| env_usize("SES_SYNC_MAX_RETRIES"))
+                .unwrap_or(3),
+            max_mutations: args
+                .max_mutations
+                .or_else(|| env_usize("DIRECTORY_SYNC_MAX_MUTATIONS"))
+                .unwrap_or(DEFAULT_MAX_MUTATIONS),
+            min_people: args
+                .min_people
+                .or_else(|| env_usize("DIRECTORY_SYNC_MIN_PEOPLE"))
+                .unwrap_or(DEFAULT_MIN_PEOPLE),
+        };
+
+        let stats = run(config).await?;
+        if ctx.runner == Runner::Cli {
+            println!(
+                "directory sync complete mode={} directory_people={} matched={} unmatched={} local_absent={} duplicate_registration_numbers={} contact_updates={} unit_updates={} orphan_unit_deletes={} multi_unit_people={}",
+                if ctx.mode.is_dry_run() {
+                    "dry-run"
+                } else {
+                    "apply"
+                },
+                stats.directory_people,
+                stats.matched,
+                stats.unmatched,
+                stats.local_absent,
+                stats.duplicate_registration_numbers,
+                stats.contact_updates,
+                stats.unit_updates,
+                stats.orphan_unit_deletes,
+                stats.multi_unit_people,
+            );
+        }
+        Ok(stats)
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct SyncConfig {
