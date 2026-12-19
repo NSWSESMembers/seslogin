@@ -11,6 +11,7 @@ pub mod badges;
 pub mod base_url;
 pub mod change_digest;
 pub mod change_digest_job;
+pub mod checker;
 pub mod client_info;
 pub mod clock;
 pub mod db;

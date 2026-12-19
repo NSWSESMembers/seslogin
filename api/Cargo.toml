@@ -32,6 +32,10 @@ name = "dispatcher-lambda"
 path = "src/bin/dispatcher-lambda.rs"
 
 [[bin]]
+name = "checker"
+path = "src/bin/checker.rs"
+
+[[bin]]
 name = "checker-lambda"
 path = "src/bin/checker-lambda.rs"
 
