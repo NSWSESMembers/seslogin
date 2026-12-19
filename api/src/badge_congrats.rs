@@ -67,11 +67,11 @@ impl Job for CongratsJob {
     type Args = CongratsJobArgs;
     type Output = ();
 
-    fn lambda_args() -> CongratsJobArgs {
-        CongratsJobArgs {
+    fn lambda_args(_event: &serde_json::Value) -> Result<CongratsJobArgs> {
+        Ok(CongratsJobArgs {
             person_id: None,
             override_to: None,
-        }
+        })
     }
 
     async fn run(ctx: &JobContext, args: CongratsJobArgs) -> Result<()> {

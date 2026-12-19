@@ -76,15 +76,15 @@ impl Job for DirectoryJob {
     type Args = DirectoryJobArgs;
     type Output = RunStats;
 
-    fn lambda_args() -> DirectoryJobArgs {
-        DirectoryJobArgs {
+    fn lambda_args(_event: &serde_json::Value) -> Result<DirectoryJobArgs> {
+        Ok(DirectoryJobArgs {
             ses_intranet_search_api_base_url: None,
             ses_intranet_search_api_key: None,
             db_prefix: None,
             max_retries: None,
             max_mutations: None,
             min_people: None,
-        }
+        })
     }
 
     fn lambda_response(stats: &RunStats) -> serde_json::Value {

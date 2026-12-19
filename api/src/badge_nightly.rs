@@ -44,10 +44,10 @@ impl Job for NightlyJob {
     type Args = NightlyJobArgs;
     type Output = ();
 
-    fn lambda_args() -> NightlyJobArgs {
-        NightlyJobArgs {
+    fn lambda_args(_event: &serde_json::Value) -> Result<NightlyJobArgs> {
+        Ok(NightlyJobArgs {
             backfill_earned_times: false,
-        }
+        })
     }
 
     async fn run(ctx: &JobContext, args: NightlyJobArgs) -> Result<()> {

@@ -52,12 +52,12 @@ impl Job for ChangeDigestJob {
     type Args = ChangeDigestJobArgs;
     type Output = ();
 
-    fn lambda_args() -> ChangeDigestJobArgs {
-        ChangeDigestJobArgs {
+    fn lambda_args(_event: &serde_json::Value) -> Result<ChangeDigestJobArgs> {
+        Ok(ChangeDigestJobArgs {
             date: None,
             user_id: None,
             override_to: None,
-        }
+        })
     }
 
     async fn run(ctx: &JobContext, args: ChangeDigestJobArgs) -> Result<()> {
