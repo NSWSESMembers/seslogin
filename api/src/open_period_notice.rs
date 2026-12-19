@@ -22,8 +22,9 @@
 //!   each one in a single run.
 //!
 //! Structured like [`crate::badge_congrats`]: `run` takes an injected `db::Handler` and
-//! `mail::Handler`, driven by `bin/open-period-notice.rs` (a dry run unless `--apply`)
-//! and `bin/open-period-notice-lambda.rs`, fired hourly by EventBridge Scheduler.
+//! `mail::Handler`, driven by [`NoticeJob`]: the `open-period-notice` CLI (a dry run
+//! unless `--apply`) and the `seslogin-open-period-notice` Lambda, fired hourly by
+//! EventBridge Scheduler.
 
 use anyhow::{Result, bail};
 use async_graphql::futures_util::stream::{self, StreamExt};
@@ -33,7 +34,8 @@ use std::collections::HashMap;
 use tracing::{error, info, warn};
 
 use crate::db::{self, ListPeriodsPage};
-use crate::{mail, member_settings, period_email, period_link};
+use crate::job::{Job, JobContext, Runner};
+use crate::{clock, mail, member_settings, period_email, period_link};
 
 /// Age at which each successive wave becomes due.
 pub const WAVE_THRESHOLDS_S: [u64; 3] = [12 * 3600, 24 * 3600, 48 * 3600];
@@ -109,6 +111,131 @@ impl NoticeArgs {
 
 fn parse_env_usize(key: &str) -> Option<usize> {
     std::env::var(key).ok().and_then(|v| v.trim().parse().ok())
+}
+
+/// The open-period notices, as a [`Job`]: `seslogin-open-period-notice`, scheduled
+/// hourly 07:30–20:30 Sydney, and the `open-period-notice` CLI.
+///
+/// Covers the locations with sign-out reminders turned on. The SNS alert for a run
+/// that refused to send is only ever sent by the Lambda, so a run by hand can never
+/// page anyone.
+pub struct NoticeJob;
+
+#[derive(clap::Args)]
+pub struct NoticeJobArgs {
+    /// Only consider this member's entries (person ID).
+    #[arg(long)]
+    pub person_id: Option<String>,
+
+    /// Preview this location whether or not it has sign-out reminders turned on.
+    /// Repeatable. Dry run only.
+    #[arg(long = "location-id", conflicts_with = "apply")]
+    pub location_ids: Vec<String>,
+
+    /// Preview every enabled location: how many emails would turning it on everywhere
+    /// send? Dry run only.
+    #[arg(long, conflicts_with_all = ["apply", "location_ids"])]
+    pub all_locations: bool,
+
+    /// Evaluate as though it were this Unix timestamp, e.g. to preview a later wave or
+    /// to run at night. Dry run only: the send markers must carry real times.
+    #[arg(long, conflicts_with = "apply")]
+    pub now: Option<u64>,
+
+    /// Send every email to this address instead of the member's.
+    #[arg(long)]
+    pub override_to: Option<String>,
+}
+
+impl Job for NoticeJob {
+    const NAME: &'static str = "open-period-notice";
+    const ABOUT: &'static str =
+        "Run the open-period (\"you forgot to sign out\") notice job manually";
+    const APPLY_HELP: &'static str = "Send the emails. Without it this is a dry run, which \
+        prints the email content to stdout instead of sending it, and records nothing";
+    type Args = NoticeJobArgs;
+    type Output = NoticeStats;
+
+    fn lambda_args() -> NoticeJobArgs {
+        NoticeJobArgs {
+            person_id: None,
+            location_ids: Vec::new(),
+            all_locations: false,
+            now: None,
+            override_to: None,
+        }
+    }
+
+    fn lambda_response(stats: &NoticeStats) -> serde_json::Value {
+        serde_json::json!({
+            "ok": !stats.refused,
+            "sent": stats.sent_total(),
+            "candidates": stats.candidates,
+            "refused": stats.refused,
+        })
+    }
+
+    async fn run(ctx: &JobContext, args: NoticeJobArgs) -> Result<NoticeStats> {
+        // Writable when applying: issuing an edit-link token and stamping the notice
+        // markers are both writes to `ephemeral_state`.
+        let db = ctx.dynamodb().await?;
+        let mailer = crate::sesmail::Mailer::new().await;
+        let mut notice = NoticeArgs::from_env(
+            args.now.unwrap_or_else(clock::now_sec),
+            ctx.mode.is_dry_run(),
+        );
+        notice.person_id_filter = args.person_id;
+        notice.override_to = args.override_to;
+        if args.all_locations {
+            notice.scope = NoticeScope::PreviewAll;
+        } else if !args.location_ids.is_empty() {
+            notice.scope = NoticeScope::Preview(args.location_ids);
+        }
+
+        let started = std::time::Instant::now();
+        let stats = run(&db, &mailer, &notice).await?;
+        log_stats(&stats, started.elapsed().as_millis());
+
+        // The circuit breaker only trips when the org-wide picture looks broken
+        // (kiosks not signing anyone out), which no amount of log-reading will
+        // surface on its own.
+        if stats.refused && ctx.runner == Runner::Lambda {
+            alert_refused(&stats).await?;
+        }
+
+        // Fail the run, so the alarm on the Lambda's errors fires. The async retry it
+        // causes is safe: anyone already mailed, or whose send failed, is inside their
+        // gap.
+        if stats.failures() > 0 {
+            bail!(
+                "{} location(s) could not be read and {} member(s) could not be emailed",
+                stats.location_query_failures,
+                stats.send_failures,
+            );
+        }
+        Ok(stats)
+    }
+}
+
+async fn alert_refused(stats: &NoticeStats) -> Result<()> {
+    let Ok(topic_arn) = std::env::var("SNS_TOPIC_ARN") else {
+        warn!("SNS_TOPIC_ARN not set, cannot alert on the refused run");
+        return Ok(());
+    };
+    let message = format!(
+        "The open-period notice job found {} open periods, over its safety limit, \
+         and sent nothing.\n\n\
+         That many members still signed in usually means kiosks have stopped \
+         signing people out rather than a genuine backlog. Check recent periods \
+         for the affected locations before raising the limit.",
+        stats.candidates,
+    );
+    crate::job::publish_sns(
+        &topic_arn,
+        "seslogin: open-period notice refused to send",
+        &message,
+    )
+    .await
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -338,12 +465,13 @@ async fn sweep_locations(
     stats: &mut NoticeStats,
 ) -> Vec<db::Period> {
     let mut out = Vec::new();
-    let mut queries = stream::iter(locations.keys())
+    // Owned ids, not `&String`s: a closure over borrowed items makes this future's
+    // `Send` bound depend on a higher-ranked lifetime rustc can't prove, which the
+    // job runner needs.
+    let mut queries = stream::iter(locations.keys().cloned())
         .map(|location_id| async move {
-            (
-                location_id.as_str(),
-                open_periods_for_location(db, location_id, lo, hi).await,
-            )
+            let result = open_periods_for_location(db, &location_id, lo, hi).await;
+            (location_id, result)
         })
         .buffer_unordered(SWEEP_CONCURRENCY);
     while let Some((location_id, result)) = queries.next().await {
