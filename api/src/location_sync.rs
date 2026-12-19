@@ -66,8 +66,8 @@ impl Job for LocationJob {
     type Args = LocationJobArgs;
     type Output = RunStats;
 
-    fn lambda_args() -> LocationJobArgs {
-        LocationJobArgs {
+    fn lambda_args(_event: &serde_json::Value) -> Result<LocationJobArgs> {
+        Ok(LocationJobArgs {
             ses_api_base_url: None,
             ses_api_key: None,
             ses_intranet_search_api_base_url: None,
@@ -75,7 +75,7 @@ impl Job for LocationJob {
             db_prefix: None,
             max_retries: None,
             max_updates: None,
-        }
+        })
     }
 
     fn lambda_response(stats: &RunStats) -> serde_json::Value {

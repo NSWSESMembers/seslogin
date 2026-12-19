@@ -35,12 +35,12 @@ impl Job for SummaryJob {
     type Args = SummaryJobArgs;
     type Output = ();
 
-    fn lambda_args() -> SummaryJobArgs {
-        SummaryJobArgs {
+    fn lambda_args(_event: &serde_json::Value) -> Result<SummaryJobArgs> {
+        Ok(SummaryJobArgs {
             date: None,
             user_id: None,
             override_to: None,
-        }
+        })
     }
 
     async fn run(ctx: &JobContext, args: SummaryJobArgs) -> Result<()> {

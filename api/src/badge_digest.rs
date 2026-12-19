@@ -50,11 +50,11 @@ impl Job for DigestJob {
     type Args = DigestJobArgs;
     type Output = ();
 
-    fn lambda_args() -> DigestJobArgs {
-        DigestJobArgs {
+    fn lambda_args(_event: &serde_json::Value) -> Result<DigestJobArgs> {
+        Ok(DigestJobArgs {
             user_id: None,
             override_to: None,
-        }
+        })
     }
 
     async fn run(ctx: &JobContext, args: DigestJobArgs) -> Result<()> {

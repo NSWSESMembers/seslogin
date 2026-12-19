@@ -85,12 +85,12 @@ impl Job for OfflineJob {
     type Args = OfflineJobArgs;
     type Output = JobStats;
 
-    fn lambda_args() -> OfflineJobArgs {
-        OfflineJobArgs {
+    fn lambda_args(_event: &serde_json::Value) -> Result<OfflineJobArgs> {
+        Ok(OfflineJobArgs {
             session_id: None,
             now: None,
             override_to: None,
-        }
+        })
     }
 
     fn lambda_response(stats: &JobStats) -> serde_json::Value {

@@ -32,6 +32,7 @@ pub mod mail;
 pub mod mcp;
 pub mod member_settings;
 pub mod member_sync;
+pub mod member_sync_job;
 pub mod mockdb;
 pub mod mockmail;
 pub mod mockqueue;

@@ -156,14 +156,14 @@ impl Job for NoticeJob {
     type Args = NoticeJobArgs;
     type Output = NoticeStats;
 
-    fn lambda_args() -> NoticeJobArgs {
-        NoticeJobArgs {
+    fn lambda_args(_event: &serde_json::Value) -> Result<NoticeJobArgs> {
+        Ok(NoticeJobArgs {
             person_id: None,
             location_ids: Vec::new(),
             all_locations: false,
             now: None,
             override_to: None,
-        }
+        })
     }
 
     fn lambda_response(stats: &NoticeStats) -> serde_json::Value {

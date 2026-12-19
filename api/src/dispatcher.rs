@@ -41,8 +41,8 @@ impl Job for DispatcherJob {
     type Args = DispatcherJobArgs;
     type Output = usize;
 
-    fn lambda_args() -> DispatcherJobArgs {
-        DispatcherJobArgs { hour: None }
+    fn lambda_args(_event: &serde_json::Value) -> Result<DispatcherJobArgs> {
+        Ok(DispatcherJobArgs { hour: None })
     }
 
     fn lambda_response(sent: &usize) -> serde_json::Value {

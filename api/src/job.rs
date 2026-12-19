@@ -6,7 +6,9 @@
 //! used to wire up by hand:
 //!
 //! - [`lambda_main`], for `<job>-lambda`: the Lambda runtime's tracing, the
-//!   configuration from the environment, always [`Mode::Apply`], and a failed run
+//!   configuration from the environment, the arguments from the event
+//!   ([`Job::lambda_args`]), [`Mode::Apply`] unless [`Job::lambda_mode`] says
+//!   otherwise, and a failed run
 //!   failing the invocation (so a scheduled run alarms and an SQS message retries).
 //! - [`cli_main`], for the CLI twin: `.env` and `.env.secret`, plain `fmt` tracing,
 //!   and a **dry run unless `--apply` is given**.
@@ -135,8 +137,16 @@ pub trait Job {
     /// What a successful run returns: `()`, or a summary for [`Job::lambda_response`].
     type Output: Send;
 
-    /// The arguments the deployed Lambda runs with.
-    fn lambda_args() -> Self::Args;
+    /// The arguments the deployed Lambda runs with, from the invocation's event. A
+    /// scheduled job ignores the event; a queue consumer reads its message from it, and
+    /// a malformed event fails the invocation.
+    fn lambda_args(event: &Value) -> Result<Self::Args>;
+
+    /// The mode the deployed Lambda runs in: [`Mode::Apply`] unless the job lets its
+    /// environment choose.
+    fn lambda_mode() -> Mode {
+        Mode::Apply
+    }
 
     /// What the Lambda returns after a successful run.
     fn lambda_response(_output: &Self::Output) -> Value {
@@ -207,14 +217,16 @@ pub async fn cli_main<J: Job>() -> Result<()> {
     execute::<J>(&ctx, args).await.map(drop)
 }
 
-/// The entry point of `J`'s Lambda. Ignores the event, runs [`Job::lambda_args`] in
-/// [`Mode::Apply`], and fails the invocation if the run fails.
+/// The entry point of `J`'s Lambda. Runs [`Job::lambda_args`] of the event in
+/// [`Job::lambda_mode`] ([`Mode::Apply`] by default), and fails the invocation if the
+/// event can't be read or the run fails.
 pub async fn lambda_main<J: Job>() -> Result<(), lambda_runtime::Error> {
     lambda_runtime::tracing::init_default_subscriber();
     lambda_runtime::run(lambda_runtime::service_fn(
-        |_event: lambda_runtime::LambdaEvent<Value>| async {
-            let ctx = JobContext::from_env(Mode::Apply, Runner::Lambda);
-            let output = execute::<J>(&ctx, J::lambda_args()).await?;
+        |event: lambda_runtime::LambdaEvent<Value>| async move {
+            let args = J::lambda_args(&event.payload)?;
+            let ctx = JobContext::from_env(J::lambda_mode(), Runner::Lambda);
+            let output = execute::<J>(&ctx, args).await?;
             Ok::<Value, lambda_runtime::Error>(J::lambda_response(&output))
         },
     ))
@@ -249,11 +261,11 @@ mod tests {
         type Args = FakeArgs;
         type Output = ();
 
-        fn lambda_args() -> FakeArgs {
-            FakeArgs {
+        fn lambda_args(_event: &serde_json::Value) -> Result<FakeArgs> {
+            Ok(FakeArgs {
                 only: None,
                 fail: false,
-            }
+            })
         }
 
         async fn run(ctx: &JobContext, args: FakeArgs) -> Result<()> {
@@ -302,9 +314,12 @@ mod tests {
     #[tokio::test]
     async fn execute_runs_as_the_jobs_system_actor_and_passes_errors_on() {
         SEEN.lock().unwrap().clear();
-        execute::<FakeJob>(&ctx(Mode::Apply), FakeJob::lambda_args())
-            .await
-            .unwrap();
+        execute::<FakeJob>(
+            &ctx(Mode::Apply),
+            FakeJob::lambda_args(&Value::Null).unwrap(),
+        )
+        .await
+        .unwrap();
         let err = execute::<FakeJob>(
             &ctx(Mode::DryRun),
             FakeArgs {
