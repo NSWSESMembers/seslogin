@@ -42,6 +42,7 @@ impl Job for NightlyJob {
     const APPLY_HELP: &'static str = "Award the badges. Without it this is a dry run, which \
         logs the awards it would make instead of writing them";
     type Args = NightlyJobArgs;
+    type Output = ();
 
     fn lambda_args() -> NightlyJobArgs {
         NightlyJobArgs {
@@ -50,7 +51,7 @@ impl Job for NightlyJob {
     }
 
     async fn run(ctx: &JobContext, args: NightlyJobArgs) -> Result<()> {
-        let db = ctx.dynamodb().await;
+        let db = ctx.dynamodb().await?;
         let dry_run = ctx.mode.is_dry_run();
         if args.backfill_earned_times {
             backfill_earned_times(&db, BackfillArgs { dry_run }).await

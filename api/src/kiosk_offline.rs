@@ -27,15 +27,17 @@
 //! Emails go out at any hour.
 //!
 //! Structured like [`crate::open_period_notice`]: `run` takes an injected
-//! `db::Handler` and `mail::Handler`, driven by `bin/kiosk-offline.rs` (a dry run
-//! unless `--apply`).
+//! `db::Handler` and `mail::Handler`, driven by [`OfflineJob`]: the
+//! `seslogin-kiosk-offline` Lambda and the `kiosk-offline` CLI (a dry run unless
+//! `--apply`).
 
 use anyhow::Result;
 use std::collections::HashMap;
 use tracing::{error, info, warn};
 
 use crate::db::{self, Session, SessionUpdateShape};
-use crate::{base_url, mail, offline_alert};
+use crate::job::{Job, JobContext, Runner};
+use crate::{base_url, clock, mail, offline_alert};
 
 /// No kiosk anywhere checking in for this long is treated as our outage, not theirs.
 /// Well past prod's longest normal gap (16.5 min) so a quiet moment can't trip it.
@@ -51,6 +53,109 @@ const SCAN_PAGE_LIMIT: i32 = 500;
 const GLOBAL_STATE_ID: &str = "kiosk_offline_global";
 const GLOBAL_STATE_KIND: &str = "kiosk_offline_global";
 const GLOBAL_STATE_TTL_S: u64 = 30 * 24 * 3600;
+
+/// The kiosk offline alerts, as a [`Job`]: `seslogin-kiosk-offline`, scheduled every
+/// 5 minutes, and the `kiosk-offline` CLI.
+///
+/// The SNS alert for every kiosk going quiet at once is only ever sent by the Lambda,
+/// so a run by hand can never page anyone; the CLI prints it instead.
+pub struct OfflineJob;
+
+#[derive(clap::Args)]
+pub struct OfflineJobArgs {
+    /// Only consider this kiosk (session ID).
+    #[arg(long)]
+    pub session_id: Option<String>,
+
+    /// Evaluate as though it were this Unix timestamp. Dry run only: what is recorded
+    /// must carry real times.
+    #[arg(long, conflicts_with = "apply")]
+    pub now: Option<u64>,
+
+    /// Send every email to this address instead of the recipient's.
+    #[arg(long)]
+    pub override_to: Option<String>,
+}
+
+impl Job for OfflineJob {
+    const NAME: &'static str = "kiosk-offline";
+    const ABOUT: &'static str = "Run the kiosk offline alert job manually";
+    const APPLY_HELP: &'static str = "Send the emails and record them. Without it this is \
+        a dry run, which prints the emails to stdout instead";
+    type Args = OfflineJobArgs;
+    type Output = JobStats;
+
+    fn lambda_args() -> OfflineJobArgs {
+        OfflineJobArgs {
+            session_id: None,
+            now: None,
+            override_to: None,
+        }
+    }
+
+    fn lambda_response(stats: &JobStats) -> serde_json::Value {
+        serde_json::json!({
+            "ok": stats.global_quiet.is_none(),
+            "sentOffline": stats.sent_offline,
+            "sentBackOnline": stats.sent_back_online,
+            "globalQuiet": stats.global_quiet.is_some(),
+        })
+    }
+
+    async fn run(ctx: &JobContext, args: OfflineJobArgs) -> Result<JobStats> {
+        // Writable when applying: the one-alert-per-outage record is a write to the
+        // session row.
+        let db = ctx.dynamodb().await?;
+        let mailer = crate::sesmail::Mailer::new().await;
+        let job = JobArgs {
+            now: args.now.unwrap_or_else(clock::now_sec),
+            dry_run: ctx.mode.is_dry_run(),
+            session_id_filter: args.session_id,
+            override_to: args.override_to,
+        };
+
+        let started = std::time::Instant::now();
+        let stats = run(&db, &mailer, &job).await?;
+        log_stats(&stats, started.elapsed().as_millis());
+
+        // Every kiosk quiet at once is almost certainly our outage, so it pages us
+        // once instead of emailing every unit.
+        if let Some(quiet) = &stats.global_quiet {
+            match ctx.runner {
+                Runner::Lambda if !quiet.already_alerted => {
+                    let topic_arn = std::env::var("SNS_TOPIC_ARN")
+                        .map_err(|_| anyhow::anyhow!("SNS_TOPIC_ARN must be set"))?;
+                    crate::job::publish_sns(
+                        &topic_arn,
+                        "SESLogin: no kiosk has checked in",
+                        &global_alert_message(quiet, job.now),
+                    )
+                    .await?;
+                    record_global_alert(&db, quiet, job.now).await?;
+                }
+                Runner::Lambda => {}
+                Runner::Cli => println!(
+                    "--- No kiosk anywhere has checked in recently; the Lambda would {}alert SNS: ---\n{}",
+                    if quiet.already_alerted { "not " } else { "" },
+                    global_alert_message(quiet, job.now),
+                ),
+            }
+        }
+
+        // Fail the run, so the alarm on the Lambda's errors fires. A retry is safe:
+        // every alert that went out is recorded, and one nobody received was forgotten
+        // so it is tried again.
+        if stats.failures() > 0 {
+            anyhow::bail!(
+                "{} unreadable kiosk(s), {} email(s) not sent, {} other failure(s)",
+                stats.unreadable,
+                stats.send_failures,
+                stats.other_failures,
+            );
+        }
+        Ok(stats)
+    }
+}
 
 pub struct JobArgs {
     pub now: u64,
