@@ -138,7 +138,7 @@ Every Rank and Role sits at an entity where the member also has a Volunteer assi
 
 | GSI                              | Hash key        | Sort key     | Projection | Purpose                                                                                                  |
 | -------------------------------- | --------------- | ------------ | ---------- | -------------------------------------------------------------------------------------------------------- |
-| `location_open-start_time-index` | `location_open` | `start_time` | ALL        | List open non-deleted periods for a location (`onlyActive=true`). Sparse — only open periods are indexed |
+| `location_open-start_time-index` | `location_open` | `start_time` | ALL        | List a location's open periods (`onlyActive=true`), or one person's there. Sparse — open periods only    |
 | `location_live-start_time-index` | `location_live` | `start_time` | ALL        | List all non-deleted periods for a location (`onlyActive=false`). Sparse — deleted periods are excluded  |
 | `person_id-start_time-index`     | `person_id`     | `start_time` | ALL        | List periods for a person, ordered by time                                                               |
 | `nitc_event_id-index`            | `nitc_event_id` | —            | ALL        | List all periods assigned to a given NITC event                                                          |
