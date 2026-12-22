@@ -465,12 +465,7 @@ function BasicSessionModeFields({
                   className="mt-0.5"
                 />
               }
-              title={
-                <span className="inline-flex items-center gap-2">
-                  Guests
-                  <BetaBadge />
-                </span>
-              }
+              title="Guests"
               description="show a Guest button so non-members can be signed in and out by name without a membership record"
             />
             <OptionRow
