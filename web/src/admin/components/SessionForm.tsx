@@ -496,12 +496,7 @@ function BasicSessionModeFields({
                   className="mt-0.5"
                 />
               }
-              title={
-                <span className="inline-flex items-center gap-2">
-                  Category search
-                  <BetaBadge />
-                </span>
-              }
+              title="Category search"
               description="on the sign-out screen, add a search box so people can find a category by typing a few letters instead of tapping into each group"
             />
             {showGamification && (
