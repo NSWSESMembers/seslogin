@@ -164,21 +164,23 @@ function getGuestsFromConfig(config: ConfigObject): boolean {
   return !!config.guests;
 }
 
+/** On by default: an omitted key means on, so only turning it off is stored. */
 function withQuickPickCategories(
   config: ConfigObject,
   enabled: boolean,
 ): ConfigObject {
   const next = { ...config };
   if (enabled) {
-    next.quickPickCategories = true;
-  } else {
     delete next.quickPickCategories;
+  } else {
+    next.quickPickCategories = false;
   }
   return next;
 }
 
+/** Mirrors the kiosk's own reading of the key (see ScanController). */
 function getQuickPickCategoriesFromConfig(config: ConfigObject): boolean {
-  return !!config.quickPickCategories;
+  return config.quickPickCategories !== false;
 }
 
 function withCategorySearch(

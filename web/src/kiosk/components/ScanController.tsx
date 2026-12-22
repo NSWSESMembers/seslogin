@@ -74,7 +74,8 @@ export default function ScanController(props: {
   const badgesEnabled = kioskBadgesEnabled(session);
   const { applyOwnResult, retry: refreshLivePeriods } = useLivePeriods();
   const guestsEnabled = !!session?.config?.guests;
-  const quickPickCategories = !!session?.config?.quickPickCategories;
+  // On unless explicitly turned off (see SessionForm).
+  const quickPickCategories = session?.config?.quickPickCategories !== false;
   const categorySearch = !!session?.config?.categorySearch;
   const interfaceMode = interfaceModeFromConfig(session?.config?.interfaceMode);
   // Resolved once per config change rather than every render: the device

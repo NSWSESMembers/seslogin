@@ -388,11 +388,12 @@ describe("KioskMain theme", () => {
 });
 
 describe("KioskMain quick pick categories", () => {
-  async function setupQuickPickTest(quickPick: unknown) {
-    server.use(
-      sessionConfigHandler({ quickPickCategories: true }),
-      register2Handler(quickPick),
-    );
+  // On by default: a config that doesn't mention it still shows the quick pick.
+  async function setupQuickPickTest(
+    quickPick: unknown,
+    config: Record<string, unknown> = {},
+  ) {
+    server.use(sessionConfigHandler(config), register2Handler(quickPick));
     const user = await setupTest();
     await user.type(screen.getByRole("textbox"), SIGNOUT_USER + "{enter}");
     return user;
@@ -430,10 +431,7 @@ describe("KioskMain quick pick categories", () => {
 
   it("searches from the quick pick screen too, and a result goes to confirm", async () => {
     server.use(
-      sessionConfigHandler({
-        quickPickCategories: true,
-        categorySearch: true,
-      }),
+      sessionConfigHandler({ categorySearch: true }),
       register2Handler(POPULATED_QUICK_PICK),
     );
     const user = await setupTest();
@@ -473,23 +471,52 @@ describe("KioskMain quick pick categories", () => {
     expect(screen.queryByText("Quick pick")).not.toBeInTheDocument();
   });
 
-  it("only asks for the quick pick when the kiosk has the screen enabled", async () => {
-    const seen: unknown[] = [];
-    server.use(
-      sessionConfigHandler({}),
-      relayEndpoint.mutation(
-        "ScanControllerRegister2Mutation",
-        ({ variables }) => {
-          seen.push(variables.quickPick);
-          return HttpResponse.json(signOutUserResponse());
-        },
-      ),
-    );
-    const user = await setupTest();
-    await user.type(screen.getByRole("textbox"), SIGNOUT_USER + "{enter}");
+  it("still shows on a kiosk saved with it explicitly on", async () => {
+    await setupQuickPickTest(POPULATED_QUICK_PICK, {
+      quickPickCategories: true,
+    });
 
-    await waitFor(() => expect(seen).toEqual([false]));
+    await waitFor(() =>
+      expect(screen.getByText("Quick pick")).toBeInTheDocument(),
+    );
   });
+
+  it("goes straight to the full category tree when turned off, even if the server sends one", async () => {
+    await setupQuickPickTest(POPULATED_QUICK_PICK, {
+      quickPickCategories: false,
+    });
+
+    // Every scan screen stays mounted, inert, until its turn.
+    await waitFor(() =>
+      expect(screen.getByText("Categories").closest("[inert]")).toBeNull(),
+    );
+    expect(screen.queryByText("Quick pick")).not.toBeInTheDocument();
+  });
+
+  it.each([
+    { config: {}, asks: true },
+    { config: { quickPickCategories: true }, asks: true },
+    { config: { quickPickCategories: false }, asks: false },
+  ])(
+    "with config $config, asks the server: $asks",
+    async ({ config, asks }) => {
+      const seen: unknown[] = [];
+      server.use(
+        sessionConfigHandler(config),
+        relayEndpoint.mutation(
+          "ScanControllerRegister2Mutation",
+          ({ variables }) => {
+            seen.push(variables.quickPick);
+            return HttpResponse.json(signOutUserResponse());
+          },
+        ),
+      );
+      const user = await setupTest();
+      await user.type(screen.getByRole("textbox"), SIGNOUT_USER + "{enter}");
+
+      await waitFor(() => expect(seen).toEqual([asks]));
+    },
+  );
 });
 
 describe("KioskMain number pad", () => {
@@ -1493,15 +1520,15 @@ describe("KioskMain signed-in list sign out", () => {
 
     // Not signed out outright: the member still picks a category and confirms.
     await expectCategoryScreen();
-    expect(started).toEqual([{ id: "period-1", quickPick: false }]);
+    expect(started).toEqual([{ id: "period-1", quickPick: true }]);
     // The scan path toggles sign-in/out, so the list press must never use it.
     expect(registered).toEqual([]);
   });
 
-  it("asks for the quick pick when the kiosk uses it", async () => {
+  it("doesn't ask for the quick pick when the kiosk has it turned off", async () => {
     const started: StartVariables[] = [];
     server.use(
-      sessionConfigHandler({ ...SIGN_OUT_CONFIG, quickPickCategories: true }),
+      sessionConfigHandler({ ...SIGN_OUT_CONFIG, quickPickCategories: false }),
       snapshotHandler(TWO_PEOPLE),
       startSignOutHandler((variables) => started.push(variables)),
     );
@@ -1510,7 +1537,7 @@ describe("KioskMain signed-in list sign out", () => {
     await pressSignOutOf(user);
 
     await waitFor(() => expect(started).toHaveLength(1));
-    expect(started[0]).toEqual({ id: "period-1", quickPick: true });
+    expect(started[0]).toEqual({ id: "period-1", quickPick: false });
   });
 
   it("hands focus back to the member ID input after the press", async () => {
@@ -1720,7 +1747,7 @@ describe("KioskMain signed-in list sign out", () => {
     await user.click(alice);
     await user.click(bob);
 
-    expect(started).toEqual([{ id: "period-1", quickPick: false }]);
+    expect(started).toEqual([{ id: "period-1", quickPick: true }]);
     release();
     await expectCategoryScreen();
     expect(started).toHaveLength(1);
@@ -1776,7 +1803,7 @@ describe("KioskMain signed-in list sign out", () => {
     // first one is let go, so it is already counted once the sign-out goes on.
     release();
     await expectCategoryScreen();
-    expect(started).toEqual([{ id: "period-1", quickPick: false }]);
+    expect(started).toEqual([{ id: "period-1", quickPick: true }]);
   });
 
   it("submits the sign-out for the row that was pressed, then lets another be started straight away", async () => {
@@ -1807,8 +1834,8 @@ describe("KioskMain signed-in list sign out", () => {
     await pressSignOutOf(user, "Bob Brown");
     await expectCategoryScreen();
     expect(started).toEqual([
-      { id: "period-1", quickPick: false },
-      { id: "period-3", quickPick: false },
+      { id: "period-1", quickPick: true },
+      { id: "period-3", quickPick: true },
     ]);
   });
 });

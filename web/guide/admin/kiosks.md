@@ -69,13 +69,15 @@ You choose these when you set a kiosk up, and can change them later with
 - **Guests**: adds a **Guest** button so visitors without an SES membership
   can sign in and out by name. Guests appear in your activity, but not in
   member reports.
-- **Quick pick categories**: when a member signs out, shows buttons for the
-  categories your unit and that member have used recently, before the full list.
-  It saves time, and keeps everyone choosing the same categories.
+- **Quick pick categories** (on unless you turn it off): when a member signs
+  out, shows buttons for the categories your unit and that member have used
+  recently, before the full list. It saves time, and keeps everyone choosing the
+  same categories. To go straight to the full list instead, untick it and press
+  **Save**.
 - **Category search**: adds a **Search categories** box to the screens where
-  members choose a category: the full category list, and the Quick pick if you
-  have that turned on too (the two options work independently). Members type a
-  few letters to find a category instead of tapping into each group. Each result
+  members choose a category: the full category list, and the Quick pick
+  unless you've turned that off (the two options work independently). Members type
+  a few letters to find a category instead of tapping into each group. Each result
   shows its group, such as Training > Storm & Water: Ground. Training and
   Workshop - Participant come first and Workshop - Trainer, Trainer and Assessor
   last, so people who are unsure aren't steered into the instructor groups. On a

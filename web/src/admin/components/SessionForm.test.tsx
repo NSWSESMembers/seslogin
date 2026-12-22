@@ -3,6 +3,7 @@ import { describe, it, expect, vi } from "vitest";
 import UserEvent from "@testing-library/user-event";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import SessionForm from "./SessionForm";
+import { NEW_SESSION_CONFIG } from "./sessionConfig";
 
 // The config is only in React state until the form is submitted, so the way to
 // see what an admin would save is to submit and read what the form posts.
@@ -126,6 +127,73 @@ describe("SessionForm retired Confirm visitors option", () => {
     expect(JSON.parse(formData.get("config") as string)).toEqual({
       guests: true,
     });
+  });
+});
+
+describe("SessionForm Quick pick categories", () => {
+  function renderForm(initialConfig: string) {
+    const onSubmit = vi.fn();
+    render(
+      <SessionForm
+        initialName="Kiosk"
+        initialConfig={initialConfig}
+        initialHealthcheckUrl=""
+        isMutationInFlight={false}
+        onSubmit={onSubmit}
+      />,
+    );
+    return {
+      user: UserEvent.setup(),
+      box: screen.getByRole("checkbox", { name: /Quick pick categories/ }),
+      savedConfig: () => {
+        const data = onSubmit.mock.calls[0][0] as FormData;
+        return JSON.parse(data.get("config") as string);
+      },
+    };
+  }
+
+  it("is ticked for a new kiosk", () => {
+    expect(renderForm(NEW_SESSION_CONFIG).box).toBeChecked();
+  });
+
+  it.each([
+    { initial: {}, ticked: true },
+    { initial: { quickPickCategories: true }, ticked: true },
+    { initial: { quickPickCategories: false }, ticked: false },
+  ])(
+    "shows $initial as ticked: $ticked, and saves it unchanged",
+    async ({ initial, ticked }) => {
+      const config = { guests: true, ...initial };
+      const { user, box, savedConfig } = renderForm(JSON.stringify(config));
+      expect(box).toHaveProperty("checked", ticked);
+      await user.click(screen.getByRole("button", { name: "Save" }));
+      expect(savedConfig()).toEqual(config);
+    },
+  );
+
+  it.each([
+    {
+      name: "stores false when turned off",
+      initial: {},
+      saved: { quickPickCategories: false },
+    },
+    {
+      name: "turns off a config saved with it explicitly on",
+      initial: { quickPickCategories: true },
+      saved: { quickPickCategories: false },
+    },
+    {
+      name: "drops the key when turned back on",
+      initial: { quickPickCategories: false },
+      saved: {},
+    },
+  ])("$name, keeping other settings", async ({ initial, saved }) => {
+    const { user, box, savedConfig } = renderForm(
+      JSON.stringify({ guests: true, theme: "dark", ...initial }),
+    );
+    await user.click(box);
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    expect(savedConfig()).toEqual({ guests: true, theme: "dark", ...saved });
   });
 });
 
