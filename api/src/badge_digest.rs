@@ -205,7 +205,13 @@ pub async fn run(
         } else {
             info!("Sending weekly badge digest to {}", to_email);
             mailer
-                .send_multipart(to_email, &subject, &html, &text)
+                .send_multipart(
+                    crate::mail::EmailKind::BadgeDigest,
+                    to_email,
+                    &subject,
+                    &html,
+                    &text,
+                )
                 .await?;
         }
     }

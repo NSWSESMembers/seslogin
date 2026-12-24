@@ -844,7 +844,12 @@ impl<A: App + HasDb + HasQueues + HasMail + HasRealtime + Send + Sync + 'static>
         info!(period_id = %id.as_str(), "Sending period edit link to {}", email);
         self.app
             .mail()
-            .send_plain_text(&email, subject, &body)
+            .send_plain_text(
+                crate::mail::EmailKind::PeriodEditLink,
+                &email,
+                subject,
+                &body,
+            )
             .await
             .map_err(|e| anyhow!("Couldn't send the email: {e:#}"))?;
 

@@ -307,7 +307,16 @@ async fn notify_review_sign_in<A: HasMail>(app: &A, email: &str, identity: &Iden
         return;
     };
     info!("tally sign-in: review account signed in, notifying");
-    if let Err(e) = app.mail().send_plain_text(&to, &subject, &body).await {
+    if let Err(e) = app
+        .mail()
+        .send_plain_text(
+            crate::mail::EmailKind::TallyReviewSignIn,
+            &to,
+            &subject,
+            &body,
+        )
+        .await
+    {
         warn!("Failed to send Tally review sign-in notice: {e:#}");
     }
 }
@@ -359,7 +368,12 @@ pub async fn send_code<A: HasDb + HasMail>(app: &A, email: &str) -> Result<()> {
     );
     match app
         .mail()
-        .send_plain_text(&key, "Your Tally sign-in code", &body)
+        .send_plain_text(
+            crate::mail::EmailKind::TallyCode,
+            &key,
+            "Your Tally sign-in code",
+            &body,
+        )
         .await
     {
         Ok(()) => info!(

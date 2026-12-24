@@ -321,7 +321,15 @@ async fn congratulate(
     }
 
     info!("Sending badge congratulations to person {}", person.id);
-    mailer.send_multipart(to, &subject, &html, &text).await?;
+    mailer
+        .send_multipart(
+            crate::mail::EmailKind::BadgeCongrats,
+            to,
+            &subject,
+            &html,
+            &text,
+        )
+        .await?;
     // Every win in the window has now been mailed, this time or before.
     let keys: Vec<String> = wins.iter().map(Win::key).collect();
     if let Err(e) = db

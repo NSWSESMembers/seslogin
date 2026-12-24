@@ -239,7 +239,13 @@ pub async fn run(
         } else {
             info!("Sending activity summary to {}", effective_to);
             mailer
-                .send_multipart(effective_to, &subject, &html, &text)
+                .send_multipart(
+                    crate::mail::EmailKind::ActivitySummary,
+                    effective_to,
+                    &subject,
+                    &html,
+                    &text,
+                )
                 .await?;
         }
     }

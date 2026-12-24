@@ -10,6 +10,8 @@ use std::sync::{Arc, LazyLock, Mutex};
 
 use serde::{Deserialize, Serialize};
 
+use crate::mail::EmailKind;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum Event {
@@ -23,6 +25,20 @@ pub enum Event {
         method: LoginMethod,
         result: LoginResult,
     },
+    /// An email was handed to Amazon SES, or couldn't be. What happened to it next is in
+    /// [`super::ses_events`].
+    Email {
+        kind: EmailKind,
+        result: SendResult,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SendResult {
+    /// SES took it to send.
+    Accepted,
+    Failed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -138,7 +154,7 @@ pub enum Kind {
 }
 
 /// The name a value has in the log, for use as a label.
-pub(super) fn label<T: Serialize>(value: T) -> String {
+pub(crate) fn label<T: Serialize>(value: T) -> String {
     match serde_json::to_value(value) {
         Ok(serde_json::Value::String(name)) => name,
         // Only fieldless enums are labels, and they always serialize to their name.

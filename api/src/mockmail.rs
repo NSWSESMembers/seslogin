@@ -11,13 +11,14 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
 
-use crate::mail;
+use crate::mail::{self, EmailKind};
 
 /// Directory to additionally write each message to, one file per message.
 pub const DIR_VAR: &str = "MOCK_MAIL_DIR";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Email {
+    pub kind: EmailKind,
     pub to: String,
     pub subject: String,
     /// The HTML when `html`, otherwise the plain text.
@@ -64,15 +65,23 @@ impl Handler {
 
     /// `text` is the plain-text alternative of an HTML message, or `None` for a
     /// plain-text one (whose text is `body`).
-    fn record(&self, to: &str, subject: &str, body: &str, text: Option<&str>) -> Result<()> {
+    fn record(
+        &self,
+        kind: EmailKind,
+        to: &str,
+        subject: &str,
+        body: &str,
+        text: Option<&str>,
+    ) -> Result<()> {
         let to = mail::resolve_recipient(to);
         let html = text.is_some();
         // The text part when there is one: it's what a person can read in a log.
         let readable = text.unwrap_or(body);
         tracing::info!(
-            "mock mail to {to}: {subject}\n--- begin message ---\n{readable}\n--- end message ---"
+            "mock mail ({kind:?}) to {to}: {subject}\n--- begin message ---\n{readable}\n--- end message ---"
         );
         let email = Email {
+            kind,
             to,
             subject: subject.to_string(),
             body: body.to_string(),
@@ -116,12 +125,25 @@ fn slug(subject: &str) -> String {
 }
 
 impl mail::Handler for Handler {
-    async fn send_plain_text(&self, to: &str, subject: &str, content: &str) -> Result<()> {
-        self.record(to, subject, content, None)
+    async fn send_plain_text(
+        &self,
+        kind: EmailKind,
+        to: &str,
+        subject: &str,
+        content: &str,
+    ) -> Result<()> {
+        self.record(kind, to, subject, content, None)
     }
 
-    async fn send_multipart(&self, to: &str, subject: &str, html: &str, text: &str) -> Result<()> {
-        self.record(to, subject, html, Some(text))
+    async fn send_multipart(
+        &self,
+        kind: EmailKind,
+        to: &str,
+        subject: &str,
+        html: &str,
+        text: &str,
+    ) -> Result<()> {
+        self.record(kind, to, subject, html, Some(text))
     }
 }
 
@@ -133,12 +155,18 @@ mod tests {
     #[tokio::test]
     async fn records_what_was_sent() {
         let m = Handler::new();
-        m.send_plain_text("a@example.com", "Your SESLogin login code", "123456")
-            .await
-            .unwrap();
+        m.send_plain_text(
+            EmailKind::LoginCode,
+            "a@example.com",
+            "Your SESLogin login code",
+            "123456",
+        )
+        .await
+        .unwrap();
         assert_eq!(
             m.sent(),
             vec![Email {
+                kind: EmailKind::LoginCode,
                 to: "a@example.com".into(),
                 subject: "Your SESLogin login code".into(),
                 body: "123456".into(),
@@ -151,9 +179,15 @@ mod tests {
     #[tokio::test]
     async fn records_the_text_part_of_a_multipart_message() {
         let m = Handler::new();
-        m.send_multipart("a@example.com", "Hi", "<p>Hi</p>", "Hi")
-            .await
-            .unwrap();
+        m.send_multipart(
+            EmailKind::LoginCode,
+            "a@example.com",
+            "Hi",
+            "<p>Hi</p>",
+            "Hi",
+        )
+        .await
+        .unwrap();
         let sent = m.sent();
         assert!(sent[0].html);
         assert_eq!(sent[0].body, "<p>Hi</p>");

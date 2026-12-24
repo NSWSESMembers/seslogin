@@ -10,6 +10,7 @@ mod common;
 use common::{FakeDb, fake_app, seed_location, seed_user};
 use seslogin::client_info::ClientInfo;
 use seslogin::kiosk_offline::{self, JobArgs, JobStats};
+use seslogin::mail::EmailKind;
 use seslogin::{db, mail, mockmail, mockqueue, mockrealtime};
 
 type App =
@@ -290,10 +291,17 @@ async fn back_online_after_alerts_were_turned_off_is_forgotten_quietly() {
 struct Down;
 
 impl mail::Handler for Down {
-    async fn send_plain_text(&self, _: &str, _: &str, _: &str) -> anyhow::Result<()> {
+    async fn send_plain_text(&self, _: EmailKind, _: &str, _: &str, _: &str) -> anyhow::Result<()> {
         anyhow::bail!("SES is down")
     }
-    async fn send_multipart(&self, _: &str, _: &str, _: &str, _: &str) -> anyhow::Result<()> {
+    async fn send_multipart(
+        &self,
+        _: EmailKind,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: &str,
+    ) -> anyhow::Result<()> {
         anyhow::bail!("SES is down")
     }
 }

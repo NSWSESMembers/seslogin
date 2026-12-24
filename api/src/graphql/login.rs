@@ -136,7 +136,7 @@ impl<A: App + HasDb + HasMail + Send + Sync + 'static> LoginMutation<A> {
         match self
             .app
             .mail()
-            .send_plain_text(&email, subject, &body)
+            .send_plain_text(crate::mail::EmailKind::LoginCode, &email, subject, &body)
             .await
         {
             Ok(()) => info!(

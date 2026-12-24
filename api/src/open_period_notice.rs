@@ -757,7 +757,9 @@ async fn send_for_person(
         wave = wave + 1,
         "open-period notice: sending"
     );
-    mailer.send_plain_text(to, subject, &body).await?;
+    mailer
+        .send_plain_text(crate::mail::EmailKind::SignOutReminder, to, subject, &body)
+        .await?;
     stats.sent_wave[wave] += 1;
 
     // Bump the wave counter *after* a successful send, so a transient SES failure

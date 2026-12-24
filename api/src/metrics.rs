@@ -11,7 +11,7 @@
 //!   doesn't outlive it, so they are counted from log lines by [`ingest`]
 //!   (`seslogin-metrics-ingest`), which CloudWatch Logs invokes with each batch, and kept
 //!   in the `metric` table. No request ever waits on them. The lines are the API's own
-//!   about each request, and [`events`] for the rest.
+//!   about each request, [`events`] for the rest, and SES's about each email.
 //! - [`active`]: how many different members have used the system lately.
 //!
 //! Nothing here may identify a person: labels carry unit and kiosk ids and names, never
@@ -23,6 +23,7 @@ pub mod exposition;
 pub mod http;
 pub mod ingest;
 pub mod live;
+pub(crate) mod ses_events;
 pub mod stored;
 
 use crate::db;

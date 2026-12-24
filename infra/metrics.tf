@@ -24,6 +24,13 @@ locals {
     aws_lambda_function.qa_api.function_name,
     aws_lambda_function.preprod_api.function_name,
     aws_lambda_function.api.function_name,
+    # The worker Lambdas that send email.
+    aws_lambda_function.activity_summary.function_name,
+    aws_lambda_function.badge_congrats.function_name,
+    aws_lambda_function.badge_digest.function_name,
+    aws_lambda_function.change_digest.function_name,
+    aws_lambda_function.kiosk_offline.function_name,
+    aws_lambda_function.open_period_notice.function_name,
   ]
 }
 
@@ -193,4 +200,26 @@ resource "aws_cloudwatch_log_subscription_filter" "metrics" {
   destination_arn = aws_lambda_function.metrics_ingest.arn
 
   depends_on = [aws_lambda_permission.metrics_ingest_logs]
+}
+
+# What became of each email (ses_events.tf). Every environment's are here; ingest skips
+# those from test.
+resource "aws_lambda_permission" "metrics_ingest_ses_events" {
+  statement_id   = "logs-ses-events"
+  action         = "lambda:InvokeFunction"
+  function_name  = aws_lambda_function.metrics_ingest.function_name
+  principal      = "logs.amazonaws.com"
+  source_account = local.account_id
+  source_arn     = "${aws_cloudwatch_log_group.ses_events.arn}:*"
+}
+
+resource "aws_cloudwatch_log_subscription_filter" "metrics_ses_events" {
+  count = local.metrics_enabled ? 1 : 0
+
+  name            = "metrics"
+  log_group_name  = aws_cloudwatch_log_group.ses_events.name
+  filter_pattern  = "{ $.source = \"aws.ses\" }"
+  destination_arn = aws_lambda_function.metrics_ingest.arn
+
+  depends_on = [aws_lambda_permission.metrics_ingest_ses_events]
 }

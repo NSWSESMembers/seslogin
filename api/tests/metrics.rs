@@ -188,12 +188,16 @@ async fn units_report_their_name_and_last_member_sync() {
 
 /// The invocation CloudWatch Logs makes for `lines` logged by `function`.
 fn logs_event(function: &str, lines: &[serde_json::Value]) -> LogsEvent {
+    log_group_event(&format!("/aws/lambda/{function}"), lines)
+}
+
+fn log_group_event(log_group: &str, lines: &[serde_json::Value]) -> LogsEvent {
     let events = Vec::from_iter(lines.iter().enumerate().map(|(i, line)| {
-        json!({"id": format!("{function}-{i}"), "timestamp": NOW * 1000 + 5, "message": line.to_string()})
+        json!({"id": format!("{log_group}-{i}"), "timestamp": NOW * 1000 + 5, "message": line.to_string()})
     }));
     let batch = json!({
         "messageType": "DATA_MESSAGE",
-        "logGroup": format!("/aws/lambda/{function}"),
+        "logGroup": log_group,
         "logStream": "stream",
         "logEvents": events,
     });
@@ -362,4 +366,69 @@ async fn the_backfill_takes_each_members_latest_time_and_never_goes_back() {
         ]
         .into()
     );
+}
+
+/// An SES event as EventBridge logs it, cut down to a little more than is read.
+fn ses_event(event_type: &str, service: Option<&str>) -> serde_json::Value {
+    let mut tags = json!({
+        "ses:configuration-set": ["seslogin-default"],
+        "email_kind": ["tally_code"],
+    });
+    if let Some(service) = service {
+        tags["service"] = json!([service]);
+    }
+    json!({
+        "source": "aws.ses",
+        "detail-type": format!("Email {event_type}"),
+        "detail": {
+            "eventType": event_type,
+            "mail": {"destination": ["alice@example.com"], "tags": tags},
+        },
+    })
+}
+
+#[tokio::test]
+async fn emails_are_counted_by_what_became_of_them() {
+    let app = fake_app();
+    let api = Some("seslogin-api");
+    let mut bounce = ses_event("Bounce", api);
+    bounce["detail"]["bounce"] = json!({"bounceType": "Permanent", "bounceSubType": "General"});
+    let mut soft_bounce = ses_event("Bounce", api);
+    soft_bounce["detail"]["bounce"] = json!({"bounceType": "Transient"});
+    let mut unknown_kind = ses_event("Delivery", api);
+    unknown_kind["detail"]["mail"]["tags"]["email_kind"] = json!(["something_new"]);
+    let events = [
+        ses_event("Delivery", api),
+        ses_event("DeliveryDelay", api),
+        bounce,
+        soft_bounce,
+        unknown_kind,
+        // Not counted: test's, and one sent by hand.
+        ses_event("Delivery", Some("seslogin-test-api")),
+        ses_event("Delivery", None),
+    ];
+    let event = log_group_event("/aws/events/seslogin-ses-events", &events);
+    assert_eq!(ingest::ingest(&app.db, &event).await.unwrap(), 5);
+    let sent = json!({
+        "log_type": "metric", "event": "email", "kind": "tally_code", "result": "accepted",
+    });
+    ingest::ingest(&app.db, &logs_event("seslogin-api", &[sent]))
+        .await
+        .unwrap();
+
+    let text = stored(&app.db).await;
+    for line in [
+        r#"seslogin_emails_total{result="accepted",type="tally_code"} 1"#,
+        r#"seslogin_emails_total{result="failed",type="tally_code"} 0"#,
+        r#"seslogin_email_events_total{event="delivered",type="tally_code"} 1"#,
+        r#"seslogin_email_events_total{event="delayed",type="tally_code"} 1"#,
+        r#"seslogin_email_events_total{event="bounced",type="tally_code"} 1"#,
+        r#"seslogin_email_events_total{event="soft_bounced",type="tally_code"} 1"#,
+        r#"seslogin_email_events_total{event="delivered",type="other"} 1"#,
+        r#"seslogin_email_events_total{event="bounced",type="login_code"} 0"#,
+        r#"seslogin_ingested_events_total{source="/aws/events/seslogin-ses-events"} 5"#,
+    ] {
+        assert_line(&text, line);
+    }
+    assert!(!text.contains("alice"), "{text}");
 }

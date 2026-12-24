@@ -7,11 +7,13 @@ use anyhow::{Context as _, Result, bail};
 
 use super::active;
 use super::events::{
-    Kind as PersonKind, LOGINS, LoginMethod, LoginResult, LoginSite, Method, label,
+    Kind as PersonKind, LOGINS, LoginMethod, LoginResult, LoginSite, Method, SendResult, label,
 };
 use super::exposition::{Exposition, Histogram, Kind, Labels, Metric, labels};
 use super::live::collected;
+use super::ses_events;
 use crate::db::{self, MetricIncrement, MetricRow, MetricValues};
+use crate::mail::EmailKind;
 
 pub(super) static API_REQUESTS: Metric = Metric::counter(
     "seslogin_api_requests_total",
@@ -46,6 +48,14 @@ pub(super) static LOGINS_TOTAL: Metric = Metric::counter(
     "seslogin_logins_total",
     "Attempts to log in to the admin site, Tally and the member settings page, by method (code or passkey) and result (success, or why not).",
 );
+pub(super) static EMAILS: Metric = Metric::counter(
+    "seslogin_emails_total",
+    "Emails handed to Amazon SES to send, by type. `result` is accepted, or failed if SES couldn't be reached or refused it.",
+);
+pub(super) static EMAIL_EVENTS: Metric = Metric::counter(
+    "seslogin_email_events_total",
+    "What happened to emails SES accepted, by type: delivered (to the receiving server, though maybe to junk), bounced (for good), soft_bounced, complained (marked as spam), rejected, delayed or rendering_failed. One email can have several.",
+);
 static INGESTED_LAST: Metric = Metric::gauge(
     "seslogin_ingested_last_event_timestamp_seconds",
     "When the newest event counted from each log group happened. Old while the API is busy means the pipeline is broken.",
@@ -60,6 +70,8 @@ static STORED: &[&Metric] = &[
     &SIGN_INS,
     &SIGN_OUTS,
     &LOGINS_TOTAL,
+    &EMAILS,
+    &EMAIL_EVENTS,
     &INGESTED,
 ];
 
@@ -131,6 +143,14 @@ pub(super) fn login_labels(site: LoginSite, method: LoginMethod, result: LoginRe
     ])
 }
 
+pub(super) fn email_labels(kind: EmailKind, result: SendResult) -> Labels {
+    labels(&[("type", &label(kind)), ("result", &label(result))])
+}
+
+pub(super) fn email_event_labels(kind: &str, outcome: &str) -> Labels {
+    labels(&[("type", kind), ("event", outcome)])
+}
+
 /// Add every stored metric to `out`. Series known in advance, such as every login result
 /// and the kiosk sign-ins of each unit with a working kiosk, are there from the start, at
 /// 0, so that the first one counts.
@@ -148,6 +168,14 @@ pub async fn collect<D: db::MetricStore>(
     for (site, method) in LOGINS {
         for result in method.results() {
             out.zero(&LOGINS_TOTAL, login_labels(*site, *method, *result));
+        }
+    }
+    for kind in EmailKind::ALL {
+        for result in [SendResult::Accepted, SendResult::Failed] {
+            out.zero(&EMAILS, email_labels(*kind, result));
+        }
+        for outcome in ses_events::OUTCOMES {
+            out.zero(&EMAIL_EVENTS, email_event_labels(&label(*kind), outcome));
         }
     }
     for location_id in kiosk_units {

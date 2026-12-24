@@ -286,7 +286,13 @@ pub async fn run(
         } else {
             info!("Sending change digest to {to_email}");
             mailer
-                .send_multipart(to_email, &subject, &html, &text)
+                .send_multipart(
+                    crate::mail::EmailKind::ChangeDigest,
+                    to_email,
+                    &subject,
+                    &html,
+                    &text,
+                )
                 .await?;
         }
     }

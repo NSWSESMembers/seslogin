@@ -6,6 +6,7 @@
 //! the email-code login flow — with no AWS account.
 
 use anyhow::Result;
+use serde::{Deserialize, Serialize};
 use std::future::Future;
 
 pub const FROM: &str = "no-reply@seslogin.com";
@@ -35,12 +36,52 @@ pub fn resolve_recipient(to: &str) -> String {
     }
 }
 
+/// What an email is for. Counted in the metrics, and set as the message's `email_kind` tag
+/// so that what then happened to it can be counted too (`metrics::ses_events`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EmailKind {
+    /// An admin site login code.
+    LoginCode,
+    TallyCode,
+    MemberSettingsCode,
+    /// Tells us that the app stores' review account signed in to Tally.
+    TallyReviewSignIn,
+    /// An admin pressed Remind on a member's entry.
+    PeriodEditLink,
+    /// The "forgot to sign out" job.
+    SignOutReminder,
+    /// A kiosk went offline, or came back.
+    KioskOffline,
+    ActivitySummary,
+    ChangeDigest,
+    BadgeDigest,
+    BadgeCongrats,
+}
+
+impl EmailKind {
+    pub const ALL: &[Self] = &[
+        Self::LoginCode,
+        Self::TallyCode,
+        Self::MemberSettingsCode,
+        Self::TallyReviewSignIn,
+        Self::PeriodEditLink,
+        Self::SignOutReminder,
+        Self::KioskOffline,
+        Self::ActivitySummary,
+        Self::ChangeDigest,
+        Self::BadgeDigest,
+        Self::BadgeCongrats,
+    ];
+}
+
 /// `Sync` is required for the same reason as [`crate::db::Handler`]: a
 /// `&impl Handler` is held across `.await` inside the `Send` futures the
 /// GraphQL/Poem stack builds.
 pub trait Handler: Sync {
     fn send_plain_text(
         &self,
+        kind: EmailKind,
         to: &str,
         subject: &str,
         content: &str,
@@ -54,6 +95,7 @@ pub trait Handler: Sync {
     /// plain-text alternative against it.
     fn send_multipart(
         &self,
+        kind: EmailKind,
         to: &str,
         subject: &str,
         html: &str,

@@ -6,6 +6,7 @@
 mod common;
 
 use common::{FakeDb, fake_app, seed_location, seed_person};
+use seslogin::mail::EmailKind;
 use seslogin::open_period_notice::{self, NoticeArgs, NoticeScope, NoticeStats};
 use seslogin::{db, mail, member_settings, mockmail, mockqueue, mockrealtime, period_link};
 
@@ -300,10 +301,17 @@ async fn a_unit_without_reminders_on_can_be_previewed_but_not_mailed() {
 struct Down;
 
 impl mail::Handler for Down {
-    async fn send_plain_text(&self, _: &str, _: &str, _: &str) -> anyhow::Result<()> {
+    async fn send_plain_text(&self, _: EmailKind, _: &str, _: &str, _: &str) -> anyhow::Result<()> {
         anyhow::bail!("SES is down")
     }
-    async fn send_multipart(&self, _: &str, _: &str, _: &str, _: &str) -> anyhow::Result<()> {
+    async fn send_multipart(
+        &self,
+        _: EmailKind,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: &str,
+    ) -> anyhow::Result<()> {
         anyhow::bail!("SES is down")
     }
 }

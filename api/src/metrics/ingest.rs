@@ -14,11 +14,13 @@ use sha2::{Digest, Sha256};
 
 use super::events::Event;
 use super::exposition::labels;
+use super::ses_events::{self, SesEvent};
 use super::stored::{
-    API_COLD_STARTS, API_DYNAMODB_UNITS, API_REQUEST_DURATION, API_REQUESTS, INGESTED, Increments,
-    LOGINS_TOTAL, SIGN_INS, SIGN_OUTS, attendance_labels, login_labels,
+    API_COLD_STARTS, API_DYNAMODB_UNITS, API_REQUEST_DURATION, API_REQUESTS, EMAIL_EVENTS, EMAILS,
+    INGESTED, Increments, LOGINS_TOTAL, SIGN_INS, SIGN_OUTS, attendance_labels, email_event_labels,
+    email_labels, login_labels,
 };
-use crate::cloudwatch_logs::{LogBatch, LogsEvent, decode};
+use crate::cloudwatch_logs::{LogBatch, LogLine, LogsEvent, decode};
 use crate::db;
 
 /// The operations SESLogin's own pages send before anyone is signed in. An operation's
@@ -164,6 +166,9 @@ fn count_event(event: &Event, increments: &mut Increments) {
             method,
             result,
         } => increments.count(&LOGINS_TOTAL, login_labels(*site, *method, *result), 1.0),
+        Event::Email { kind, result } => {
+            increments.count(&EMAILS, email_labels(*kind, *result), 1.0);
+        }
     }
 }
 
@@ -171,7 +176,7 @@ fn count_event(event: &Event, increments: &mut Increments) {
 fn active_member(event: &Event) -> Option<&str> {
     match event {
         Event::SignIn(a) | Event::SignOut(a) => a.person_id.as_deref(),
-        Event::Login { .. } => None,
+        Event::Login { .. } | Event::Email { .. } => None,
     }
 }
 
@@ -197,37 +202,62 @@ fn unix_seconds(timestamp_ms: i64) -> Result<u64> {
     u64::try_from(timestamp_ms / 1000).context("a log line from before 1970")
 }
 
+/// Members seen using the system, and when they last did, as Unix seconds.
+type Active = BTreeMap<String, u64>;
+
+/// Count one log line, unless it is one that isn't counted.
+fn count_line(
+    batch: &LogBatch,
+    line: &LogLine,
+    increments: &mut Increments,
+    active: &mut Active,
+) -> Result<bool> {
+    if batch.log_group == ses_events::LOG_GROUP {
+        // The parser's own error can quote the line, which has an address in it.
+        let event: SesEvent =
+            serde_json::from_str(&line.message).context("not an SES event as we know it")?;
+        let Some((kind, outcome)) = event.counted() else {
+            return Ok(false);
+        };
+        increments.count(&EMAIL_EVENTS, email_event_labels(&kind, outcome), 1.0);
+        return Ok(true);
+    }
+    match serde_json::from_str(&line.message)? {
+        Counted::ApiRequest(request) => request.count(source(&batch.log_group), increments),
+        Counted::Metric(event) => {
+            count_event(&event, increments);
+            if let Some(person_id) = active_member(&event) {
+                let at = active.entry(person_id.to_owned()).or_default();
+                *at = unix_seconds(line.timestamp)?.max(*at);
+            }
+        }
+    }
+    Ok(true)
+}
+
 /// Count a batch's lines, returning how many counted.
 pub async fn ingest<D: db::MetricStore>(db: &D, event: &LogsEvent) -> Result<usize> {
     let batch = decode(event)?;
-    let source = source(&batch.log_group);
     let mut increments = Increments::default();
+    let mut active = Active::new();
     let mut counted = 0;
     let mut newest_ms = 0;
-    let mut active: BTreeMap<String, u64> = BTreeMap::new();
     for line in batch.lines() {
-        match serde_json::from_str::<Counted>(&line.message) {
-            Ok(Counted::ApiRequest(request)) => request.count(source, &mut increments),
-            Ok(Counted::Metric(event)) => {
-                count_event(&event, &mut increments);
-                if let Some(person_id) = active_member(&event) {
-                    let at = active.entry(person_id.to_owned()).or_default();
-                    *at = unix_seconds(line.timestamp)?.max(*at);
-                }
+        match count_line(&batch, line, &mut increments, &mut active) {
+            Ok(false) => {}
+            Ok(true) => {
+                counted += 1;
+                newest_ms = newest_ms.max(line.timestamp);
             }
             // The ID finds the line in CloudWatch; its text isn't repeated here.
-            Err(e) => {
-                tracing::error!(log_event_id = line.id, "Skipping a log line: {e}");
-                continue;
-            }
+            Err(e) => tracing::error!(log_event_id = line.id, "Skipping a log line: {e}"),
         }
-        counted += 1;
-        newest_ms = newest_ms.max(line.timestamp);
     }
     if counted == 0 {
         return Ok(0);
     }
-    increments.count(&INGESTED, labels(&[("source", source)]), counted as f64);
+    let labels = labels(&[("source", source(&batch.log_group))]);
+    increments.count(&INGESTED, labels, counted as f64);
     // First, since repeating it does no harm.
     for (person_id, at) in &active {
         db.record_member_activity(person_id, *at)

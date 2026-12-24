@@ -240,7 +240,12 @@ pub async fn send_code<A: HasDb + HasMail>(app: &A, email: &str) -> Result<()> {
     );
     match app
         .mail()
-        .send_plain_text(&key, CODE_EMAIL_SUBJECT, &body)
+        .send_plain_text(
+            crate::mail::EmailKind::MemberSettingsCode,
+            &key,
+            CODE_EMAIL_SUBJECT,
+            &body,
+        )
         .await
     {
         Ok(()) => info!(email = %key, person_id = %person.id, "member settings: code sent"),

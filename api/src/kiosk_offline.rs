@@ -631,7 +631,12 @@ async fn send_to_recipients(
         }
         info!(session_id = %session.id, user_id, subject = %email.subject, "kiosk offline: sending");
         match mailer
-            .send_plain_text(to, &email.subject, &email.body)
+            .send_plain_text(
+                crate::mail::EmailKind::KioskOffline,
+                to,
+                &email.subject,
+                &email.body,
+            )
             .await
         {
             Ok(()) => outcome.sent += 1,
