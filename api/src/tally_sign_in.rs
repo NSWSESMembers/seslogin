@@ -57,6 +57,7 @@ use crate::auth::hash_token;
 use crate::db::{self, EphemeralStateStore as _, LoginCodeStore as _};
 use crate::graphql::error::ApiError;
 use crate::mail::Handler as _;
+use crate::metrics::events::{self, LoginMethod, LoginResult, LoginSite};
 use crate::oauth::DEFAULT_SCOPE;
 use crate::oauth_clients::{Client, resolve_client};
 use crate::oauth_http::{AuthCodePayload, OAUTH_CODE_STATE_KIND, OAUTH_CODE_TTL_S};
@@ -381,10 +382,19 @@ pub async fn redeem_code<H: db::Handler>(
     email: &str,
     code: &str,
 ) -> Result<Option<Identity>> {
+    Ok(check_code(db, email, code).await?.ok())
+}
+
+/// [`redeem_code`], saying why a code was refused.
+async fn check_code<H: db::Handler>(
+    db: &H,
+    email: &str,
+    code: &str,
+) -> Result<Result<Identity, LoginResult>> {
     let key = db::email_key(email);
     let Some(record) = db.get_login_code(&key).await? else {
         info!(email = %key, "tally sign-in: code refused, none is outstanding for this email");
-        return Ok(None);
+        return Ok(Err(LoginResult::NoCode));
     };
     let now = crate::clock::now_sec();
     if now >= record.expires_at {
@@ -393,12 +403,12 @@ pub async fn redeem_code<H: db::Handler>(
             "tally sign-in: code refused, it has expired"
         );
         db.delete_login_code(&key).await?;
-        return Ok(None);
+        return Ok(Err(LoginResult::CodeExpired));
     }
     if record.attempts >= MAX_ATTEMPTS {
         info!(email = %key, "tally sign-in: code refused, too many wrong attempts");
         db.delete_login_code(&key).await?;
-        return Ok(None);
+        return Ok(Err(LoginResult::TooManyAttempts));
     }
     db.increment_login_code_attempts(&key).await?;
     if record.code_hash != code_hash(code) {
@@ -406,14 +416,21 @@ pub async fn redeem_code<H: db::Handler>(
             email = %key, attempt = record.attempts + 1, max_attempts = MAX_ATTEMPTS,
             "tally sign-in: code refused, it is wrong"
         );
-        return Ok(None);
+        return Ok(Err(LoginResult::WrongCode));
     }
     db.delete_login_code(&key).await?;
     let identity = identify(db, email).await?;
     if identity.is_none() {
         info!(email = %key, "tally sign-in: code was right, but the email no longer signs anyone in");
     }
-    Ok(identity)
+    Ok(identity.ok_or(LoginResult::NoAccount))
+}
+
+/// Redeem a code to sign in to Tally with, counting how that went.
+async fn sign_in_with_code<H: db::Handler>(db: &H, email: &str, code: &str) -> Result<Identity> {
+    let outcome = check_code(db, email, code).await;
+    events::note_login(LoginSite::Tally, LoginMethod::Code, &outcome);
+    outcome?.map_err(|_| ApiError::bad_request("That code is wrong or has expired").into())
 }
 
 /// The OAuth authorization request the sign-in page was opened with, as the app sent
@@ -502,9 +519,7 @@ pub async fn complete<A: App + HasDb + HasMail>(
     request: AuthorizationRequest,
 ) -> Result<String> {
     let checked = check_request(app, &request).inspect_err(|e| log_refused_request(email, e))?;
-    let identity = redeem_code(app.db(), email, code)
-        .await?
-        .ok_or_else(|| ApiError::bad_request("That code is wrong or has expired"))?;
+    let identity = sign_in_with_code(app.db(), email, code).await?;
     check_development_build(&checked, &identity)?;
     notify_review_sign_in(app, email, &identity).await;
     info!(
@@ -539,32 +554,50 @@ pub async fn complete_with_passkey<A: App + HasDb>(
     request: AuthorizationRequest,
 ) -> Result<String> {
     let checked = check_request(app, &request)?;
-    let credential =
-        crate::passkey::verify_login(app.db(), webauthn, challenge_id, credential_json)
-            .await
-            .map_err(|e| {
-                info!("tally sign-in: passkey refused: {e:#}");
-                ApiError::bad_request(PASSKEY_NOT_RECOGNISED)
-            })?
-            .ok_or_else(|| {
-                info!("tally sign-in: passkey refused, unknown or its challenge expired");
-                ApiError::bad_request(PASSKEY_NOT_RECOGNISED)
-            })?;
-    let identity = identify_passkey_owner(app.db(), &credential.owner)
-        .await?
-        .ok_or_else(|| {
-            info!(
-                passkey_id = %credential.id, owner = ?credential.owner,
-                "tally sign-in: passkey refused, its owner signs in as nobody"
-            );
-            ApiError::bad_request(PASSKEY_NO_MEMBER)
-        })?;
+    let outcome = check_passkey(app.db(), webauthn, challenge_id, credential_json).await;
+    events::note_login(LoginSite::Tally, LoginMethod::Passkey, &outcome);
+    let (credential, identity) = outcome?.map_err(|refused| {
+        ApiError::bad_request(match refused {
+            LoginResult::NoAccount => PASSKEY_NO_MEMBER,
+            _ => PASSKEY_NOT_RECOGNISED,
+        })
+    })?;
     check_development_build(&checked, &identity)?;
     info!(
         "tally sign-in: passkey {} signed in as person {}",
         credential.id, identity.person.id
     );
     authorize(app, identity, checked, request).await
+}
+
+/// The passkey that signed `credential_json` and who it signs in as, or why it was
+/// refused.
+async fn check_passkey<H: db::Handler>(
+    db: &H,
+    webauthn: &webauthn_rs::prelude::Webauthn,
+    challenge_id: &str,
+    credential_json: &str,
+) -> Result<Result<(db::WebauthnCredential, Identity), LoginResult>> {
+    let credential =
+        match crate::passkey::verify_login(db, webauthn, challenge_id, credential_json).await {
+            Ok(Some(credential)) => credential,
+            Ok(None) => {
+                info!("tally sign-in: passkey refused, unknown or its challenge expired");
+                return Ok(Err(LoginResult::PasskeyRefused));
+            }
+            Err(e) => {
+                info!("tally sign-in: passkey refused: {e:#}");
+                return Ok(Err(LoginResult::PasskeyRefused));
+            }
+        };
+    let Some(identity) = identify_passkey_owner(db, &credential.owner).await? else {
+        info!(
+            passkey_id = %credential.id, owner = ?credential.owner,
+            "tally sign-in: passkey refused, its owner signs in as nobody"
+        );
+        return Ok(Err(LoginResult::NoAccount));
+    };
+    Ok(Ok((credential, identity)))
 }
 
 /// Only a developer may sign in to a development build.
@@ -692,9 +725,7 @@ pub async fn redeem<A: App + HasDb + HasMail>(
     can_save_passkey: bool,
 ) -> Result<SignInStep> {
     let checked = check_request(app, &request).inspect_err(|e| log_refused_request(email, e))?;
-    let identity = redeem_code(app.db(), email, code)
-        .await?
-        .ok_or_else(|| ApiError::bad_request("That code is wrong or has expired"))?;
+    let identity = sign_in_with_code(app.db(), email, code).await?;
     check_development_build(&checked, &identity)?;
     notify_review_sign_in(app, email, &identity).await;
 

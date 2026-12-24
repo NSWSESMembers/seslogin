@@ -16,6 +16,95 @@ pub enum Event {
     SignIn(Attendance),
     /// An open sign-in was closed, however that was done.
     SignOut(Attendance),
+    /// An attempt to log in to one of our sites, as an admin or a member. Kiosks don't:
+    /// their failures are requests with `auth_rejected`.
+    Login {
+        site: LoginSite,
+        method: LoginMethod,
+        result: LoginResult,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LoginSite {
+    Admin,
+    Tally,
+    MemberSettings,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LoginMethod {
+    /// An emailed code.
+    Code,
+    Passkey,
+}
+
+/// How an attempt went. The sites deliberately tell the person less than this.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LoginResult {
+    Success,
+    /// No code is outstanding for the email: never sent, already used, or thrown away
+    /// for too many attempts.
+    NoCode,
+    CodeExpired,
+    TooManyAttempts,
+    WrongCode,
+    /// The passkey is unknown, doesn't verify, or its challenge expired.
+    PasskeyRefused,
+    /// The code or passkey was right, but nobody may log in with it here: no such
+    /// account, or a disabled one.
+    NoAccount,
+    /// Our fault, such as a database error.
+    Error,
+}
+
+impl LoginMethod {
+    /// The results an attempt with this method can have.
+    pub(super) fn results(self) -> &'static [LoginResult] {
+        use LoginResult::*;
+        match self {
+            Self::Code => &[
+                Success,
+                NoCode,
+                CodeExpired,
+                TooManyAttempts,
+                WrongCode,
+                NoAccount,
+                Error,
+            ],
+            Self::Passkey => &[Success, PasskeyRefused, NoAccount, Error],
+        }
+    }
+}
+
+/// Every way to log in.
+pub(super) const LOGINS: &[(LoginSite, LoginMethod)] = &[
+    (LoginSite::Admin, LoginMethod::Code),
+    (LoginSite::Admin, LoginMethod::Passkey),
+    (LoginSite::Tally, LoginMethod::Code),
+    (LoginSite::Tally, LoginMethod::Passkey),
+    (LoginSite::MemberSettings, LoginMethod::Code),
+];
+
+/// Note how an attempt to log in went: `Ok(Err(_))` was refused, and `Err` failed.
+pub fn note_login<T, E>(
+    site: LoginSite,
+    method: LoginMethod,
+    outcome: &Result<Result<T, LoginResult>, E>,
+) {
+    let result = match outcome {
+        Ok(Ok(_)) => LoginResult::Success,
+        Ok(Err(refused)) => *refused,
+        Err(_) => LoginResult::Error,
+    };
+    emit(Event::Login {
+        site,
+        method,
+        result,
+    });
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

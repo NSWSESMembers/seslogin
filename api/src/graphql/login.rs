@@ -10,6 +10,7 @@ use crate::app::{App, HasDb, HasMail};
 use crate::auth::{self, AuthInfo};
 use crate::db::{self, LoginCodeStore, UserStore, UserTokenStore};
 use crate::mail::Handler as _;
+use crate::metrics::events::{self, LoginMethod, LoginResult, LoginSite};
 
 /// `MutationRoot`'s fields for this module.
 pub struct LoginMutation<A> {
@@ -153,106 +154,10 @@ impl<A: App + HasDb + HasMail + Send + Sync + 'static> LoginMutation<A> {
 
     /// Verify an email login code and return an opaque session token on success.
     async fn verify_auth_code(&self, email: String, code: String) -> Option<String> {
-        use sha2::{Digest, Sha256};
-
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
-
-        // Logged normalised, as in request_auth_code.
-        let key = db::email_key(&email);
-        let record = match self.app.db().get_login_code(&email).await {
-            Ok(Some(r)) => r,
-            Ok(None) => {
-                info!(email = %key, "verify_auth_code: no code for email={}", email);
-                return None;
-            }
-            Err(e) => {
-                warn!(email = %key, "DB error in verify_auth_code: {:#}", e);
-                return None;
-            }
-        };
-
-        if now >= record.expires_at {
-            let _ = self.app.db().delete_login_code(&email).await;
-            info!(
-                email = %key, expired_secs_ago = now - record.expires_at,
-                "verify_auth_code: expired code for email={}", email
-            );
-            return None;
-        }
-
-        if record.attempts >= 5 {
-            let _ = self.app.db().delete_login_code(&email).await;
-            info!(email = %key, "verify_auth_code: too many attempts for email={}", email);
-            return None;
-        }
-
-        let _ = self.app.db().increment_login_code_attempts(&email).await;
-
-        let expected_hash = {
-            let mut hasher = Sha256::new();
-            hasher.update(code.as_bytes());
-            hex::encode(hasher.finalize())
-        };
-
-        if record.code_hash != expected_hash {
-            info!(
-                email = %key, attempt = record.attempts + 1, max_attempts = 5,
-                "verify_auth_code: wrong code for email={}", email
-            );
-            return None;
-        }
-
-        let _ = self.app.db().delete_login_code(&email).await;
-
-        let lookup = self
-            .app
-            .db()
-            .get_user_id_by_email(&email)
-            .await
-            .and_then(|ids| db::at_most_one(ids, || format!("Multiple users share email {email}")));
-        let user_id = match lookup {
-            Ok(Some(id)) => id,
-            Ok(None) => {
-                warn!(email = %key, "verify_auth_code: user not found for email={}", email);
-                return None;
-            }
-            Err(e) => {
-                warn!(email = %key, "DB error fetching user in verify_auth_code: {:#}", e);
-                return None;
-            }
-        };
-
-        match self.app.db().get_users(&[&user_id]).await {
-            Ok(users) => match users.into_iter().next().flatten() {
-                Some(user) if user.enabled => {}
-                _ => {
-                    info!(email = %key, "verify_auth_code: user disabled or missing id={}", user_id);
-                    return None;
-                }
-            },
-            Err(e) => {
-                warn!(
-                    email = %key,
-                    "DB error checking user enabled in verify_auth_code: {:#}",
-                    e
-                );
-                return None;
-            }
-        }
-
-        match auth::issue_user_token(&*self.app, &user_id).await {
-            Ok(token) => {
-                info!(email = %key, user_id = %user_id, "Issued user token for user_id={}", user_id);
-                Some(token)
-            }
-            Err(e) => {
-                warn!(email = %key, "Failed to issue user token: {:#}", e);
-                None
-            }
-        }
+        let outcome = self.redeem_login_code(&email, &code).await;
+        events::note_login(LoginSite::Admin, LoginMethod::Code, &outcome);
+        // Every failure looks the same from outside.
+        outcome.ok()?.ok()
     }
 
     /// Revoke the current user's opaque session token (no-op when not signed in with one).
@@ -266,5 +171,118 @@ impl<A: App + HasDb + HasMail + Send + Sync + 'static> LoginMutation<A> {
             self.app.db().delete_user_token(token_id).await?;
         }
         Ok(true)
+    }
+}
+
+/// A login couldn't be checked, for a reason already logged.
+struct LoginFailed;
+
+impl<A: App + HasDb> LoginMutation<A> {
+    /// Redeem an emailed code for a user token, or say why it was refused.
+    async fn redeem_login_code(
+        &self,
+        email: &str,
+        code: &str,
+    ) -> Result<Result<String, LoginResult>, LoginFailed> {
+        use sha2::{Digest, Sha256};
+
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+
+        // Logged normalised, as in request_auth_code.
+        let key = db::email_key(email);
+        let record = match self.app.db().get_login_code(email).await {
+            Ok(Some(r)) => r,
+            Ok(None) => {
+                info!(email = %key, "verify_auth_code: no code for email={}", email);
+                return Ok(Err(LoginResult::NoCode));
+            }
+            Err(e) => {
+                warn!(email = %key, "DB error in verify_auth_code: {:#}", e);
+                return Err(LoginFailed);
+            }
+        };
+
+        if now >= record.expires_at {
+            let _ = self.app.db().delete_login_code(email).await;
+            info!(
+                email = %key, expired_secs_ago = now - record.expires_at,
+                "verify_auth_code: expired code for email={}", email
+            );
+            return Ok(Err(LoginResult::CodeExpired));
+        }
+
+        if record.attempts >= 5 {
+            let _ = self.app.db().delete_login_code(email).await;
+            info!(email = %key, "verify_auth_code: too many attempts for email={}", email);
+            return Ok(Err(LoginResult::TooManyAttempts));
+        }
+
+        let _ = self.app.db().increment_login_code_attempts(email).await;
+
+        let expected_hash = {
+            let mut hasher = Sha256::new();
+            hasher.update(code.as_bytes());
+            hex::encode(hasher.finalize())
+        };
+
+        if record.code_hash != expected_hash {
+            info!(
+                email = %key, attempt = record.attempts + 1, max_attempts = 5,
+                "verify_auth_code: wrong code for email={}", email
+            );
+            return Ok(Err(LoginResult::WrongCode));
+        }
+
+        let _ = self.app.db().delete_login_code(email).await;
+
+        let lookup = self
+            .app
+            .db()
+            .get_user_id_by_email(email)
+            .await
+            .and_then(|ids| db::at_most_one(ids, || format!("Multiple users share email {email}")));
+        let user_id = match lookup {
+            Ok(Some(id)) => id,
+            Ok(None) => {
+                warn!(email = %key, "verify_auth_code: user not found for email={}", email);
+                return Ok(Err(LoginResult::NoAccount));
+            }
+            Err(e) => {
+                warn!(email = %key, "DB error fetching user in verify_auth_code: {:#}", e);
+                return Err(LoginFailed);
+            }
+        };
+
+        match self.app.db().get_users(&[&user_id]).await {
+            Ok(users) => match users.into_iter().next().flatten() {
+                Some(user) if user.enabled => {}
+                _ => {
+                    info!(email = %key, "verify_auth_code: user disabled or missing id={}", user_id);
+                    return Ok(Err(LoginResult::NoAccount));
+                }
+            },
+            Err(e) => {
+                warn!(
+                    email = %key,
+                    "DB error checking user enabled in verify_auth_code: {:#}",
+                    e
+                );
+                return Err(LoginFailed);
+            }
+        }
+
+        match auth::issue_user_token(&*self.app, &user_id).await {
+            Ok(token) => {
+                info!(email = %key, user_id = %user_id, "Issued user token for user_id={}", user_id);
+                Ok(Ok(token))
+            }
+            Err(e) => {
+                warn!(email = %key, "Failed to issue user token: {:#}", e);
+                Err(LoginFailed)
+            }
+        }
     }
 }

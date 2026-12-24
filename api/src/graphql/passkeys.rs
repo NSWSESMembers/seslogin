@@ -10,6 +10,7 @@ use super::error::ApiError;
 use crate::app::{App, HasDb};
 use crate::auth::{self, AuthInfo};
 use crate::db::{self, PasskeyStore, UserStore};
+use crate::metrics::events::{self, Event, LoginMethod, LoginResult, LoginSite};
 
 /// Metadata for a stored passkey credential (never returns the private key material).
 #[derive(SimpleObject, Clone, Debug)]
@@ -163,13 +164,24 @@ impl<A: App + HasDb + Send + Sync + 'static> PasskeysMutation<A> {
         challenge_id: String,
         credential_json: String,
     ) -> Result<Option<String>> {
+        let note = |result| {
+            events::emit(Event::Login {
+                site: LoginSite::Admin,
+                method: LoginMethod::Passkey,
+                result,
+            })
+        };
         let webauthn = ctx.data_unchecked::<Arc<webauthn_rs::prelude::Webauthn>>();
         let Some(stored) =
             crate::passkey::verify_login(self.app.db(), webauthn, &challenge_id, &credential_json)
                 .await
-                .inspect_err(|e| info!("finish_passkey_login: passkey refused: {e:#}"))?
+                .inspect_err(|e| {
+                    info!("finish_passkey_login: passkey refused: {e:#}");
+                    note(LoginResult::PasskeyRefused);
+                })?
         else {
             info!("finish_passkey_login: passkey refused, unknown or its challenge expired");
+            note(LoginResult::PasskeyRefused);
             return Ok(None);
         };
         let cred_id_str = stored.id;
@@ -182,6 +194,7 @@ impl<A: App + HasDb + Send + Sync + 'static> PasskeysMutation<A> {
             db::PasskeyOwner::User(id) => id.clone(),
             db::PasskeyOwner::Member(_) => {
                 info!("finish_passkey_login: member passkey {}", cred_id_str);
+                note(LoginResult::NoAccount);
                 return Err(ApiError::forbidden(TALLY_PASSKEY_ON_ADMIN_LOGIN).into());
             }
         };
@@ -190,7 +203,8 @@ impl<A: App + HasDb + Send + Sync + 'static> PasskeysMutation<A> {
             .app
             .db()
             .get_users(&[&user_id])
-            .await?
+            .await
+            .inspect_err(|_| note(LoginResult::Error))?
             .into_iter()
             .next()
             .flatten()
@@ -201,11 +215,15 @@ impl<A: App + HasDb + Send + Sync + 'static> PasskeysMutation<A> {
                     "finish_passkey_login: user disabled or missing id={}",
                     user_id
                 );
+                note(LoginResult::NoAccount);
                 return Ok(None);
             }
         }
 
-        let token = auth::issue_user_token(&*self.app, &user_id).await?;
+        let token = auth::issue_user_token(&*self.app, &user_id)
+            .await
+            .inspect_err(|_| note(LoginResult::Error))?;
+        note(LoginResult::Success);
         info!(
             "Passkey login for user_id={} cred_id={}",
             user_id, cred_id_str

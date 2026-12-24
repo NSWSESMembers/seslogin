@@ -16,7 +16,7 @@ use super::events::Event;
 use super::exposition::labels;
 use super::stored::{
     API_COLD_STARTS, API_DYNAMODB_UNITS, API_REQUEST_DURATION, API_REQUESTS, INGESTED, Increments,
-    SIGN_INS, SIGN_OUTS, attendance_labels,
+    LOGINS_TOTAL, SIGN_INS, SIGN_OUTS, attendance_labels, login_labels,
 };
 use crate::cloudwatch_logs::{LogBatch, LogsEvent, decode};
 use crate::db;
@@ -159,6 +159,11 @@ fn count_event(event: &Event, increments: &mut Increments) {
             let labels = attendance_labels(&a.location_id, a.method, a.kind);
             increments.count(&SIGN_OUTS, labels, 1.0);
         }
+        Event::Login {
+            site,
+            method,
+            result,
+        } => increments.count(&LOGINS_TOTAL, login_labels(*site, *method, *result), 1.0),
     }
 }
 
@@ -166,6 +171,7 @@ fn count_event(event: &Event, increments: &mut Increments) {
 fn active_member(event: &Event) -> Option<&str> {
     match event {
         Event::SignIn(a) | Event::SignOut(a) => a.person_id.as_deref(),
+        Event::Login { .. } => None,
     }
 }
 

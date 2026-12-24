@@ -853,6 +853,7 @@ Every request needs the scrape token as a bearer token. The Lambda has only its 
 | `seslogin_sign_ins_total` | `location_id`, `method`, `kind` | Sign-ins. `method` is `kiosk` or `tally` |
 | `seslogin_sign_outs_total` | `location_id`, `method`, `kind` | Open sign-ins closed. `method` is `kiosk`, `tally`, `admin` or `edit_link` |
 | `seslogin_active_members` | `window` | Different members who signed themselves in or out in the last `5m`, `1h`, `8h`, `24h`, `7d` or `30d`. Not guests, nor what an admin did for a member |
+| `seslogin_logins_total` | `site`, `method`, `result` | Attempts to log in to the `admin` site, `tally` or `member_settings` with a `code` or `passkey`. `result` is `success` or why not: `no_code`, `code_expired`, `too_many_attempts`, `wrong_code`, `passkey_refused`, `no_account` or `error`. Kiosks don't log in; theirs are requests with `auth_rejected` |
 | `seslogin_kiosk_last_contact_timestamp_seconds` | `session_id`, `name`, `location_id`, `env` | When each working kiosk last checked in |
 | `seslogin_member_sync_last_success_timestamp_seconds` | `location_id` | When the unit's members last synced from SES |
 | `seslogin_queue_messages` | `queue`, `state` | Messages in the SQS queues and their dead-letter queues |
@@ -914,6 +915,8 @@ With a 60-second scrape, use ranges of at least 3 minutes. `increase()` can't se
 sum by (name) (seslogin_signed_in * on (location_id) group_left (name) seslogin_location_info)
 # Kiosk sign-ins in the last hour, by unit
 sum by (location_id) (increase(seslogin_sign_ins_total{method="kiosk"}[1h]))
+# Failed logins in the last hour, by why
+sum by (site, result) (increase(seslogin_logins_total{result!="success"}[1h])) > 0
 # Kiosks that haven't checked in for 30 minutes
 time() - seslogin_kiosk_last_contact_timestamp_seconds > 1800
 # Requests a minute, by result

@@ -36,6 +36,7 @@ use crate::auth::hash_token;
 use crate::clock::now_sec;
 use crate::db::{self, LoginCodeStore as _};
 use crate::mail::Handler as _;
+use crate::metrics::events::{self, LoginMethod, LoginResult, LoginSite};
 
 /// Token prefix, mirroring `slp_` (period links) and `slu_` (user tokens).
 pub const TOKEN_PREFIX: &str = "slms_";
@@ -252,28 +253,43 @@ pub async fn send_code<A: HasDb + HasMail>(app: &A, email: &str) -> Result<()> {
 /// wrong, expired or used-up code (or an email that no longer signs anyone in). A
 /// right code is used up; a wrong one counts towards [`MAX_ATTEMPTS`].
 pub async fn sign_in<H: db::Handler>(db: &H, email: &str, code: &str) -> Result<Option<String>> {
+    let outcome = check_code(db, email, code).await;
+    events::note_login(LoginSite::MemberSettings, LoginMethod::Code, &outcome);
+    Ok(outcome?.ok())
+}
+
+/// [`sign_in`], saying why a code was refused.
+async fn check_code<H: db::Handler>(
+    db: &H,
+    email: &str,
+    code: &str,
+) -> Result<Result<String, LoginResult>> {
     let key = db::email_key(email);
     let Some(record) = db.get_login_code(&key).await? else {
         info!(email = %key, "member settings: code refused, none outstanding");
-        return Ok(None);
+        return Ok(Err(LoginResult::NoCode));
     };
-    let now = now_sec();
-    if now >= record.expires_at || record.attempts >= MAX_ATTEMPTS {
+    let expired = now_sec() >= record.expires_at;
+    if expired || record.attempts >= MAX_ATTEMPTS {
         info!(email = %key, "member settings: code refused, expired or too many attempts");
         db.delete_login_code(&key).await?;
-        return Ok(None);
+        return Ok(Err(if expired {
+            LoginResult::CodeExpired
+        } else {
+            LoginResult::TooManyAttempts
+        }));
     }
     db.increment_login_code_attempts(&key).await?;
     if record.code_hash != code_hash(code) {
         info!(email = %key, attempt = record.attempts + 1, "member settings: code refused, wrong");
-        return Ok(None);
+        return Ok(Err(LoginResult::WrongCode));
     }
     db.delete_login_code(&key).await?;
     let Some(person) = identify(db, email).await? else {
-        return Ok(None);
+        return Ok(Err(LoginResult::NoAccount));
     };
     info!(email = %key, person_id = %person.id, "member settings: signed in with a code");
-    Ok(Some(issue_token(db, &person.id, SIGN_IN_LIFETIME_S).await?))
+    Ok(Ok(issue_token(db, &person.id, SIGN_IN_LIFETIME_S).await?))
 }
 
 #[cfg(test)]

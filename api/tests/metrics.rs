@@ -276,7 +276,7 @@ fn attendance(event: &str, method: &str, person_id: Option<&str>) -> serde_json:
 }
 
 #[tokio::test]
-async fn sign_ins_count_and_each_member_is_active_once() {
+async fn events_count_and_each_member_is_active_once() {
     let app = fake_app();
     let event = logs_event(
         "seslogin-api",
@@ -286,6 +286,10 @@ async fn sign_ins_count_and_each_member_is_active_once() {
             attendance("sign_in", "tally", Some("bob")),
             attendance("sign_in", "kiosk", Some("guest")),
             attendance("sign_out", "admin", None),
+            json!({
+                "log_type": "metric", "event": "login", "site": "member_settings",
+                "method": "code", "result": "wrong_code",
+            }),
         ],
     );
     ingest::ingest(&app.db, &event).await.unwrap();
@@ -304,6 +308,9 @@ async fn sign_ins_count_and_each_member_is_active_once() {
         format!(r#"seslogin_sign_outs_total{{kind="member",{unit},method="admin"}} 1"#),
         // Shown before the first, so that the first counts.
         format!(r#"seslogin_sign_outs_total{{kind="guest",{unit},method="kiosk"}} 0"#),
+        r#"seslogin_logins_total{method="code",result="wrong_code",site="member_settings"} 1"#
+            .to_string(),
+        r#"seslogin_logins_total{method="passkey",result="success",site="admin"} 0"#.to_string(),
         r#"seslogin_active_members{window="5m"} 2"#.to_string(),
         r#"seslogin_active_members{window="1h"} 2"#.to_string(),
         r#"seslogin_active_members{window="8h"} 3"#.to_string(),
