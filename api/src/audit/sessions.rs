@@ -41,7 +41,7 @@ pub(super) fn session_fields(s: &Session) -> Fields {
 /// Absent when off, as the attribute is, so a kiosk that never had alerts set doesn't
 /// diff against one turned off again.
 fn offline_flag(enabled: bool) -> Option<serde_json::Value> {
-    enabled.then(|| serde_json::Value::Bool(true))
+    enabled.then_some(serde_json::Value::Bool(true))
 }
 
 pub(super) fn session_create_changes(s: &Session) -> Vec<AuditFieldChange> {
