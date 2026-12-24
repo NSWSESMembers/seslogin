@@ -841,6 +841,62 @@ Every request is logged to CloudWatch, but only the lines with `sampled` true go
 
 In Logs Insights: `filter log_type = "api_request" | stats count(*), pct(latency_ms, 95) by operation_name`.
 
+## Metrics (Prometheus)
+
+`seslogin-metrics` (`src/metrics.rs`) serves `/metrics` for Prometheus to scrape over a Function URL. It is a pull because the Prometheus server is on a private network that accepts no inbound connections. It covers the production tables, so prod, preprod and qa together, and never test.
+
+Every request needs the scrape token as a bearer token. The Lambda has only its SHA-256 (`METRICS_TOKEN_SHA256`, Terraform's `metrics_token_sha256`), and with none set it refuses everyone. Its IAM role can only read the few tables and queues it reports on.
+
+| Metric | Labels | What it is |
+| --- | --- | --- |
+| `seslogin_signed_in` | `location_id`, `kind`, `age` | People signed in now. `kind` is `member` or `guest`; `age` is `under_12h` or `over_12h`, the latter having probably forgotten to sign out |
+| `seslogin_kiosk_last_contact_timestamp_seconds` | `session_id`, `name`, `location_id`, `env` | When each working kiosk last checked in |
+| `seslogin_member_sync_last_success_timestamp_seconds` | `location_id` | When the unit's members last synced from SES |
+| `seslogin_queue_messages` | `queue`, `state` | Messages in the SQS queues and their dead-letter queues |
+| `seslogin_location_info` | `location_id`, `name` | Always 1: joins a unit's name onto the others |
+| `seslogin_collector_success` | `collector` | 0 for a part of the scrape that couldn't be read, whose metrics are then missing |
+| `seslogin_metrics_build_info` | `revision` | Always 1 |
+
+No label may identify a person: unit and kiosk names are fine, a member's, user's or guest's name, email or ID is not.
+
+To see what would be served from the database `DB_PREFIX` names (it only reads):
+
+```bash
+cargo run --bin metrics
+```
+
+### Prometheus configuration
+
+```yaml
+scrape_configs:
+  - job_name: seslogin
+    scheme: https
+    scrape_interval: 60s
+    scrape_timeout: 30s
+    authorization:
+      credentials_file: /etc/prometheus/seslogin_token
+    static_configs:
+      - targets: ["<host of terraform output metrics_function_url>"]
+```
+
+To make or change the token, put a new one in that file with no trailing newline, set its hash in `terraform.tfvars` and apply:
+
+```bash
+openssl rand -hex 32 | tr -d '\n' > seslogin_token
+shasum -a 256 < seslogin_token   # metrics_token_sha256
+```
+
+### Useful queries
+
+```promql
+# People signed in, by unit name
+sum by (name) (seslogin_signed_in * on (location_id) group_left (name) seslogin_location_info)
+# Kiosks that haven't checked in for 30 minutes
+time() - seslogin_kiosk_last_contact_timestamp_seconds > 1800
+# Work that failed for good
+seslogin_queue_messages{queue=~".*-dlq", state="visible"} > 0
+```
+
 ## Audit log
 
 Every business write (people, periods, kiosk sessions, users, locations, categories, API tokens, passkeys, OAuth grants, …) is recorded in the `{DB_PREFIX}_audit_log` DynamoDB table: who did it, which location(s) it touched, and which fields changed from what to what. The table is defined in `infra/dynamodb*.tf` and documented in `SCHEMA.md`; it must exist (`terraform apply`) for entries to land. It is read through GraphQL (below); there is no UI for it yet.

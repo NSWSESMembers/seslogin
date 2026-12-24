@@ -72,3 +72,8 @@ output "prod_cloudfront_distribution_id" {
   description = "CloudFront distribution ID for seslogin.com / new.seslogin.com"
   value       = aws_cloudfront_distribution.prod.id
 }
+
+output "metrics_function_url" {
+  description = "Where Prometheus scrapes: this, plus `metrics` (api/README.md, \"Metrics\")"
+  value       = aws_lambda_function_url.metrics.function_url
+}

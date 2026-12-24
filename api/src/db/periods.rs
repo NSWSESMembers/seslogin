@@ -157,6 +157,11 @@ pub trait PeriodStore: Sync {
         id: &str,
         change: PeriodUpdateShape<'_>,
     ) -> impl Future<Output = Result<u64>> + Send;
+    /// Every open (not signed out), non-deleted period at every location: who is signed in
+    /// now. Reads the sparse `location_open` index, which holds only these, so it costs
+    /// what is open and not what the table holds. A row that can't be read is an `Err` in
+    /// the list rather than failing it.
+    fn list_open_periods(&self) -> impl Future<Output = Result<Vec<Result<Period>>>> + Send;
     fn scan_periods(
         &self,
         cursor: Option<ScanCursor>,

@@ -72,6 +72,9 @@ impl db::PeriodStore for Handler {
     ) -> db::Result<u64> {
         Self::unsupported()
     }
+    async fn list_open_periods(&self) -> db::Result<Vec<db::Result<Period>>> {
+        Self::unsupported()
+    }
     async fn scan_periods(
         &self,
         _cursor: Option<db::ScanCursor>,

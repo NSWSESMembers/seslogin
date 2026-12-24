@@ -225,6 +225,17 @@ impl db::PeriodStore for FakeDb {
         period.version += 1;
         Ok(period.version)
     }
+    async fn list_open_periods(&self) -> db::Result<Vec<db::Result<db::Period>>> {
+        Ok(self
+            .periods
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|p| p.end_time.is_none() && p.deleted.is_none())
+            .cloned()
+            .map(Ok)
+            .collect())
+    }
     async fn scan_periods(
         &self,
         _cursor: Option<db::ScanCursor>,

@@ -34,7 +34,7 @@ jobs:
 
       - name: Build worker lambdas
         working-directory: ./api
-        run: cargo lambda build --release --bin sync-members-lambda --bin dispatcher-lambda --bin checker-lambda --bin nitc-export-lambda --bin activity-summary-lambda --bin sync-locations-lambda --bin sync-directory-lambda --bin badge-nightly-lambda --bin badge-digest-lambda --bin change-digest-lambda --bin badge-congrats-lambda --bin honeycomb-lambda --bin open-period-notice-lambda --bin kiosk-offline-lambda
+        run: cargo lambda build --release --bin sync-members-lambda --bin dispatcher-lambda --bin checker-lambda --bin nitc-export-lambda --bin activity-summary-lambda --bin sync-locations-lambda --bin sync-directory-lambda --bin badge-nightly-lambda --bin badge-digest-lambda --bin change-digest-lambda --bin badge-congrats-lambda --bin honeycomb-lambda --bin open-period-notice-lambda --bin kiosk-offline-lambda --bin metrics-lambda
 
       - name: Configure AWS credentials (OIDC)
         uses: aws-actions/configure-aws-credentials@v4
@@ -61,3 +61,4 @@ jobs:
           cargo lambda deploy --binary-name honeycomb-lambda        seslogin-honeycomb
           cargo lambda deploy --binary-name open-period-notice-lambda seslogin-open-period-notice
           cargo lambda deploy --binary-name kiosk-offline-lambda    seslogin-kiosk-offline
+          cargo lambda deploy --binary-name metrics-lambda          seslogin-metrics

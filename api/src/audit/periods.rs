@@ -259,6 +259,9 @@ impl<D: db::Handler> db::PeriodStore for AuditingHandler<D> {
     ) -> db::Result<Vec<Option<Period>>> {
         self.inner.get_periods(ids).await
     }
+    async fn list_open_periods(&self) -> db::Result<Vec<db::Result<Period>>> {
+        self.inner.list_open_periods().await
+    }
     async fn scan_periods(
         &self,
         cursor: Option<db::ScanCursor>,

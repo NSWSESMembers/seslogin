@@ -9,8 +9,9 @@ use crate::db::{self, Error, Period, new_id};
 use crate::request_metrics::DdbCallKind as CapKind;
 
 use super::{
-    Handler, HydrationError, Item, hydrate_items, is_conditional_check_failed, map_update_err,
-    page_scan_direction, parse_new_version, record_capacity, sdk_err_msg,
+    Handler, HydrationError, Item, hydrate_items, hydrate_items_lenient,
+    is_conditional_check_failed, map_update_err, page_scan_direction, parse_new_version,
+    record_capacity, sdk_err_msg,
 };
 
 impl TryInto<Period> for Item {
@@ -827,6 +828,32 @@ impl db::PeriodStore for Handler {
         };
 
         Ok(new_version)
+    }
+    async fn list_open_periods(&self) -> db::Result<Vec<db::Result<Period>>> {
+        let mut periods = Vec::new();
+        let mut exclusive_start_key = None;
+        loop {
+            let resp = self
+                .client
+                .scan()
+                .table_name(self.table_name("period"))
+                .index_name("location_open-start_time-index")
+                .set_exclusive_start_key(exclusive_start_key.take())
+                .return_consumed_capacity(ReturnConsumedCapacity::Total)
+                .send()
+                .await
+                .map_err(|e| Error::Infrastructure(sdk_err_msg(e)))?;
+            record_capacity("list_open_periods", resp.consumed_capacity(), CapKind::Read);
+            periods.extend(
+                hydrate_items_lenient(resp.items)
+                    .into_iter()
+                    .map(|row| row.map_err(db::Error::from)),
+            );
+            exclusive_start_key = resp.last_evaluated_key;
+            if exclusive_start_key.is_none() {
+                return Ok(periods);
+            }
+        }
     }
     async fn scan_periods(
         &self,

@@ -136,3 +136,14 @@ variable "db_prefix_test" {
   default     = "seslogin_test"
 }
 
+
+variable "metrics_token_sha256" {
+  description = "Hex SHA-256 of the bearer token Prometheus scrapes seslogin-metrics with (metrics.tf): `printf %s \"$TOKEN\" | shasum -a 256`. The token itself stays with Prometheus. Empty closes the endpoint."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = can(regex("^([0-9a-f]{64})?$", var.metrics_token_sha256))
+    error_message = "Must be 64 lowercase hex digits (the token's SHA-256, not the token), or empty."
+  }
+}
