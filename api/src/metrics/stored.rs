@@ -7,12 +7,14 @@ use anyhow::{Context as _, Result, bail};
 
 use super::active;
 use super::events::{
-    Kind as PersonKind, LOGINS, LoginMethod, LoginResult, LoginSite, Method, SendResult, label,
+    JobResult, Kind as PersonKind, LOGINS, LoginMethod, LoginResult, LoginSite, Method,
+    NitcOutcome, NitcStage, SendResult, label,
 };
 use super::exposition::{Exposition, Histogram, Kind, Labels, Metric, labels};
 use super::live::collected;
 use super::ses_events;
 use crate::db::{self, MetricIncrement, MetricRow, MetricValues};
+use crate::job::Job as _;
 use crate::mail::EmailKind;
 
 pub(super) static API_REQUESTS: Metric = Metric::counter(
@@ -56,6 +58,22 @@ pub(super) static EMAIL_EVENTS: Metric = Metric::counter(
     "seslogin_email_events_total",
     "What happened to emails SES accepted, by type: delivered (to the receiving server, though maybe to junk), bounced (for good), soft_bounced, complained (marked as spam), rejected, delayed or rendering_failed. One email can have several.",
 );
+pub(super) static JOB_RUNS: Metric = Metric::counter(
+    "seslogin_job_runs_total",
+    "Runs of each worker job's Lambda, by result (success or failed). One that timed out isn't counted. A queue consumer runs once per message.",
+);
+pub(super) static JOB_SECONDS: Metric = Metric::counter(
+    "seslogin_job_run_seconds_total",
+    "Time each worker job has spent running.",
+);
+static JOB_LAST_SUCCESS: Metric = Metric::gauge(
+    "seslogin_job_last_success_timestamp_seconds",
+    "When each worker job last succeeded.",
+);
+pub(super) static NITC_EXPORTS: Metric = Metric::counter(
+    "seslogin_nitc_exports_total",
+    "Queued NITC exports worked on. `stage` is period (assigning one to its NITC event) or event (sending that to SES, whose outcome synced is one reaching SES). A failed one is retried, and counted each time.",
+);
 static INGESTED_LAST: Metric = Metric::gauge(
     "seslogin_ingested_last_event_timestamp_seconds",
     "When the newest event counted from each log group happened. Old while the API is busy means the pipeline is broken.",
@@ -72,7 +90,28 @@ static STORED: &[&Metric] = &[
     &LOGINS_TOTAL,
     &EMAILS,
     &EMAIL_EVENTS,
+    &JOB_RUNS,
+    &JOB_SECONDS,
+    &NITC_EXPORTS,
     &INGESTED,
+];
+
+/// Every worker job, shown in the label `worker`: Prometheus has a `job` label of its own.
+/// Each one's Lambda is also in `infra/metrics.tf`'s list.
+const JOBS: &[&str] = &[
+    crate::activity_summary::SummaryJob::NAME,
+    crate::badge_congrats::CongratsJob::NAME,
+    crate::badge_digest::DigestJob::NAME,
+    crate::badge_nightly::NightlyJob::NAME,
+    crate::change_digest_job::ChangeDigestJob::NAME,
+    crate::checker::CheckerJob::NAME,
+    crate::dispatcher::DispatcherJob::NAME,
+    crate::directory_sync::DirectoryJob::NAME,
+    crate::kiosk_offline::OfflineJob::NAME,
+    crate::location_sync::LocationJob::NAME,
+    crate::member_sync_job::MemberSyncJob::NAME,
+    crate::nitc_export_job::NitcExportJob::NAME,
+    crate::open_period_notice::NoticeJob::NAME,
 ];
 
 /// A counter's one value.
@@ -151,6 +190,14 @@ pub(super) fn email_event_labels(kind: &str, outcome: &str) -> Labels {
     labels(&[("type", kind), ("event", outcome)])
 }
 
+pub(super) fn job_labels(job: &str, result: JobResult) -> Labels {
+    labels(&[("worker", job), ("result", &label(result))])
+}
+
+pub(super) fn nitc_labels(stage: NitcStage, outcome: NitcOutcome) -> Labels {
+    labels(&[("stage", &label(stage)), ("outcome", &label(outcome))])
+}
+
 /// Add every stored metric to `out`. Series known in advance, such as every login result
 /// and the kiosk sign-ins of each unit with a working kiosk, are there from the start, at
 /// 0, so that the first one counts.
@@ -176,6 +223,16 @@ pub async fn collect<D: db::MetricStore>(
         }
         for outcome in ses_events::OUTCOMES {
             out.zero(&EMAIL_EVENTS, email_event_labels(&label(*kind), outcome));
+        }
+    }
+    for job in JOBS {
+        for result in [JobResult::Success, JobResult::Failed] {
+            out.zero(&JOB_RUNS, job_labels(job, result));
+        }
+    }
+    for stage in [NitcStage::Period, NitcStage::Event] {
+        for outcome in stage.outcomes() {
+            out.zero(&NITC_EXPORTS, nitc_labels(stage, *outcome));
         }
     }
     for location_id in kiosk_units {
@@ -205,6 +262,16 @@ fn show(row: MetricRow, out: &mut Exposition) -> Result<()> {
         out.set(
             &INGESTED_LAST,
             labels(&[("source", source)]),
+            row.last_event_at as f64,
+        );
+    }
+    if metric.name == JOB_RUNS.name
+        && let Some(job) = row.labels.get("worker")
+        && row.labels == job_labels(job, JobResult::Success)
+    {
+        out.set(
+            &JOB_LAST_SUCCESS,
+            labels(&[("worker", job)]),
             row.last_event_at as f64,
         );
     }
@@ -255,5 +322,32 @@ mod tests {
         let names: std::collections::BTreeSet<_> = STORED.iter().map(|m| m.name).collect();
         assert_eq!(names.len(), STORED.len());
         assert!(STORED.iter().all(|m| m.kind != Kind::Gauge));
+    }
+
+    /// A new job is counted only if its Lambda's log group is subscribed to, and shown
+    /// before its first run only if it is in the list.
+    #[test]
+    fn every_job_is_listed_here_and_in_terraform() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut jobs = 0;
+        for entry in std::fs::read_dir(root.join("src")).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_file() && path.file_name().unwrap() != "job.rs" {
+                let source = std::fs::read_to_string(&path).unwrap();
+                jobs += source
+                    .lines()
+                    .filter(|l| l.starts_with("impl Job for "))
+                    .count();
+            }
+        }
+        assert_eq!(jobs, JOBS.len());
+        let terraform = std::fs::read_to_string(root.join("../infra/metrics.tf")).unwrap();
+        for job in JOBS {
+            let lambda = format!(
+                "aws_lambda_function.{}.function_name,",
+                job.replace('-', "_")
+            );
+            assert!(terraform.contains(&lambda), "{lambda}");
+        }
     }
 }

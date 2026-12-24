@@ -42,6 +42,7 @@ use serde_json::{Value, json};
 
 use crate::audit::{self, AuditContext};
 use crate::dynamodb;
+use crate::metrics::events::{self, Event, JobResult};
 use crate::request_metrics::{self, RequestMetrics};
 
 /// Whether a run may write (and send) or only reports what it would do.
@@ -226,13 +227,30 @@ pub async fn lambda_main<J: Job>() -> Result<(), lambda_runtime::Error> {
     lambda_runtime::tracing::init_default_subscriber();
     lambda_runtime::run(lambda_runtime::service_fn(
         |event: lambda_runtime::LambdaEvent<Value>| async move {
-            let args = J::lambda_args(&event.payload)?;
-            let ctx = JobContext::from_env(J::lambda_mode(), Runner::Lambda);
-            let output = execute::<J>(&ctx, args).await?;
-            Ok::<Value, lambda_runtime::Error>(J::lambda_response(&output))
+            Ok::<Value, lambda_runtime::Error>(invoke::<J>(&event.payload).await?)
         },
     ))
     .await
+}
+
+/// One invocation of `J`'s Lambda, counted in the metrics whichever way it ends.
+async fn invoke<J: Job>(event: &Value) -> Result<Value> {
+    let started = std::time::Instant::now();
+    let result = async {
+        let args = J::lambda_args(event)?;
+        let ctx = JobContext::from_env(J::lambda_mode(), Runner::Lambda);
+        execute::<J>(&ctx, args).await
+    }
+    .await;
+    events::emit(Event::JobRun {
+        job: J::NAME.to_owned(),
+        result: match result {
+            Ok(_) => JobResult::Success,
+            Err(_) => JobResult::Failed,
+        },
+        seconds: started.elapsed().as_secs_f64(),
+    });
+    Ok(J::lambda_response(&result?))
 }
 
 #[cfg(test)]
@@ -341,5 +359,42 @@ mod tests {
                 (Mode::DryRun, actor, true, true),
             ]
         );
+    }
+
+    /// Reads whether to fail from its event.
+    struct EventJob;
+
+    impl Job for EventJob {
+        const NAME: &'static str = "event-job";
+        const ABOUT: &'static str = "";
+        const APPLY_HELP: &'static str = "";
+        type Args = FakeArgs;
+        type Output = ();
+
+        fn lambda_args(event: &Value) -> Result<FakeArgs> {
+            let fail = event["fail"].as_bool().context("no `fail` in the event")?;
+            Ok(FakeArgs { only: None, fail })
+        }
+
+        async fn run(_ctx: &JobContext, args: FakeArgs) -> Result<()> {
+            anyhow::ensure!(!args.fail, "failed on purpose");
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn an_invocation_is_counted_however_it_ends() {
+        for (event, expected) in [
+            (json!({"fail": false}), JobResult::Success),
+            (json!({"fail": true}), JobResult::Failed),
+            (json!({}), JobResult::Failed),
+        ] {
+            let (result, events) = events::capture(invoke::<EventJob>(&event)).await;
+            assert_eq!(result.is_ok(), expected == JobResult::Success);
+            let [Event::JobRun { job, result, .. }] = events.as_slice() else {
+                panic!("{events:?}");
+            };
+            assert_eq!((job.as_str(), *result), ("event-job", expected));
+        }
     }
 }

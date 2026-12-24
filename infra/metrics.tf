@@ -24,13 +24,20 @@ locals {
     aws_lambda_function.qa_api.function_name,
     aws_lambda_function.preprod_api.function_name,
     aws_lambda_function.api.function_name,
-    # The worker Lambdas that send email.
+    # Every worker job (api/src/job.rs).
     aws_lambda_function.activity_summary.function_name,
     aws_lambda_function.badge_congrats.function_name,
     aws_lambda_function.badge_digest.function_name,
+    aws_lambda_function.badge_nightly.function_name,
     aws_lambda_function.change_digest.function_name,
+    aws_lambda_function.checker.function_name,
+    aws_lambda_function.dispatcher.function_name,
     aws_lambda_function.kiosk_offline.function_name,
+    aws_lambda_function.nitc_export.function_name,
     aws_lambda_function.open_period_notice.function_name,
+    aws_lambda_function.sync_directory.function_name,
+    aws_lambda_function.sync_locations.function_name,
+    aws_lambda_function.sync_members.function_name,
   ]
 }
 

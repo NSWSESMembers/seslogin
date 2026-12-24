@@ -10,6 +10,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::job::{Job, JobContext, Runner};
+use crate::metrics::events::{self, Event, NitcOutcome, NitcStage};
 use crate::nitc_export::{self, EventSyncOutcome, NitcConfig, PeriodAssignOutcome};
 use crate::{request_metrics, sqs};
 
@@ -228,6 +229,14 @@ impl Job for NitcExportJob {
     }
 }
 
+/// Count one export towards the metrics.
+fn note_export<T>(stage: NitcStage, result: &Result<T>, outcome: impl Fn(&T) -> NitcOutcome) {
+    events::emit(Event::NitcExport {
+        stage,
+        outcome: result.as_ref().map_or(NitcOutcome::Failed, outcome),
+    });
+}
+
 /// One queued export, answered with the JSON the Lambda returns.
 async fn run_message<D: crate::db::Handler>(
     command: NitcCommand,
@@ -236,7 +245,14 @@ async fn run_message<D: crate::db::Handler>(
 ) -> Result<Value> {
     match command {
         NitcCommand::AssignPeriod { period_id } => {
-            let outcome = nitc_export::assign_period(&period_id, config, clients).await?;
+            let outcome = nitc_export::assign_period(&period_id, config, clients).await;
+            note_export(NitcStage::Period, &outcome, |outcome| match outcome {
+                PeriodAssignOutcome::Assigned(_) => NitcOutcome::Assigned,
+                PeriodAssignOutcome::Detached(_) => NitcOutcome::Detached,
+                PeriodAssignOutcome::Skipped(_) => NitcOutcome::Skipped,
+                PeriodAssignOutcome::AlreadySynced => NitcOutcome::AlreadySynced,
+            });
+            let outcome = outcome?;
             Ok(json!({
                 "ok": true,
                 "type": "period_export",
@@ -245,7 +261,15 @@ async fn run_message<D: crate::db::Handler>(
             }))
         }
         NitcCommand::SyncEvent { event_id, version } => {
-            let outcome = nitc_export::sync_nitc_event(&event_id, version, config, clients).await?;
+            let outcome = nitc_export::sync_nitc_event(&event_id, version, config, clients).await;
+            note_export(NitcStage::Event, &outcome, |outcome| match outcome {
+                EventSyncOutcome::Synced(_) => NitcOutcome::Synced,
+                EventSyncOutcome::Stale => NitcOutcome::Stale,
+                EventSyncOutcome::AlreadySynced => NitcOutcome::AlreadySynced,
+                EventSyncOutcome::NoLivePeriods => NitcOutcome::NoLivePeriods,
+                EventSyncOutcome::Skipped(_) => NitcOutcome::Skipped,
+            });
+            let outcome = outcome?;
             Ok(json!({
                 "ok": true,
                 "type": "event_export",

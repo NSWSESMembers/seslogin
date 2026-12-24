@@ -856,6 +856,10 @@ Every request needs the scrape token as a bearer token. The Lambda has only its 
 | `seslogin_logins_total` | `site`, `method`, `result` | Attempts to log in to the `admin` site, `tally` or `member_settings` with a `code` or `passkey`. `result` is `success` or why not: `no_code`, `code_expired`, `too_many_attempts`, `wrong_code`, `passkey_refused`, `no_account` or `error`. Kiosks don't log in; theirs are requests with `auth_rejected` |
 | `seslogin_emails_total` | `type`, `result` | Emails handed to Amazon SES, by type (`mail::EmailKind`); `result` is `accepted` or `failed` |
 | `seslogin_email_events_total` | `type`, `event` | What became of them: `delivered` (to the receiving server, though maybe to junk), `bounced`, `soft_bounced`, `complained`, `rejected`, `delayed` or `rendering_failed` |
+| `seslogin_nitc_exports_total` | `stage`, `outcome` | Queued NITC exports worked on. `stage` is `period` (assigning one to its NITC event) or `event` (sending that to SES, where `synced` is one that reached it). `failed` ones are retried and counted each time |
+| `seslogin_job_runs_total` | `worker`, `result` | Runs of each worker job's Lambda; a queue consumer's is one message. A run that times out isn't counted, so watch the last success too |
+| `seslogin_job_run_seconds_total` | `worker` | Time spent running |
+| `seslogin_job_last_success_timestamp_seconds` | `worker` | When the job last succeeded |
 | `seslogin_kiosk_last_contact_timestamp_seconds` | `session_id`, `name`, `location_id`, `env` | When each working kiosk last checked in |
 | `seslogin_member_sync_last_success_timestamp_seconds` | `location_id` | When the unit's members last synced from SES |
 | `seslogin_queue_messages` | `queue`, `state` | Messages in the SQS queues and their dead-letter queues |
@@ -931,6 +935,28 @@ sum(rate(seslogin_api_requests_total{result="server_error"}[5m])) / sum(rate(ses
 histogram_quantile(0.95, sum by (le, operation) (rate(seslogin_api_request_duration_seconds_bucket[5m])))
 # Work that failed for good
 seslogin_queue_messages{queue=~".*-dlq", state="visible"} > 0
+```
+
+### Suggested alerts
+
+```yaml
+groups:
+  - name: seslogin
+    rules:
+      - alert: SesloginMetricsDown
+        expr: up{job="seslogin"} == 0 or seslogin_collector_success == 0
+        for: 10m
+      - alert: SesloginIngestStalled
+        # A kiosk polls all day, so prod's API is never quiet this long.
+        expr: time() - seslogin_ingested_last_event_timestamp_seconds{source="seslogin-api"} > 1800
+      - alert: SesloginServerErrors
+        expr: sum by (service) (increase(seslogin_api_requests_total{result="server_error"}[10m])) > 5
+      - alert: SesloginDeadLetters
+        expr: seslogin_queue_messages{queue=~".*-dlq", state="visible"} > 0
+      - alert: SesloginJobFailed
+        expr: sum by (worker) (increase(seslogin_job_runs_total{result="failed"}[1h])) > 0
+      - alert: SesloginLoginCodesFailing
+        expr: increase(seslogin_emails_total{type=~"login_code|tally_code", result="failed"}[15m]) > 0
 ```
 
 ## Audit log

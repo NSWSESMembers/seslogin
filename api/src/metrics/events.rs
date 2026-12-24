@@ -31,6 +31,63 @@ pub enum Event {
         kind: EmailKind,
         result: SendResult,
     },
+    /// A worker job's Lambda finished ([`crate::job`]). One that timed out, or was killed,
+    /// logs nothing.
+    JobRun {
+        job: String,
+        result: JobResult,
+        seconds: f64,
+    },
+    /// A queued NITC export was worked on. A failed one is retried, so can be several.
+    NitcExport {
+        stage: NitcStage,
+        outcome: NitcOutcome,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JobResult {
+    Success,
+    Failed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NitcStage {
+    /// Assigning a period to its NITC event.
+    Period,
+    /// Sending an event to SES.
+    Event,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NitcOutcome {
+    /// The period is on its event, which is to be sent.
+    Assigned,
+    /// The period no longer qualifies, and was taken off its event.
+    Detached,
+    /// The event was sent to SES.
+    Synced,
+    AlreadySynced,
+    /// A newer change to the event is queued behind this one.
+    Stale,
+    NoLivePeriods,
+    /// It doesn't qualify for export, as most periods don't.
+    Skipped,
+    Failed,
+}
+
+impl NitcStage {
+    /// The outcomes this stage can have.
+    pub(super) fn outcomes(self) -> &'static [NitcOutcome] {
+        use NitcOutcome::*;
+        match self {
+            Self::Period => &[Assigned, Detached, AlreadySynced, Skipped, Failed],
+            Self::Event => &[Synced, AlreadySynced, Stale, NoLivePeriods, Skipped, Failed],
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

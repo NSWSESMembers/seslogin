@@ -294,6 +294,18 @@ async fn events_count_and_each_member_is_active_once() {
                 "log_type": "metric", "event": "login", "site": "member_settings",
                 "method": "code", "result": "wrong_code",
             }),
+            json!({
+                "log_type": "metric", "event": "job_run", "job": "checker",
+                "result": "success", "seconds": 1.25,
+            }),
+            json!({
+                "log_type": "metric", "event": "job_run", "job": "dispatcher",
+                "result": "failed", "seconds": 2.0,
+            }),
+            json!({
+                "log_type": "metric", "event": "nitc_export", "stage": "event",
+                "outcome": "synced",
+            }),
         ],
     );
     ingest::ingest(&app.db, &event).await.unwrap();
@@ -315,6 +327,13 @@ async fn events_count_and_each_member_is_active_once() {
         r#"seslogin_logins_total{method="code",result="wrong_code",site="member_settings"} 1"#
             .to_string(),
         r#"seslogin_logins_total{method="passkey",result="success",site="admin"} 0"#.to_string(),
+        r#"seslogin_job_runs_total{result="success",worker="checker"} 1"#.to_string(),
+        r#"seslogin_job_runs_total{result="failed",worker="dispatcher"} 1"#.to_string(),
+        r#"seslogin_job_runs_total{result="failed",worker="nitc-export"} 0"#.to_string(),
+        r#"seslogin_job_run_seconds_total{worker="checker"} 1.25"#.to_string(),
+        format!(r#"seslogin_job_last_success_timestamp_seconds{{worker="checker"}} {NOW}"#),
+        r#"seslogin_nitc_exports_total{outcome="synced",stage="event"} 1"#.to_string(),
+        r#"seslogin_nitc_exports_total{outcome="assigned",stage="period"} 0"#.to_string(),
         r#"seslogin_active_members{window="5m"} 2"#.to_string(),
         r#"seslogin_active_members{window="1h"} 2"#.to_string(),
         r#"seslogin_active_members{window="8h"} 3"#.to_string(),
@@ -322,6 +341,8 @@ async fn events_count_and_each_member_is_active_once() {
     ] {
         assert_line(&text, &line);
     }
+    // Not a success, so no time for one.
+    assert!(!text.contains(r#"last_success_timestamp_seconds{worker="dispatcher"}"#));
     assert!(!text.contains("alice") && !text.contains("bob"), "{text}");
 }
 

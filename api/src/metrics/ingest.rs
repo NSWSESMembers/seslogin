@@ -17,8 +17,8 @@ use super::exposition::labels;
 use super::ses_events::{self, SesEvent};
 use super::stored::{
     API_COLD_STARTS, API_DYNAMODB_UNITS, API_REQUEST_DURATION, API_REQUESTS, EMAIL_EVENTS, EMAILS,
-    INGESTED, Increments, LOGINS_TOTAL, SIGN_INS, SIGN_OUTS, attendance_labels, email_event_labels,
-    email_labels, login_labels,
+    INGESTED, Increments, JOB_RUNS, JOB_SECONDS, LOGINS_TOTAL, NITC_EXPORTS, SIGN_INS, SIGN_OUTS,
+    attendance_labels, email_event_labels, email_labels, job_labels, login_labels, nitc_labels,
 };
 use crate::cloudwatch_logs::{LogBatch, LogLine, LogsEvent, decode};
 use crate::db;
@@ -169,6 +169,17 @@ fn count_event(event: &Event, increments: &mut Increments) {
         Event::Email { kind, result } => {
             increments.count(&EMAILS, email_labels(*kind, *result), 1.0);
         }
+        Event::JobRun {
+            job,
+            result,
+            seconds,
+        } => {
+            increments.count(&JOB_RUNS, job_labels(job, *result), 1.0);
+            increments.count(&JOB_SECONDS, labels(&[("worker", job)]), *seconds);
+        }
+        Event::NitcExport { stage, outcome } => {
+            increments.count(&NITC_EXPORTS, nitc_labels(*stage, *outcome), 1.0);
+        }
     }
 }
 
@@ -176,7 +187,10 @@ fn count_event(event: &Event, increments: &mut Increments) {
 fn active_member(event: &Event) -> Option<&str> {
     match event {
         Event::SignIn(a) | Event::SignOut(a) => a.person_id.as_deref(),
-        Event::Login { .. } | Event::Email { .. } => None,
+        Event::Login { .. }
+        | Event::Email { .. }
+        | Event::JobRun { .. }
+        | Event::NitcExport { .. } => None,
     }
 }
 
