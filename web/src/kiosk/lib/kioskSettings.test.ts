@@ -10,6 +10,15 @@ beforeEach(() => {
 });
 
 describe("kioskSettings", () => {
+  it("leaves the admin site's settings in the same browser alone", () => {
+    const adminSettings = JSON.stringify({ theme: "dark" });
+    localStorage.setItem("appSettings", adminSettings);
+    expect(readAppSettings("default")).toEqual({});
+    markKeyEnrolled("default");
+    expect(readAppSettings("default")).toEqual({ authMode: "key" });
+    expect(localStorage.getItem("appSettings")).toBe(adminSettings);
+  });
+
   it("records key mode, keeping the other settings", () => {
     localStorage.setItem("kiosk_lobby", JSON.stringify({ other: "kept" }));
     markKeyEnrolled("lobby");

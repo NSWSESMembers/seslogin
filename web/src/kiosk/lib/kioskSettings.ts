@@ -1,4 +1,3 @@
-const OLD_SETTINGS_KEY = "appSettings";
 const SETTINGS_PREFIX = "kiosk_";
 
 export type AppSettingsStorage = {
@@ -24,15 +23,9 @@ export function storedProfileName(profile: string): string {
 
 /** The persisted settings for a kiosk profile (`/kiosk/:profile`). */
 export function readAppSettings(profile: string): AppSettingsStorage {
-  let settingsJson = localStorage.getItem(`${SETTINGS_PREFIX}${profile}`);
+  const settingsJson = localStorage.getItem(`${SETTINGS_PREFIX}${profile}`);
   if (settingsJson == null) {
-    settingsJson = localStorage.getItem(OLD_SETTINGS_KEY);
-    if (settingsJson != null) {
-      localStorage.removeItem(OLD_SETTINGS_KEY);
-      localStorage.setItem(`${SETTINGS_PREFIX}${profile}`, settingsJson);
-    } else {
-      return {};
-    }
+    return {};
   }
 
   try {
