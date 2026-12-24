@@ -145,11 +145,6 @@ impl db::SessionStore for FakeDb {
                         db::RetireReason::KeyExpired => {
                             session.key_fingerprint.is_some() && before(session.key_expires_at)
                         }
-                        db::RetireReason::LegacyIdle => {
-                            session.key_fingerprint.is_none()
-                                && session.key_released_at.is_none()
-                                && before(session.last_contact)
-                        }
                     };
                 if !still_retirable {
                     return Err(db::Error::NotFound(format!(

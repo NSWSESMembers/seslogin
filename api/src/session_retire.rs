@@ -2,27 +2,22 @@
 //! period.
 //!
 //! Nothing else ever takes a dead session out of `active-location_id-index`. A key
-//! released to a new enrolment keeps `active` on purpose, an expired key keeps it so an
-//! admin can reactivate the kiosk, and a legacy JWT kiosk keeps it after its last JWT
-//! lapses. Left alone, they pile up in every location's kiosk list. Retiring one
-//! ([`SessionUpdateShape::Retire`]) removes `active` and the key fields, and stamps
-//! `retired_at`. The row itself stays, so its id still resolves to its name and
-//! location.
+//! released to a new enrolment keeps `active` on purpose, and an expired key keeps it so
+//! an admin can reactivate the kiosk. Left alone, they pile up in every location's kiosk
+//! list. Retiring one ([`SessionUpdateShape::Retire`]) removes `active` and the key
+//! fields, and stamps `retired_at`. The row itself stays, so its id still resolves to
+//! its name and location.
 //!
 //! Each kind of dead session is dated by the attribute that made it unusable:
 //!
-//! | Reason        | Unusable since                         |
-//! | ------------- | -------------------------------------- |
-//! | `KeyReleased` | `key_released_at`                      |
-//! | `KeyExpired`  | `key_expires_at`                       |
-//! | `LegacyIdle`  | `last_contact` + the 14-day JWT expiry |
+//! | Reason        | Unusable since    |
+//! | ------------- | ----------------- |
+//! | `KeyReleased` | `key_released_at` |
+//! | `KeyExpired`  | `key_expires_at`  |
 //!
 //! It is retired once that is more than [`GRACE_S`] ago. An expired key is only dormant
 //! (an admin can reactivate it), so the grace period is also how long that stays
-//! possible. A legacy kiosk with no key can only have authenticated with a session JWT,
-//! and every JWT it was issued expires within 14 days of a request that also refreshed
-//! `last_contact`. Session JWTs are no longer accepted at all, so the offset is now only
-//! conservative.
+//! possible.
 //!
 //! The planner is pure; [`run`] walks the table and applies it. Each write re-checks
 //! the plan's condition in DynamoDB, so a kiosk that comes back between the scan and
@@ -52,29 +47,25 @@ pub struct Plan {
 
 /// Whether `s` should be retired at `now`, given a grace period of `grace_s`.
 ///
-/// Only active rows qualify. A key session with no `key_expires_at`, or a legacy one with
-/// no `last_contact`, has nothing to date it by and is left alone; prod holds none.
+/// Only active rows qualify. A session with neither a key nor a released one, or with a
+/// key but no `key_expires_at`, has nothing to date it by and is left alone; prod holds
+/// none.
 pub fn plan(s: &Session, now: u64, grace_s: u64) -> Option<Plan> {
     if !s.active {
         return None;
     }
-    // The dating attribute, and how long after it the session became unusable.
-    let (reason, dated_by, offset) = if let Some(released) = s.key_released_at {
-        (RetireReason::KeyReleased, released, 0)
+    // The dating attribute: when the session became unusable.
+    let (reason, unusable_since) = if let Some(released) = s.key_released_at {
+        (RetireReason::KeyReleased, released)
     } else if s.key_fingerprint.is_some() {
-        (RetireReason::KeyExpired, s.key_expires_at?, 0)
+        (RetireReason::KeyExpired, s.key_expires_at?)
     } else {
-        // Legacy setup-code kiosks: delete this arm once the last of them is gone.
-        (
-            RetireReason::LegacyIdle,
-            s.last_contact?,
-            crate::expire::DEFAULT_SESSION_EXPIRE_S,
-        )
+        return None;
     };
-    let unusable_before = now.checked_sub(grace_s)?.checked_sub(offset)?;
-    (dated_by < unusable_before).then_some(Plan {
+    let unusable_before = now.checked_sub(grace_s)?;
+    (unusable_since < unusable_before).then_some(Plan {
         reason,
-        unusable_since: dated_by + offset,
+        unusable_since,
         unusable_before,
     })
 }
@@ -193,7 +184,6 @@ mod tests {
 
     const DAY: u64 = 86_400;
     const NOW: u64 = 1_800_000_000;
-    const JWT: u64 = crate::expire::DEFAULT_SESSION_EXPIRE_S;
 
     fn session() -> Session {
         Session {
@@ -235,13 +225,6 @@ mod tests {
         }
     }
 
-    fn legacy(last_contact: u64) -> Session {
-        Session {
-            last_contact: Some(last_contact),
-            ..session()
-        }
-    }
-
     fn reason(s: &Session) -> Option<RetireReason> {
         plan(s, NOW, GRACE_S).map(|p| p.reason)
     }
@@ -273,25 +256,13 @@ mod tests {
     }
 
     #[test]
-    fn a_legacy_kiosk_gets_its_jwt_lifetime_on_top_of_the_grace_period() {
-        // Its last JWT can still be valid for 14 days after its last contact.
-        assert_eq!(reason(&legacy(NOW - GRACE_S - 1)), None);
-        assert_eq!(reason(&legacy(NOW - JWT - GRACE_S)), None);
-        let plan = plan(&legacy(NOW - JWT - GRACE_S - 1), NOW, GRACE_S).unwrap();
-        assert_eq!(plan.reason, RetireReason::LegacyIdle);
-        assert_eq!(plan.unusable_since, NOW - GRACE_S - 1);
-        assert_eq!(plan.unusable_before, NOW - JWT - GRACE_S);
-    }
-
-    #[test]
     fn inactive_rows_are_never_planned() {
         for s in [
             keyed(0),
             released(0),
-            legacy(0),
             Session {
                 retired_at: Some(1),
-                ..legacy(0)
+                ..keyed(0)
             },
         ] {
             let s = Session { active: false, ..s };
@@ -306,11 +277,11 @@ mod tests {
             ..keyed(0)
         };
         assert_eq!(reason(&no_expiry), None);
-        let never_contacted = Session {
-            last_contact: None,
+        let keyless = Session {
+            last_contact: Some(0),
             ..session()
         };
-        assert_eq!(reason(&never_contacted), None);
+        assert_eq!(reason(&keyless), None);
     }
 
     #[test]
@@ -325,6 +296,5 @@ mod tests {
     #[test]
     fn a_clock_near_zero_does_not_underflow() {
         assert_eq!(plan(&keyed(0), 5, GRACE_S), None);
-        assert_eq!(plan(&legacy(0), GRACE_S + 5, GRACE_S), None);
     }
 }

@@ -795,10 +795,6 @@ impl db::SessionStore for Handler {
                         "attribute_exists(active) AND attribute_exists(key_fingerprint) \
                          AND key_expires_at < :before"
                     }
-                    db::RetireReason::LegacyIdle => {
-                        "attribute_exists(active) AND attribute_not_exists(key_fingerprint) \
-                         AND attribute_not_exists(key_released_at) AND last_contact < :before"
-                    }
                 };
                 let version = self
                     .unbind_session_key(

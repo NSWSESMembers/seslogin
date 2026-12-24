@@ -71,11 +71,10 @@ pub(super) enum SessionCmd {
         dry_run: bool,
     },
     /// Retire every session that has been unable to authenticate for longer than the
-    /// grace period: released or expired keys, and legacy JWT kiosks whose last token
-    /// has lapsed. A retired session leaves its location's kiosk list but keeps its
-    /// row, so its id still resolves. This is the same pass the checker Lambda runs
-    /// daily. WRITES to the `session` table — pass the global `--dry-run` to preview
-    /// instead.
+    /// grace period: released or expired keys. A retired session leaves its location's
+    /// kiosk list but keeps its row, so its id still resolves. This is the same pass the
+    /// checker Lambda runs daily. WRITES to the `session` table — pass the global
+    /// `--dry-run` to preview instead.
     RetireStale {
         /// Days a session must have been unusable before it is retired.
         #[arg(long, default_value_t = seslogin::session_retire::GRACE_S / 86_400)]

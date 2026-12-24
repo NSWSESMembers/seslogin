@@ -33,14 +33,11 @@ impl TryInto<Location> for Item {
                 .string_field("name")?
                 .unwrap_or(format!("Unnamed location {}", self.id()?)),
             enabled: self.bool_field("enabled")?.unwrap_or(true),
-            // TODO: Remove bool compatibility once all rows are updated with timestamps or the attribute is removed.
-            nitc_enabled: match self.0.get("nitc_enabled") {
-                None | Some(AttributeValue::Bool(_)) => None,
-                Some(v) => match v.as_n().ok().and_then(|n| n.parse::<u64>().ok()) {
-                    Some(0) | None => None,
-                    ts => ts,
-                },
-            },
+            // `0` and absent both mean off.
+            nitc_enabled: self
+                .i64_field("nitc_enabled")?
+                .map(|ts| ts as u64)
+                .filter(|&ts| ts != 0),
             // Only stored when the location has opted out; absent means complete.
             nitc_complete_on_export: self.bool_field("nitc_complete_on_export")?.unwrap_or(true),
             gamification_enabled: self.bool_field("gamification_enabled")?.unwrap_or(false),

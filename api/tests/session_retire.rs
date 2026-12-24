@@ -11,7 +11,6 @@ use seslogin::db::{self, AuditAction, AuditEntityType, RetireReason, SessionStor
 use seslogin::session_retire::{self, GRACE_S};
 
 const DAY: u64 = 86_400;
-const JWT: u64 = seslogin::expire::DEFAULT_SESSION_EXPIRE_S;
 
 fn session(id: &str) -> db::Session {
     db::Session {
@@ -54,13 +53,10 @@ fn fixture(now: u64) -> AuditingHandler<FakeDb> {
             last_contact: Some(now - GRACE_S - DAY),
             ..session("released")
         },
+        // Never had a key, so there is nothing to date it by.
         db::Session {
-            last_contact: Some(now - DAY),
-            ..session("legacy-live")
-        },
-        db::Session {
-            last_contact: Some(now - JWT - GRACE_S - DAY),
-            ..session("legacy-dead")
+            last_contact: Some(0),
+            ..session("keyless")
         },
         db::Session {
             active: false,
@@ -88,9 +84,8 @@ fn planned_ids(summary: &session_retire::Summary) -> Vec<(&str, RetireReason)> {
         .collect()
 }
 
-const EXPECTED: [(&str, RetireReason); 3] = [
+const EXPECTED: [(&str, RetireReason); 2] = [
     ("expired-long-ago", RetireReason::KeyExpired),
-    ("legacy-dead", RetireReason::LegacyIdle),
     ("released", RetireReason::KeyReleased),
 ];
 
@@ -102,7 +97,7 @@ async fn a_dry_run_plans_but_changes_nothing() {
     let summary = session_retire::run(&db, now, GRACE_S, true).await.unwrap();
 
     assert_eq!(planned_ids(&summary), EXPECTED);
-    assert_eq!(summary.scanned, 7);
+    assert_eq!(summary.scanned, 6);
     assert_eq!(summary.retired, 0);
     for (id, _) in EXPECTED {
         assert!(get(&db, id).active, "{id} should be untouched");
@@ -123,7 +118,7 @@ async fn dead_sessions_are_retired_and_everything_else_is_left_alone() {
     .unwrap();
 
     assert_eq!(planned_ids(&summary), EXPECTED);
-    assert_eq!(summary.retired, 3);
+    assert_eq!(summary.retired, 2);
     assert!(!summary.has_errors());
 
     for (id, _) in EXPECTED {
@@ -135,7 +130,7 @@ async fn dead_sessions_are_retired_and_everything_else_is_left_alone() {
         assert_eq!(s.name, format!("Kiosk {id}"));
         assert_eq!(s.location_id, "loc-a");
     }
-    for id in ["live-key", "expired-recently", "legacy-live"] {
+    for id in ["live-key", "expired-recently", "keyless"] {
         let s = get(&db, id);
         assert!(
             s.active && s.retired_at.is_none(),
@@ -145,7 +140,7 @@ async fn dead_sessions_are_retired_and_everything_else_is_left_alone() {
     assert_eq!(get(&db, "deleted").retired_at, None);
 
     let entries = db.inner().audit_entries();
-    assert_eq!(entries.len(), 3);
+    assert_eq!(entries.len(), 2);
     for entry in &entries {
         assert_eq!(entry.entity_type, AuditEntityType::Session);
         assert_eq!(entry.action, AuditAction::Delete);

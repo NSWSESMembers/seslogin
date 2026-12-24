@@ -261,9 +261,6 @@ pub enum RetireReason {
     /// Its key lapsed after two weeks without contact and nobody reactivated it. Dated
     /// by `key_expires_at`.
     KeyExpired,
-    /// A legacy kiosk with no key, whose session JWT has lapsed. Dated by
-    /// `last_contact`, which no JWT outlives by more than its 14-day lifetime.
-    LegacyIdle,
 }
 
 impl RetireReason {
@@ -271,7 +268,6 @@ impl RetireReason {
         match self {
             Self::KeyReleased => "key released",
             Self::KeyExpired => "key expired",
-            Self::LegacyIdle => "legacy idle",
         }
     }
 }
