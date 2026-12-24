@@ -50,9 +50,6 @@ impl db::PersonStore for Handler {
     async fn update_person(&self, _id: &str, _change: db::PersonUpdateShape<'_>) -> db::Result<()> {
         Self::unsupported()
     }
-    async fn stamp_person_email_key(&self, _id: &str, _email: &str) -> db::Result<()> {
-        Self::unsupported()
-    }
     async fn scan_person_units(&self) -> db::Result<Vec<db::PersonUnit>> {
         Self::unsupported()
     }

@@ -165,9 +165,6 @@ impl db::PersonStore for FakeDb {
         }
         Ok(())
     }
-    async fn stamp_person_email_key(&self, _id: &str, _email: &str) -> db::Result<()> {
-        unsupported()
-    }
     async fn scan_persons(
         &self,
         _cursor: Option<db::ScanCursor>,

@@ -233,15 +233,6 @@ pub trait PersonStore: Sync {
         id: &str,
         change: PersonUpdateShape<'_>,
     ) -> impl Future<Output = Result<()>> + Send;
-    /// Write the person's `email_key` (see [`email_key`](super::email_key)) from `email`, provided their
-    /// email is still exactly `email`; [`Error::NotFound`](super::Error::NotFound) otherwise. Changes nothing
-    /// else. `update_person`'s `Email` shape writes the key itself; this backfills rows
-    /// written before the key existed.
-    fn stamp_person_email_key(
-        &self,
-        id: &str,
-        email: &str,
-    ) -> impl Future<Output = Result<()>> + Send;
     fn scan_persons(
         &self,
         cursor: Option<ScanCursor>,

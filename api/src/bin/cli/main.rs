@@ -46,7 +46,7 @@ use nitc::{
     run_nitc_group_edit,
 };
 use period::{PeriodCmd, PeriodLinkCmd, run_period_create_signin, run_period_link};
-use person::{PersonCmd, run_person_clear_badges, run_person_stamp_email_keys};
+use person::{PersonCmd, run_person_clear_badges};
 use scan::{ScanTableArg, run_scan};
 use ses::{SesCmd, run_ses};
 use seslogin::audit::{self, AuditContext};
@@ -250,13 +250,6 @@ async fn run_cli() -> Result<()> {
         .await;
     }
 
-    if let Object::Person {
-        cmd: PersonCmd::StampEmailKeys,
-    } = &cli.object
-    {
-        return run_person_stamp_email_keys(&db_prefix, cli.dry_run).await;
-    }
-
     // And for reconciling the kiosk_key shadow.
     if let Object::KioskKey {
         cmd: KioskKeyCmd::Reconcile,
@@ -279,21 +272,6 @@ async fn run_cli() -> Result<()> {
     } = &cli.object
     {
         return run_session_retire_stale(&db_prefix, *grace_days, cli.dry_run).await;
-    }
-    if let Object::Session {
-        cmd: SessionCmd::RemovePublicKeys,
-    } = &cli.object
-    {
-        let db = dynamodb::Handler::new(&db_prefix, cli.dry_run).await;
-        let (found, removed) = db.remove_session_public_keys().await?;
-        if cli.dry_run {
-            println!("[dry-run] {found} session row(s) still have a public_key");
-        } else {
-            println!(
-                "removed public_key from {removed} of {found} session row(s); the rest changed meanwhile"
-            );
-        }
-        return Ok(());
     }
 
     // And for wiping badge state.

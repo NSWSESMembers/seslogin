@@ -213,8 +213,7 @@ The `start_time` sort key across the location/person GSIs means DynamoDB returns
 - `email_key` (S) — `email` trimmed and lowercased (`db::email_key`), present exactly when
   `email` is. Written and removed with `email` by `update_person`'s `Email` shape. Several
   people may share one, and soft-deleted rows keep theirs, so a lookup returns every match
-  and the caller filters. Rows whose email was set before the index existed have no key
-  until `cli person stamp-email-keys` backfills them. It is only used by Tally sign-in.
+  and the caller filters. It is only used by Tally sign-in.
 
 ---
 
@@ -244,7 +243,7 @@ There is no `key_fingerprint-index`: kiosk sign-in and set-up find a key's sessi
 
 - `active` (N) — `1` on live rows; absent on deleted ones
 - `key_fingerprint` (S) — hex SHA-256 of the kiosk's P-256 public key (its SPKI DER), which is on the key's `kiosk_key` row; dropped when the key is released or the session deleted
-- `public_key` (S) — no longer written. Rows from before the key moved to `kiosk_key` carried it here; `cli session remove-public-keys` clears it, and every key write removes it
+- `public_key` (S) — gone from every row: the key's public half is on its `kiosk_key` row. Key writes still `REMOVE` it, which does nothing
 - `key_expires_at` (N) — Unix seconds after which signed requests stop authenticating. Slid forward to now + 14 days by the throttled `last_contact` refresh, and set to a short window by `bindKioskDevice` reactivating the kiosk
 - `key_released_at` (N) — set when the session's key was handed to a new session enrolled from the same device (`ReleaseKey`). Such a row can never come back online
 - `retired_at` (N) — set when `SessionUpdateShape::Retire` hid a session that had been unusable for more than 14 days (see `api/src/session_retire.rs`). The row is otherwise like an admin delete — no `active` or key fields — and this is what tells the two apart

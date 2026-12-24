@@ -81,11 +81,6 @@ pub(super) enum SessionCmd {
         #[arg(long, default_value_t = seslogin::session_retire::GRACE_S / 86_400)]
         grace_days: u64,
     },
-    /// Remove the `public_key` attribute left on session rows from before the key's
-    /// public half moved to its `kiosk_key` row.
-    /// WRITES to the `session` table — pass the global `--dry-run` to count the rows
-    /// instead.
-    RemovePublicKeys,
 }
 
 async fn show_sessions(db: &impl Handler, sessions: &[Session]) {
@@ -595,9 +590,6 @@ pub(super) async fn run(db: &impl Handler, cmd: SessionCmd) -> Result<()> {
         // Handled in `main` before the shared read-only DB is opened.
         SessionCmd::RetireStale { .. } => {
             unreachable!("retire-stale is handled before the read-only DB is opened")
-        }
-        SessionCmd::RemovePublicKeys => {
-            unreachable!("remove-public-keys is handled before the read-only DB is opened")
         }
     }
     Ok(())

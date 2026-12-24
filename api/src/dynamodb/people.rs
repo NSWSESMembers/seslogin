@@ -658,30 +658,6 @@ impl db::PersonStore for Handler {
 
         Ok(())
     }
-    async fn stamp_person_email_key(&self, id: &str, email: &str) -> db::Result<()> {
-        if self.read_only {
-            return Err(db::Error::MutationDisabled);
-        }
-        let resp = self
-            .client
-            .update_item()
-            .table_name(self.table_name("person"))
-            .key("id", AttributeValue::S(id.to_string()))
-            .condition_expression("email = :email")
-            .update_expression(format!("SET {EMAIL_KEY_ATTR} = :email_key"))
-            .expression_attribute_values(":email", AttributeValue::S(email.to_string()))
-            .expression_attribute_values(":email_key", AttributeValue::S(db::email_key(email)))
-            .return_consumed_capacity(ReturnConsumedCapacity::Total)
-            .send()
-            .await
-            .map_err(|e| map_update_err(e, format!("Person {}", id)))?;
-        record_capacity(
-            "stamp_person_email_key",
-            resp.consumed_capacity(),
-            CapKind::Write,
-        );
-        Ok(())
-    }
     async fn scan_persons(
         &self,
         cursor: Option<db::ScanCursor>,

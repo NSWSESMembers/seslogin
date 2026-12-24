@@ -257,10 +257,6 @@ impl<D: db::Handler> db::PersonStore for AuditingHandler<D> {
         .await;
         Ok(())
     }
-    // Not audited: the key is derived from the email, which is audited when it is set.
-    async fn stamp_person_email_key(&self, id: &str, email: &str) -> db::Result<()> {
-        self.inner.stamp_person_email_key(id, email).await
-    }
     async fn get_persons<T: AsRef<str> + Sync>(
         &self,
         ids: &[T],
