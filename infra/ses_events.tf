@@ -52,11 +52,6 @@ resource "aws_sesv2_configuration_set_event_destination" "eventbridge" {
 # DKIM (Easy DKIM, 2048-bit) and the mail.seslogin.com MAIL FROM domain stay
 # managed outside Terraform. Destroying this resource would delete the identity
 # and stop all mail, hence prevent_destroy.
-import {
-  to = aws_sesv2_email_identity.seslogin
-  id = "seslogin.com"
-}
-
 resource "aws_sesv2_email_identity" "seslogin" {
   email_identity         = "seslogin.com"
   configuration_set_name = aws_sesv2_configuration_set.default.configuration_set_name

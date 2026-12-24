@@ -128,8 +128,6 @@ resource "aws_route53_record" "test_aaaa" {
 }
 
 # ── Email: apex MX (SES inbound) and SPF ──────────────────────────────────────
-# These two records predate Terraform management and were adopted by the import
-# blocks below; the import blocks can be deleted once applied everywhere.
 resource "aws_route53_record" "apex_mx" {
   zone_id = aws_route53_zone.seslogin.zone_id
   name    = "seslogin.com"
@@ -138,22 +136,12 @@ resource "aws_route53_record" "apex_mx" {
   records = ["10 inbound-smtp.ap-southeast-2.amazonaws.com"]
 }
 
-import {
-  to = aws_route53_record.apex_mx
-  id = "${aws_route53_zone.seslogin.zone_id}_seslogin.com_MX"
-}
-
 resource "aws_route53_record" "apex_txt" {
   zone_id = aws_route53_zone.seslogin.zone_id
   name    = "seslogin.com"
   type    = "TXT"
   ttl     = 300
   records = ["v=spf1 include:amazonses.com ~all"]
-}
-
-import {
-  to = aws_route53_record.apex_txt
-  id = "${aws_route53_zone.seslogin.zone_id}_seslogin.com_TXT"
 }
 
 # ── Email: DMARC ────────────────────────────────────────────────────────────
