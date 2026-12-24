@@ -522,6 +522,22 @@ resource "aws_dynamodb_table" "test_audit_log" {
   }
 }
 
+resource "aws_dynamodb_table" "test_metric" {
+  name         = "${var.db_prefix_test}_metric"
+  billing_mode = "PAY_PER_REQUEST"
+  hash_key     = "id"
+
+  attribute {
+    name = "id"
+    type = "S"
+  }
+
+  ttl {
+    attribute_name = "expires_at"
+    enabled        = true
+  }
+}
+
 resource "aws_dynamodb_table" "test_person_unit" {
   name         = "${var.db_prefix_test}_person_unit"
   billing_mode = "PAY_PER_REQUEST"

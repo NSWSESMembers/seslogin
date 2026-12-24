@@ -108,6 +108,10 @@ name = "metrics-lambda"
 path = "src/bin/metrics-lambda.rs"
 
 [[bin]]
+name = "metrics-ingest-lambda"
+path = "src/bin/metrics-ingest-lambda.rs"
+
+[[bin]]
 name = "open-period-notice"
 path = "src/bin/open-period-notice.rs"
 

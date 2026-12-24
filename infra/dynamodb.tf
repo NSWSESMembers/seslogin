@@ -644,6 +644,24 @@ resource "aws_dynamodb_table" "prod_audit_log" {
   }
 }
 
+# Totals for Prometheus (metrics.tf). See SCHEMA.md. Not backed up: losing it resets the
+# counters, which Prometheus copes with.
+resource "aws_dynamodb_table" "prod_metric" {
+  name         = "${var.db_prefix}_metric"
+  billing_mode = "PAY_PER_REQUEST"
+  hash_key     = "id"
+
+  attribute {
+    name = "id"
+    type = "S"
+  }
+
+  ttl {
+    attribute_name = "expires_at"
+    enabled        = true
+  }
+}
+
 # One row per (member, SES directory entity) the member is assigned to, written
 # by directory sync. See SCHEMA.md.
 resource "aws_dynamodb_table" "prod_person_unit" {

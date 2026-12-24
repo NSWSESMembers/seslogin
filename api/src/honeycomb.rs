@@ -5,15 +5,14 @@
 //! Uses Honeycomb's batch API rather than its Firehose endpoint: that one keeps each log line
 //! as a single string, and reads only the first event of a record holding several.
 
-use std::io::Read as _;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
-use base64::Engine as _;
 use chrono::{DateTime, SecondsFormat};
-use flate2::read::GzDecoder;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+
+use crate::cloudwatch_logs::{LogBatch, LogLine, LogsEvent, decode};
 
 const API_KEY_VAR: &str = "HONEYCOMB_API_KEY";
 
@@ -22,34 +21,6 @@ const BATCH_URL: &str = "https://api.honeycomb.io/1/batch/seslogin-api";
 
 /// Inside the Lambda's 30s timeout, so a hung Honeycomb fails the invocation with an error.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
-
-/// What CloudWatch Logs invokes a subscribed Lambda with.
-#[derive(Deserialize)]
-pub struct LogsEvent {
-    awslogs: AwsLogs,
-}
-
-#[derive(Deserialize)]
-struct AwsLogs {
-    /// Base64 of gzipped JSON: a [`LogBatch`].
-    data: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct LogBatch {
-    /// `CONTROL_MESSAGE` for CloudWatch's own reachability checks, which hold no log lines.
-    message_type: String,
-    log_events: Vec<LogLine>,
-}
-
-#[derive(Deserialize)]
-struct LogLine {
-    id: String,
-    /// Milliseconds since the Unix epoch.
-    timestamp: i64,
-    message: String,
-}
 
 /// One event, as the batch API takes it.
 #[derive(Debug, PartialEq, Serialize)]
@@ -98,7 +69,7 @@ impl Client {
     /// Fails, so that Lambda tries again, only when Honeycomb took none of them. An event it
     /// refuses by itself is logged and dropped: retrying would send the others twice.
     pub async fn forward(&self, event: LogsEvent) -> Result<usize> {
-        let events = batch_events(decode(&event)?);
+        let events = batch_events(&decode(&event)?);
         if events.is_empty() {
             return Ok(0);
         }
@@ -134,23 +105,10 @@ impl Client {
     }
 }
 
-fn decode(event: &LogsEvent) -> Result<LogBatch> {
-    let gzipped = base64::engine::general_purpose::STANDARD
-        .decode(&event.awslogs.data)
-        .context("Log batch is not base64")?;
-    let mut json = String::new();
-    GzDecoder::new(gzipped.as_slice())
-        .read_to_string(&mut json)
-        .context("Log batch is not gzipped text")?;
-    serde_json::from_str(&json).context("Log batch is not the expected JSON")
-}
-
-fn batch_events(batch: LogBatch) -> Vec<BatchEvent> {
-    if batch.message_type != "DATA_MESSAGE" {
-        return Vec::new();
-    }
-    let mut events = Vec::with_capacity(batch.log_events.len());
-    for line in &batch.log_events {
+fn batch_events(batch: &LogBatch) -> Vec<BatchEvent> {
+    let lines = batch.lines();
+    let mut events = Vec::with_capacity(lines.len());
+    for line in lines {
         match batch_event(line) {
             Ok(event) => events.push(event),
             // The ID finds the line in CloudWatch; its text isn't repeated here.
@@ -186,36 +144,21 @@ fn batch_event(line: &LogLine) -> Result<BatchEvent> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write as _;
+    use crate::cloudwatch_logs::example_event;
     use std::sync::{Arc, Mutex};
 
-    use flate2::{Compression, write::GzEncoder};
     use poem::{
         EndpointExt, Request, Route, Server, handler, listener::TcpAcceptor, post, web::Data,
     };
     use serde_json::json;
 
     fn logs_event(message_type: &str, messages: &[&str]) -> LogsEvent {
-        let lines = Vec::from_iter(messages.iter().enumerate().map(|(i, message)| {
-            json!({ "id": i.to_string(), "timestamp": 1_700_000_000_123_i64, "message": message })
-        }));
-        let batch = json!({
-            "messageType": message_type,
-            "owner": "123456789012",
-            "logGroup": "/aws/lambda/seslogin-test-api",
-            "logStream": "stream",
-            "subscriptionFilters": ["honeycomb-api-requests"],
-            "logEvents": lines,
-        });
-        let mut gzip = GzEncoder::new(Vec::new(), Compression::default());
-        gzip.write_all(batch.to_string().as_bytes()).unwrap();
-        let data = base64::engine::general_purpose::STANDARD.encode(gzip.finish().unwrap());
-        serde_json::from_value(json!({ "awslogs": { "data": data } })).unwrap()
+        example_event(message_type, "/aws/lambda/seslogin-test-api", messages)
     }
 
     fn events_from(message_type: &str, messages: &[&str]) -> Value {
         let batch = decode(&logs_event(message_type, messages)).unwrap();
-        serde_json::to_value(batch_events(batch)).unwrap()
+        serde_json::to_value(batch_events(&batch)).unwrap()
     }
 
     #[test]

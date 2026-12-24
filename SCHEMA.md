@@ -432,6 +432,27 @@ Passkeys. Each row belongs to exactly one owner: a user (`user_id`) or, for Tall
 
 ---
 
+### `{prefix}metric`
+
+Totals for Prometheus (`api/README.md`, "Metrics (Prometheus)"), one row per series, added to by `seslogin-metrics-ingest` and read whole by `seslogin-metrics`. Not backed up: losing it only resets the counters.
+
+| Attribute | Type | Role                                                           |
+| --------- | ---- | -------------------------------------------------------------- |
+| `id`      | S    | Hash key (PK) — `series#<metric>#<labels>`, the labels as JSON |
+
+**TTL:** `expires_at`, 90 days after the series' last event.
+
+Each batch of log lines is added in transactions whose client token is derived from the lines, so a batch delivered twice within 10 minutes counts once.
+
+**Non-obvious attributes (not in table definition):**
+
+- `metric` (S) — the metric's name
+- `labels` (S) — JSON object of label names and values, sorted by name
+- `n_<value>` (N) — the totals: `n_total` for a counter; `n_sum` and one `n_le_<bound>` per bucket (not cumulative) for a histogram
+- `last_event_at` (N) — Unix seconds of the newest event in the last batch added
+
+---
+
 ### `{prefix}audit_log`
 
 An append-only record of business database writes, shown in the admin UI. Entries are kept forever (no TTL). One item is written **per affected location** for each audited event, so a write touching two locations produces two items sharing an `event_id`.

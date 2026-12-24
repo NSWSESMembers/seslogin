@@ -56,7 +56,7 @@ pub struct QueueDepth {
 }
 
 /// Report whether a part of the scrape worked, and its value if so.
-fn collected<T>(out: &mut Exposition, collector: &str, result: Result<T>) -> Option<T> {
+pub(super) fn collected<T>(out: &mut Exposition, collector: &str, result: Result<T>) -> Option<T> {
     let value = result
         .inspect_err(|e| tracing::error!("metrics: {collector} could not be read: {e:#}"))
         .ok();

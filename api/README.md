@@ -854,10 +854,20 @@ Every request needs the scrape token as a bearer token. The Lambda has only its 
 | `seslogin_member_sync_last_success_timestamp_seconds` | `location_id` | When the unit's members last synced from SES |
 | `seslogin_queue_messages` | `queue`, `state` | Messages in the SQS queues and their dead-letter queues |
 | `seslogin_location_info` | `location_id`, `name` | Always 1: joins a unit's name onto the others |
+| `seslogin_api_requests_total` | `service`, `operation_type`, `operation`, `status`, `result` | API requests. `result` is `ok`, `graphql_error` (an expected error, such as `NOT_FOUND`), `client_error`, `auth_rejected`, `clock_skew` or `server_error` (a 5xx or an `INTERNAL` error) |
+| `seslogin_api_request_duration_seconds` | `service`, `operation_type`, `operation` | Histogram of request latency |
+| `seslogin_api_cold_starts_total` | `service` | Requests that were the first on a new Lambda instance |
+| `seslogin_api_dynamodb_units_total` | `service`, `kind` | DynamoDB request units used by requests; `kind` is `read` or `write` |
+| `seslogin_ingested_events_total` | `source` | Log events counted, by the Lambda that logged them |
+| `seslogin_ingested_last_event_timestamp_seconds` | `source` | When the newest of them happened |
 | `seslogin_collector_success` | `collector` | 0 for a part of the scrape that couldn't be read, whose metrics are then missing |
 | `seslogin_metrics_build_info` | `revision` | Always 1 |
 
 No label may identify a person: unit and kiosk names are fine, a member's, user's or guest's name, email or ID is not.
+
+The gauges are read at scrape time (`metrics/live.rs`). The totals of what has happened are counted from log lines: a CloudWatch subscription filter on each log group invokes `seslogin-metrics-ingest` (`metrics/ingest.rs`), which adds them to the `metric` table, usually within seconds. No request waits on it. A batch is counted once even if delivered twice; one that still fails after Lambda's two retries is lost, and why is in `/aws/lambda/seslogin-metrics-ingest`. The filters exist only while `metrics_token_sha256` is set.
+
+`service` is the API Lambda's name. `operation` is the name the client gave, so it is kept only for a request whose sign-in was accepted, or for one of the operations our pages send before sign-in (`PUBLIC_OPERATIONS` in `metrics/ingest.rs`: add a new one there); anything else is `other`.
 
 To see what would be served from the database `DB_PREFIX` names (it only reads):
 
@@ -888,11 +898,19 @@ shasum -a 256 < seslogin_token   # metrics_token_sha256
 
 ### Useful queries
 
+With a 60-second scrape, use ranges of at least 3 minutes. `increase()` can't see the first event of a series that didn't exist before it, so a rare operation's first request doesn't show.
+
 ```promql
 # People signed in, by unit name
 sum by (name) (seslogin_signed_in * on (location_id) group_left (name) seslogin_location_info)
 # Kiosks that haven't checked in for 30 minutes
 time() - seslogin_kiosk_last_contact_timestamp_seconds > 1800
+# Requests a minute, by result
+sum by (result) (rate(seslogin_api_requests_total[5m])) * 60
+# Share of requests that failed on our side
+sum(rate(seslogin_api_requests_total{result="server_error"}[5m])) / sum(rate(seslogin_api_requests_total[5m]))
+# 95th percentile latency by operation
+histogram_quantile(0.95, sum by (le, operation) (rate(seslogin_api_request_duration_seconds_bucket[5m])))
 # Work that failed for good
 seslogin_queue_messages{queue=~".*-dlq", state="visible"} > 0
 ```

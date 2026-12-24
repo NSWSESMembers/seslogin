@@ -138,7 +138,7 @@ variable "db_prefix_test" {
 
 
 variable "metrics_token_sha256" {
-  description = "Hex SHA-256 of the bearer token Prometheus scrapes seslogin-metrics with (metrics.tf): `printf %s \"$TOKEN\" | shasum -a 256`. The token itself stays with Prometheus. Empty closes the endpoint."
+  description = "Hex SHA-256 of the bearer token Prometheus scrapes seslogin-metrics with (metrics.tf): `printf %s \"$TOKEN\" | shasum -a 256`. The token itself stays with Prometheus. Empty closes the endpoint and stops counting log lines."
   type        = string
   default     = ""
 

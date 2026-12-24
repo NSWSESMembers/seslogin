@@ -35,6 +35,8 @@ mod api_tokens;
 pub use api_tokens::*;
 mod audit_log;
 pub use audit_log::*;
+mod metrics;
+pub use metrics::*;
 mod test_pagination;
 pub use test_pagination::*;
 
@@ -172,6 +174,7 @@ pub struct ScanPage<T> {
 /// | NITC events and their export to Beacon | [`NitcEventStore`] | `nitc_events.rs` |
 /// | API tokens | [`ApiTokenStore`] | `api_tokens.rs` |
 /// | The audit log | [`AuditLogStore`] | `audit_log.rs` |
+/// | Prometheus counters | [`MetricStore`] | `metrics.rs` |
 /// | Pagination test fixture | [`TestPaginationStore`] | `test_pagination.rs` |
 ///
 /// The file of that name under `db/` holds the row types and the trait; the ones under
@@ -206,6 +209,7 @@ pub trait Handler:
     + NitcEventStore
     + ApiTokenStore
     + AuditLogStore
+    + MetricStore
     + TestPaginationStore
 {
 }

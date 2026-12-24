@@ -3,6 +3,29 @@
 # Prometheus is on a private network that accepts no inbound connections, so it scrapes
 # seslogin-metrics, over a public Function URL with a bearer token. The token itself is
 # known only to Prometheus: here, and in the Lambda, there is only its SHA-256.
+#
+# What has happened (API requests and so on) is counted from log lines:
+#
+# log group → subscription filter → seslogin-metrics-ingest → the metric table
+#
+# so nothing that serves a request waits on it. Prometheus reads the totals from the table
+# through seslogin-metrics. A batch that fails is retried twice by Lambda, then lost.
+
+locals {
+  # No token, no reader: don't count either. Nor could the filters be created before the
+  # Lambda has code to run.
+  metrics_enabled = nonsensitive(var.metrics_token_sha256 != "")
+
+  # The log groups counted, by Lambda name: those on the production tables. CloudWatch
+  # allows two filters per log group and honeycomb.tf has the other on each API's, so there
+  # is no room for a third. Never add seslogin-metrics-ingest or seslogin-metrics: ingest
+  # would be invoked by its own work.
+  metrics_functions = [
+    aws_lambda_function.qa_api.function_name,
+    aws_lambda_function.preprod_api.function_name,
+    aws_lambda_function.api.function_name,
+  ]
+}
 
 # Deployed from the `workers` branch, like the other background Lambdas.
 resource "aws_lambda_function" "metrics" {
@@ -73,6 +96,7 @@ resource "aws_iam_role_policy" "metrics_lambda_dynamodb" {
       Resource = [
         aws_dynamodb_table.prod_location.arn,
         aws_dynamodb_table.prod_session.arn,
+        aws_dynamodb_table.prod_metric.arn,
         # Open periods only, not the table.
         "${aws_dynamodb_table.prod_period.arn}/index/location_open-start_time-index",
       ]
@@ -97,4 +121,76 @@ resource "aws_iam_role_policy" "metrics_lambda_sqs" {
       ]
     }]
   })
+}
+
+# ── Counting log lines ───────────────────────────────────────────────────────
+
+# Deployed from the `workers` branch too.
+resource "aws_lambda_function" "metrics_ingest" {
+  function_name = "seslogin-metrics-ingest"
+  role          = aws_iam_role.metrics_ingest_lambda.arn
+  runtime       = "provided.al2023"
+  handler       = "bootstrap"
+  timeout       = 60
+  filename      = "${path.module}/placeholder.zip"
+
+  environment {
+    variables = {
+      DB_PREFIX = var.db_prefix
+    }
+  }
+
+  logging_config {
+    log_format = "JSON"
+  }
+
+  lifecycle {
+    ignore_changes = [filename, source_code_hash]
+  }
+}
+
+resource "aws_iam_role" "metrics_ingest_lambda" {
+  name               = "seslogin-metrics-ingest-lambda-role"
+  assume_role_policy = data.aws_iam_policy_document.lambda_assume_role.json
+}
+
+resource "aws_iam_role_policy_attachment" "metrics_ingest_lambda_logs" {
+  role       = aws_iam_role.metrics_ingest_lambda.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+}
+
+resource "aws_iam_role_policy" "metrics_ingest_lambda_dynamodb" {
+  name = "dynamodb"
+  role = aws_iam_role.metrics_ingest_lambda.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect   = "Allow"
+      Action   = ["dynamodb:UpdateItem"]
+      Resource = [aws_dynamodb_table.prod_metric.arn]
+    }]
+  })
+}
+
+resource "aws_lambda_permission" "metrics_ingest_logs" {
+  for_each = toset(local.metrics_functions)
+
+  statement_id   = "logs-${each.key}"
+  action         = "lambda:InvokeFunction"
+  function_name  = aws_lambda_function.metrics_ingest.function_name
+  principal      = "logs.amazonaws.com"
+  source_account = local.account_id
+  source_arn     = "arn:aws:logs:${local.region}:${local.account_id}:log-group:/aws/lambda/${each.key}:*"
+}
+
+resource "aws_cloudwatch_log_subscription_filter" "metrics" {
+  for_each = local.metrics_enabled ? toset(local.metrics_functions) : toset([])
+
+  name            = "metrics"
+  log_group_name  = "/aws/lambda/${each.key}"
+  filter_pattern  = "{ $.log_type = \"api_request\" }"
+  destination_arn = aws_lambda_function.metrics_ingest.arn
+
+  depends_on = [aws_lambda_permission.metrics_ingest_logs]
 }

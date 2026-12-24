@@ -14,6 +14,7 @@ pub mod change_digest_job;
 pub mod checker;
 pub mod client_info;
 pub mod clock;
+pub mod cloudwatch_logs;
 pub mod db;
 pub mod db_check;
 pub mod directory_sync;

@@ -11,6 +11,7 @@ mod api_tokens;
 mod audit_log;
 mod categories;
 mod locations;
+mod metrics;
 mod nitc_events;
 mod nitc_groups;
 mod people;

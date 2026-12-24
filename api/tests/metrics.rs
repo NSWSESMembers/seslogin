@@ -2,10 +2,13 @@
 
 mod common;
 
+use base64::Engine as _;
 use common::{FakeDb, fake_app, seed_location};
+use serde_json::json;
 use seslogin::client_info::ClientInfo;
+use seslogin::cloudwatch_logs::LogsEvent;
 use seslogin::db;
-use seslogin::metrics::{exposition::Exposition, live};
+use seslogin::metrics::{exposition::Exposition, ingest, live, stored};
 
 const NOW: u64 = 1_800_000_000;
 const HOUR: u64 = 3600;
@@ -179,4 +182,81 @@ async fn units_report_their_name_and_last_member_sync() {
     // Never synced: no timestamp, rather than 1970.
     assert!(!text.contains(r#"timestamp_seconds{location_id="unit-b"}"#));
     assert!(!text.contains("Closed Unit"), "{text}");
+}
+
+/// The invocation CloudWatch Logs makes for `lines` logged by `function`.
+fn logs_event(function: &str, lines: &[serde_json::Value]) -> LogsEvent {
+    let events = Vec::from_iter(lines.iter().enumerate().map(|(i, line)| {
+        json!({"id": format!("{function}-{i}"), "timestamp": NOW * 1000 + 5, "message": line.to_string()})
+    }));
+    let batch = json!({
+        "messageType": "DATA_MESSAGE",
+        "logGroup": format!("/aws/lambda/{function}"),
+        "logStream": "stream",
+        "logEvents": events,
+    });
+    let gzipped = seslogin::metrics::http::gzip(&batch.to_string()).unwrap();
+    let data = base64::engine::general_purpose::STANDARD.encode(gzipped);
+    serde_json::from_value(json!({"awslogs": {"data": data}})).unwrap()
+}
+
+fn api_request(changes: serde_json::Value) -> serde_json::Value {
+    let mut line = json!({
+        "log_type": "api_request", "status": 200, "cold_start": false,
+        "operation_type": "query", "operation_name": "MembersListQuery",
+        "auth_outcome": "ok", "latency_ms": 40.0, "graphql_error_count": 0,
+        "rru": 2.5, "wru": 0.0,
+    });
+    for (key, value) in changes.as_object().unwrap() {
+        line[key] = value.clone();
+    }
+    line
+}
+
+async fn stored(db: &FakeDb) -> String {
+    let mut out = Exposition::default();
+    stored::collect(db, &mut out).await;
+    out.render()
+}
+
+#[tokio::test]
+async fn api_requests_are_counted_once_per_delivery() {
+    let app = fake_app();
+    let event = logs_event(
+        "seslogin-api",
+        &[
+            api_request(json!({})),
+            api_request(json!({"latency_ms": 700.0, "cold_start": true})),
+            api_request(json!({"graphql_error_count": 1, "graphql_error_codes": "INTERNAL"})),
+            json!({"log_type": "something_else"}),
+        ],
+    );
+    assert_eq!(ingest::ingest(&app.db, &event).await.unwrap(), 3);
+    // Lambda retries, and may deliver twice.
+    ingest::ingest(&app.db, &event).await.unwrap();
+
+    let text = stored(&app.db).await;
+    let op = r#"operation="MembersListQuery",operation_type="query""#;
+    for line in [
+        format!(
+            r#"seslogin_api_requests_total{{{op},result="ok",service="seslogin-api",status="200"}} 2"#
+        ),
+        format!(
+            r#"seslogin_api_requests_total{{{op},result="server_error",service="seslogin-api",status="200"}} 1"#
+        ),
+        format!(
+            r#"seslogin_api_request_duration_seconds_bucket{{le="0.05",{op},service="seslogin-api"}} 2"#
+        ),
+        format!(
+            r#"seslogin_api_request_duration_seconds_bucket{{le="+Inf",{op},service="seslogin-api"}} 3"#
+        ),
+        format!(r#"seslogin_api_request_duration_seconds_sum{{{op},service="seslogin-api"}} 0.78"#),
+        r#"seslogin_api_cold_starts_total{service="seslogin-api"} 1"#.to_string(),
+        r#"seslogin_api_dynamodb_units_total{kind="read",service="seslogin-api"} 7.5"#.to_string(),
+        r#"seslogin_ingested_events_total{source="seslogin-api"} 3"#.to_string(),
+        format!(r#"seslogin_ingested_last_event_timestamp_seconds{{source="seslogin-api"}} {NOW}"#),
+        r#"seslogin_collector_success{collector="stored"} 1"#.to_string(),
+    ] {
+        assert_line(&text, &line);
+    }
 }

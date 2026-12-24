@@ -5,10 +5,12 @@ use std::fmt::Write as _;
 
 pub const CONTENT_TYPE: &str = "text/plain; version=0.0.4; charset=utf-8";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Kind {
     Counter,
     Gauge,
+    /// With the upper bounds of its buckets, ascending, the last (infinity) left out.
+    Histogram(&'static [f64]),
 }
 
 impl Kind {
@@ -16,12 +18,13 @@ impl Kind {
         match self {
             Self::Counter => "counter",
             Self::Gauge => "gauge",
+            Self::Histogram(_) => "histogram",
         }
     }
 }
 
 /// A metric's name, type and help text: everything but its samples.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub struct Metric {
     pub name: &'static str,
     pub kind: Kind,
@@ -44,6 +47,18 @@ impl Metric {
             help,
         }
     }
+
+    pub const fn histogram(
+        name: &'static str,
+        help: &'static str,
+        buckets: &'static [f64],
+    ) -> Self {
+        Self {
+            name,
+            kind: Kind::Histogram(buckets),
+            help,
+        }
+    }
 }
 
 /// Label names and values, sorted by name so equal sets are equal keys.
@@ -56,9 +71,18 @@ pub fn labels(pairs: &[(&str, &str)]) -> Labels {
         .collect()
 }
 
+/// A histogram's totals: how many observations fell in each bucket, not counting those in
+/// smaller ones, with one more bucket at the end for those above every bound.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Histogram {
+    pub counts: Vec<f64>,
+    pub sum: f64,
+}
+
 struct Family {
     metric: &'static Metric,
     samples: BTreeMap<Labels, f64>,
+    histograms: BTreeMap<Labels, Histogram>,
 }
 
 /// One scrape's metrics. A label set holds one value, so nothing can be rendered twice,
@@ -69,15 +93,20 @@ pub struct Exposition {
 }
 
 impl Exposition {
+    fn family(&mut self, metric: &'static Metric) -> &mut Family {
+        self.families.entry(metric.name).or_insert_with(|| Family {
+            metric,
+            samples: BTreeMap::new(),
+            histograms: BTreeMap::new(),
+        })
+    }
+
     fn samples(&mut self, metric: &'static Metric) -> &mut BTreeMap<Labels, f64> {
-        &mut self
-            .families
-            .entry(metric.name)
-            .or_insert_with(|| Family {
-                metric,
-                samples: BTreeMap::new(),
-            })
-            .samples
+        &mut self.family(metric).samples
+    }
+
+    pub fn set_histogram(&mut self, metric: &'static Metric, labels: Labels, value: Histogram) {
+        self.family(metric).histograms.insert(labels, value);
     }
 
     pub fn set(&mut self, metric: &'static Metric, labels: Labels, value: f64) {
@@ -104,9 +133,35 @@ impl Exposition {
             for (labels, value) in &family.samples {
                 let _ = writeln!(out, "{name}{} {value}", render_labels(labels));
             }
+            if let Kind::Histogram(bounds) = kind {
+                for (labels, histogram) in &family.histograms {
+                    render_histogram(&mut out, name, bounds, labels, histogram);
+                }
+            }
         }
         out
     }
+}
+
+/// Prometheus buckets are cumulative: each counts everything up to its bound.
+fn render_histogram(
+    out: &mut String,
+    name: &str,
+    bounds: &[f64],
+    labels: &Labels,
+    histogram: &Histogram,
+) {
+    let bounds = bounds.iter().map(f64::to_string).chain(["+Inf".to_owned()]);
+    let mut total = 0.0;
+    for (bound, count) in bounds.zip(&histogram.counts) {
+        total += count;
+        let mut labels = labels.clone();
+        labels.insert("le".to_owned(), bound);
+        let _ = writeln!(out, "{name}_bucket{} {total}", render_labels(&labels));
+    }
+    let labels = render_labels(labels);
+    let _ = writeln!(out, "{name}_sum{labels} {}", histogram.sum);
+    let _ = writeln!(out, "{name}_count{labels} {total}");
 }
 
 fn render_labels(labels: &Labels) -> String {
@@ -173,6 +228,27 @@ mod tests {
                 .contains("t_people{name=\"a\\\\b \\\"c\\\"\\nd\"} 1\n"),
             "{}",
             out.render()
+        );
+    }
+
+    #[test]
+    fn histogram_buckets_are_cumulative() {
+        static TIMES: Metric = Metric::histogram("t_seconds", "Times.", &[0.5, 1.0]);
+        let mut out = Exposition::default();
+        let value = Histogram {
+            counts: vec![2.0, 0.0, 1.0],
+            sum: 3.25,
+        };
+        out.set_histogram(&TIMES, labels(&[("op", "a")]), value);
+        assert_eq!(
+            out.render(),
+            "# HELP t_seconds Times.\n\
+             # TYPE t_seconds histogram\n\
+             t_seconds_bucket{le=\"0.5\",op=\"a\"} 2\n\
+             t_seconds_bucket{le=\"1\",op=\"a\"} 2\n\
+             t_seconds_bucket{le=\"+Inf\",op=\"a\"} 3\n\
+             t_seconds_sum{op=\"a\"} 3.25\n\
+             t_seconds_count{op=\"a\"} 3\n"
         );
     }
 }

@@ -3,7 +3,8 @@
 
 use lambda_runtime::{Error as LambdaError, LambdaEvent, run, service_fn, tracing};
 use serde_json::{Value, json};
-use seslogin::honeycomb::{Client, LogsEvent};
+use seslogin::cloudwatch_logs::LogsEvent;
+use seslogin::honeycomb::Client;
 
 #[tokio::main]
 async fn main() -> Result<(), LambdaError> {

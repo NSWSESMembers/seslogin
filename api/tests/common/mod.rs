@@ -10,7 +10,7 @@
 //! rather than as its own `tests/*.rs` file, so it doesn't become its own
 //! test binary.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 
@@ -34,6 +34,7 @@ mod api_tokens;
 mod audit_log;
 mod categories;
 mod locations;
+mod metrics;
 mod nitc_events;
 mod nitc_groups;
 mod people;
@@ -79,6 +80,14 @@ pub(crate) struct FakeDb {
     pub(crate) trophy_reigns: Mutex<Vec<db::TrophyReign>>,
     /// Trophy notices not yet shown.
     pub(crate) trophy_notices: Mutex<Vec<db::TrophyNotice>>,
+    pub(crate) metrics: Mutex<FakeMetrics>,
+}
+
+#[derive(Default)]
+pub(crate) struct FakeMetrics {
+    /// The batches already added.
+    pub(crate) tokens: HashSet<String>,
+    pub(crate) series: BTreeMap<(String, BTreeMap<String, String>), db::MetricRow>,
 }
 
 impl FakeDb {

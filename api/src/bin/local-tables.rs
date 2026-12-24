@@ -273,6 +273,14 @@ const TABLES: &[Table] = &[
         ttl: None,
     },
     Table {
+        name: "metric",
+        hash: "id",
+        range: None,
+        attrs: &[Attr("id", S)],
+        gsis: &[],
+        ttl: Some("expires_at"),
+    },
+    Table {
         name: "person_unit",
         hash: "person_id",
         range: Some("entity_id"),
