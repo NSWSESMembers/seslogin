@@ -503,7 +503,7 @@ This section covers correctness bugs, race conditions, performance hazards, and 
 
 #### ~~`get_or_create_nitc_event_for_day` — duplicate event creation~~ ✓ Fixed
 
-Was: a GSI read followed by an unconditional `PutItem` under a random ID, so two concurrent workers could each create an event for the same location, group and date. Now: the ID is derived from those three (`nitc_event_key`) and the put is conditional on `attribute_not_exists(id)`; the loser reads the winner's row back by ID. That read is eventually consistent (see "Eventual consistency" below).
+Was: a GSI read followed by an unconditional `PutItem` under a random ID, so two concurrent workers could each create an event for the same location, group and date. Now: the ID is derived from those three (`nitc_event_key`) and the put is conditional on `attribute_not_exists(id)`; the loser reads the winner's row back by ID.
 
 #### ~~`end_period` — concurrent check-out~~ ✓ Fixed
 
@@ -588,6 +588,4 @@ DynamoDB reads are eventually consistent unless they ask otherwise, and a GSI ca
 - **`get_user_id_by_email`** (`email-index`): a user logging in immediately after their account is created may not be found.
 - **`get_person_id_by_registration_number`** (`registration_number-index`): a member created moments before scanning in may not be found.
 
-Base-table reads are eventually consistent by default too, including `get_records`, which backs most of the `get_*` batch reads. The ones that ask for a strongly consistent read are kiosk sign-in's (`kiosk_key` and the session it names), user and API token verification, and `list_users`, among others: search for `consistent_read(true)`.
-
-- **`get_nitc_event_by_id`** does not ask for one. After losing the create race, `get_or_create_nitc_event_for_day` can therefore miss the winner's row and fail with "vanished after conditional-put conflict".
+Base-table reads are eventually consistent by default too, including `get_records`, which backs most of the `get_*` batch reads. The ones that ask for a strongly consistent read are kiosk sign-in's (`kiosk_key` and the session it names), user and API token verification, `get_nitc_event_by_id` and `list_users`, among others: search for `consistent_read(true)`.

@@ -166,6 +166,8 @@ impl db::NitcEventStore for Handler {
             .get_item()
             .table_name(self.table_name("nitc_event"))
             .key("id", AttributeValue::S(id.to_string()))
+            // get_or_create_nitc_event_for_day reads back the row that won a create race.
+            .consistent_read(true)
             .return_consumed_capacity(ReturnConsumedCapacity::Total)
             .send()
             .await
