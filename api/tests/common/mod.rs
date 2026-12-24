@@ -88,6 +88,8 @@ pub(crate) struct FakeMetrics {
     /// The batches already added.
     pub(crate) tokens: HashSet<String>,
     pub(crate) series: BTreeMap<(String, BTreeMap<String, String>), db::MetricRow>,
+    /// When each member was last active.
+    pub(crate) members: BTreeMap<String, u64>,
 }
 
 impl FakeDb {

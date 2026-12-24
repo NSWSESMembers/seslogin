@@ -10,7 +10,10 @@ use super::PersonId;
 use super::auth::{AuthGuard, AuthRequirement, require_location_write_access, require_writable};
 use super::dataloader::DatabaseLoader;
 use super::error::{ApiError, ErrorCode};
-use super::events::{enqueue_nitc_export, publish_period_closed, publish_period_opened};
+use super::events::{
+    enqueue_nitc_export, note_signed_in, note_signed_out, publish_period_closed,
+    publish_period_opened,
+};
 use super::kiosk_badges::{BadgeAward, TrophyChange, award_kiosk_badges, kiosk_trophy_changes};
 use super::people::Person;
 use super::periods::Period;
@@ -124,6 +127,7 @@ impl<A: App + HasDb + HasQueues + HasRealtime + Send + Sync + 'static> KioskScan
                 },
             )
             .await?;
+        note_signed_out(ctx, &rec);
         rec.start_time = start_time as u64;
         rec.end_time = Some(end_time as u64);
         rec.category_id = Some(category_id.to_string());
@@ -309,6 +313,7 @@ impl<A: App + HasDb + HasQueues + HasRealtime + Send + Sync + 'static> KioskScan
                 .db()
                 .start_period_for_person_location(&person_id, location_id, Some(session_id), None)
                 .await?;
+            note_signed_in(ctx, &rec);
             publish_period_opened(self.app.as_ref(), ctx, location_id, &rec).await;
 
             // A kiosk that predates badges doesn't select `awardedBadges`; anything earned
@@ -496,6 +501,7 @@ impl<A: App + HasDb + HasQueues + HasRealtime + Send + Sync + 'static> KioskScan
             .db()
             .start_guest_period(location_id, name, reason, session_id)
             .await?;
+        note_signed_in(ctx, &rec);
         publish_period_opened(self.app.as_ref(), ctx, location_id, &rec).await;
         Ok(Period::new(rec))
     }
@@ -537,6 +543,7 @@ impl<A: App + HasDb + HasQueues + HasRealtime + Send + Sync + 'static> KioskScan
         }
 
         let updated = self.app.db().end_period(&rec, Some(&session_id)).await?;
+        note_signed_out(ctx, &rec);
         publish_period_closed(
             self.app.as_ref(),
             ctx,

@@ -9,7 +9,9 @@ use tracing::{debug, warn};
 use super::PersonId;
 use super::dataloader::DatabaseLoader;
 use crate::app::{App, HasDb, HasQueues, HasRealtime};
+use crate::auth::AuthInfo;
 use crate::db::{self, NitcEventStore};
+use crate::metrics::events;
 use crate::queue::{self, Handler as _};
 use crate::realtime::{self, Handler as _};
 
@@ -140,6 +142,55 @@ pub(super) async fn publish_period_closed<A: App + HasDb + HasRealtime + Send + 
             "Failed to publish realtime period.closed for period {}: {:#}",
             period.id, e
         );
+    }
+}
+
+/// Who signed in or out, and how, for the metrics. `None` for a caller that can't.
+fn attendance(
+    ctx: &Context<'_>,
+    location_id: &str,
+    period: &db::Period,
+) -> Option<events::Attendance> {
+    let method = match ctx.data_opt::<AuthInfo>()? {
+        AuthInfo::Session { .. } => events::Method::Kiosk,
+        AuthInfo::Member { .. } => events::Method::Tally,
+        AuthInfo::User { .. } => events::Method::Admin,
+        AuthInfo::PeriodLink { .. } => events::Method::EditLink,
+        AuthInfo::ApiToken { .. } => return None,
+    };
+    let guest = period.guest_name.is_some();
+    Some(events::Attendance {
+        location_id: location_id.to_owned(),
+        method,
+        kind: if guest {
+            events::Kind::Guest
+        } else {
+            events::Kind::Member
+        },
+        // An admin closing someone's sign-in doesn't show that member using anything.
+        person_id: period
+            .person_id
+            .clone()
+            .filter(|_| method != events::Method::Admin),
+    })
+}
+
+/// Count a sign-in towards the metrics.
+pub(super) fn note_signed_in(ctx: &Context<'_>, period: &db::Period) {
+    if let Some(attendance) = attendance(ctx, &period.location_id, period) {
+        events::emit(events::Event::SignIn(attendance));
+    }
+}
+
+/// Count an open sign-in having been closed towards the metrics: `period` as it was
+/// before. Does nothing for one that was closed or deleted already, so that a kiosk's
+/// retry or a later correction doesn't count again.
+pub(super) fn note_signed_out(ctx: &Context<'_>, period: &db::Period) {
+    if period.end_time.is_some() || period.deleted.is_some() {
+        return;
+    }
+    if let Some(attendance) = attendance(ctx, &period.location_id, period) {
+        events::emit(events::Event::SignOut(attendance));
     }
 }
 

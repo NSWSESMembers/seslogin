@@ -93,10 +93,17 @@ impl db::PeriodStore for FakeDb {
     }
     async fn end_period(
         &self,
-        _period: &db::Period,
-        _signed_out_session_id: Option<&str>,
+        period: &db::Period,
+        signed_out_session_id: Option<&str>,
     ) -> db::Result<db::Period> {
-        unsupported()
+        let mut periods = self.periods.lock().unwrap();
+        let period = periods
+            .get_mut(&period.id)
+            .ok_or_else(|| db::Error::NotFound(period.id.clone()))?;
+        period.end_time = Some(seslogin::clock::now_sec());
+        period.signed_out_session_id = signed_out_session_id.map(str::to_string);
+        period.version += 1;
+        Ok(period.clone())
     }
     async fn start_period_for_person_location(
         &self,
@@ -133,12 +140,36 @@ impl db::PeriodStore for FakeDb {
     }
     async fn start_guest_period(
         &self,
-        _location_id: &str,
-        _guest_name: &str,
-        _comment: Option<&str>,
-        _signed_in_session_id: &str,
+        location_id: &str,
+        guest_name: &str,
+        comment: Option<&str>,
+        signed_in_session_id: &str,
     ) -> db::Result<db::Period> {
-        unsupported()
+        let now = seslogin::clock::now_sec();
+        let period = db::Period {
+            id: seslogin::dynamodb::new_id(),
+            person_id: None,
+            guest_name: Some(guest_name.to_string()),
+            comment: comment.map(str::to_string),
+            location_id: location_id.to_string(),
+            category_id: None,
+            start_time: now,
+            end_time: None,
+            signed_in_session_id: Some(signed_in_session_id.to_string()),
+            signed_out_session_id: None,
+            version: 1,
+            nitc_event_id: None,
+            nitc_participant_id: None,
+            nitc_exported_version: None,
+            deleted: None,
+            created_at: Some(now),
+            updated_at: Some(now),
+        };
+        self.periods
+            .lock()
+            .unwrap()
+            .insert(period.id.clone(), period.clone());
+        Ok(period)
     }
     async fn create_period(
         &self,

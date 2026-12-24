@@ -20,6 +20,12 @@ const VALUE_PREFIX: &str = "n_";
 /// How long a series is kept after its last increment.
 const SERIES_TTL_S: u64 = 90 * 24 * 60 * 60;
 
+/// How long a member's row is kept after they were last active: a day more than the
+/// longest window counted.
+const MEMBER_TTL_S: u64 = 31 * 24 * 60 * 60;
+
+const MEMBER_ID_PREFIX: &str = "member#";
+
 /// The most writes DynamoDB takes in one transaction.
 const MAX_TRANSACTION_ITEMS: usize = 100;
 
@@ -179,6 +185,45 @@ impl db::MetricStore for Handler {
         Ok(())
     }
 
+    async fn record_member_activity(&self, person_id: &str, at: u64) -> db::Result<()> {
+        if self.read_only {
+            return Err(db::Error::MutationDisabled);
+        }
+        let result = self
+            .client
+            .update_item()
+            .table_name(self.table_name("metric"))
+            .key(
+                "id",
+                AttributeValue::S(format!("{MEMBER_ID_PREFIX}{person_id}")),
+            )
+            .update_expression("SET last_active_at = :at, expires_at = :expires_at")
+            .condition_expression("attribute_not_exists(id) OR last_active_at < :at")
+            .expression_attribute_values(":at", AttributeValue::N(at.to_string()))
+            .expression_attribute_values(
+                ":expires_at",
+                AttributeValue::N((at + MEMBER_TTL_S).to_string()),
+            )
+            .return_consumed_capacity(ReturnConsumedCapacity::Total)
+            .send()
+            .await;
+        match result {
+            Ok(resp) => {
+                record_capacity(
+                    "record_member_activity",
+                    resp.consumed_capacity(),
+                    CapKind::Write,
+                );
+                Ok(())
+            }
+            // Already known to have been active since.
+            Err(SdkError::ServiceError(se)) if se.err().is_conditional_check_failed_exception() => {
+                Ok(())
+            }
+            Err(e) => Err(Error::Infrastructure(sdk_err_msg(e))),
+        }
+    }
+
     async fn read_metrics(&self) -> db::Result<db::MetricTable> {
         let mut table = db::MetricTable::default();
         let mut exclusive_start_key: Option<HashMap<String, AttributeValue>> = None;
@@ -193,8 +238,25 @@ impl db::MetricStore for Handler {
                 .await
                 .map_err(|e| Error::Infrastructure(sdk_err_msg(e)))?;
             record_capacity("read_metrics", resp.consumed_capacity(), CapKind::Read);
+            let (members, series): (Vec<_>, Vec<_>) = resp
+                .items
+                .unwrap_or_default()
+                .into_iter()
+                .partition(|item| {
+                    item.get("id")
+                        .and_then(|id| id.as_s().ok())
+                        .is_some_and(|id| id.starts_with(MEMBER_ID_PREFIX))
+                });
+            for member in members {
+                let last_active_at = Item(member)
+                    .i64_field("last_active_at")
+                    .map_err(HydrationError::from)?;
+                table
+                    .members_last_active
+                    .extend(last_active_at.map(|at| at as u64));
+            }
             table.series.extend(
-                hydrate_items_lenient(resp.items)
+                hydrate_items_lenient(Some(series))
                     .into_iter()
                     .map(|row| row.map_err(db::Error::from)),
             );

@@ -2,13 +2,15 @@
 
 mod common;
 
+use std::collections::BTreeSet;
+
 use base64::Engine as _;
 use common::{FakeDb, fake_app, seed_location};
 use serde_json::json;
 use seslogin::client_info::ClientInfo;
 use seslogin::cloudwatch_logs::LogsEvent;
-use seslogin::db;
-use seslogin::metrics::{exposition::Exposition, ingest, live, stored};
+use seslogin::db::{self, MetricStore as _};
+use seslogin::metrics::{active, exposition::Exposition, ingest, live, stored};
 
 const NOW: u64 = 1_800_000_000;
 const HOUR: u64 = 3600;
@@ -215,7 +217,8 @@ fn api_request(changes: serde_json::Value) -> serde_json::Value {
 
 async fn stored(db: &FakeDb) -> String {
     let mut out = Exposition::default();
-    stored::collect(db, &mut out).await;
+    let kiosk_units = BTreeSet::from(["unit-a".to_string()]);
+    stored::collect(db, &kiosk_units, NOW, &mut out).await;
     out.render()
 }
 
@@ -259,4 +262,97 @@ async fn api_requests_are_counted_once_per_delivery() {
     ] {
         assert_line(&text, &line);
     }
+}
+
+fn attendance(event: &str, method: &str, person_id: Option<&str>) -> serde_json::Value {
+    let mut line = json!({
+        "log_type": "metric", "event": event, "location_id": "unit-a", "method": method,
+        "kind": if person_id == Some("guest") { "guest" } else { "member" },
+    });
+    if let Some(id) = person_id.filter(|id| *id != "guest") {
+        line["person_id"] = id.into();
+    }
+    line
+}
+
+#[tokio::test]
+async fn sign_ins_count_and_each_member_is_active_once() {
+    let app = fake_app();
+    let event = logs_event(
+        "seslogin-api",
+        &[
+            attendance("sign_in", "kiosk", Some("alice")),
+            attendance("sign_out", "kiosk", Some("alice")),
+            attendance("sign_in", "tally", Some("bob")),
+            attendance("sign_in", "kiosk", Some("guest")),
+            attendance("sign_out", "admin", None),
+        ],
+    );
+    ingest::ingest(&app.db, &event).await.unwrap();
+    app.db
+        .record_member_activity("carol", NOW - 2 * HOUR)
+        .await
+        .unwrap();
+
+    let text = stored(&app.db).await;
+    let unit = r#"location_id="unit-a""#;
+    for line in [
+        format!(r#"seslogin_sign_ins_total{{kind="member",{unit},method="kiosk"}} 1"#),
+        format!(r#"seslogin_sign_ins_total{{kind="member",{unit},method="tally"}} 1"#),
+        format!(r#"seslogin_sign_ins_total{{kind="guest",{unit},method="kiosk"}} 1"#),
+        format!(r#"seslogin_sign_outs_total{{kind="member",{unit},method="kiosk"}} 1"#),
+        format!(r#"seslogin_sign_outs_total{{kind="member",{unit},method="admin"}} 1"#),
+        // Shown before the first, so that the first counts.
+        format!(r#"seslogin_sign_outs_total{{kind="guest",{unit},method="kiosk"}} 0"#),
+        r#"seslogin_active_members{window="5m"} 2"#.to_string(),
+        r#"seslogin_active_members{window="1h"} 2"#.to_string(),
+        r#"seslogin_active_members{window="8h"} 3"#.to_string(),
+        r#"seslogin_active_members{window="30d"} 3"#.to_string(),
+    ] {
+        assert_line(&text, &line);
+    }
+    assert!(!text.contains("alice") && !text.contains("bob"), "{text}");
+}
+
+#[tokio::test]
+async fn the_backfill_takes_each_members_latest_time_and_never_goes_back() {
+    let app = fake_app();
+    seed_location(&app, "unit-a", "Test A Unit");
+    let day = 24 * HOUR;
+    let mut long_ago = period("old", "unit-a", false, NOW - 40 * day);
+    long_ago.end_time = Some(NOW - 40 * day + HOUR);
+    let mut finished = period("p1", "unit-a", false, NOW - 3 * day);
+    finished.end_time = Some(NOW - 3 * day + HOUR);
+    let mut later = period("p2", "unit-a", false, NOW - 10 * HOUR);
+    later.person_id = finished.person_id.clone();
+    // An end time still to come isn't activity in the future.
+    later.end_time = Some(NOW + HOUR);
+    let known = period("p3", "unit-a", false, NOW - 5 * day);
+    for p in [
+        long_ago,
+        finished,
+        later,
+        known,
+        period("g", "unit-a", true, NOW - HOUR),
+    ] {
+        app.db.periods.lock().unwrap().insert(p.id.clone(), p);
+    }
+    app.db
+        .record_member_activity("person-p3", NOW - HOUR)
+        .await
+        .unwrap();
+
+    assert_eq!(active::backfill(&app.db, NOW, true).await.unwrap(), 2);
+    assert_eq!(app.db.metrics.lock().unwrap().members.len(), 1);
+
+    assert_eq!(active::backfill(&app.db, NOW, false).await.unwrap(), 2);
+    let members = app.db.metrics.lock().unwrap().members.clone();
+    assert_eq!(
+        members,
+        [
+            ("person-p1".to_string(), NOW),
+            ("person-p3".to_string(), NOW - HOUR)
+        ]
+        .into()
+    );
 }

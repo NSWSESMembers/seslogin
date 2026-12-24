@@ -15,6 +15,10 @@ impl<D: db::Handler> db::MetricStore for AuditingHandler<D> {
         self.inner.add_metrics(token, increments, at).await
     }
 
+    async fn record_member_activity(&self, person_id: &str, at: u64) -> db::Result<()> {
+        self.inner.record_member_activity(person_id, at).await
+    }
+
     async fn read_metrics(&self) -> db::Result<db::MetricTable> {
         self.inner.read_metrics().await
     }

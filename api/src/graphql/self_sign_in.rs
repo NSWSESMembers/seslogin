@@ -21,7 +21,10 @@ use tracing::warn;
 
 use super::auth::{require_member_location, require_writable};
 use super::error::{ApiError, ErrorCode};
-use super::events::{enqueue_nitc_export, publish_period_closed, publish_period_opened};
+use super::events::{
+    enqueue_nitc_export, note_signed_in, note_signed_out, publish_period_closed,
+    publish_period_opened,
+};
 use super::locations::Location;
 use super::people::Person;
 use super::periods::Period;
@@ -363,6 +366,7 @@ impl<A: App + HasDb + HasQueues + HasRealtime + Send + Sync + 'static> SelfSignI
             .db()
             .start_period_for_person_location(&person.id, &location_id, None, None)
             .await?;
+        note_signed_in(ctx, &rec);
         publish_period_opened(self.app.as_ref(), ctx, &location_id, &rec).await;
         Ok(Period::new(rec))
     }
@@ -456,6 +460,7 @@ impl<A: App + HasDb + HasQueues + HasRealtime + Send + Sync + 'static> SelfSignI
                 }
                 e => e.into(),
             })?;
+        note_signed_out(ctx, &rec);
         let old_nitc_event_id = rec.nitc_event_id.clone();
         rec.start_time = start_time as u64;
         rec.end_time = Some(end_time as u64);

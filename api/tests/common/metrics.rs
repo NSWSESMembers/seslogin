@@ -33,10 +33,18 @@ impl db::MetricStore for FakeDb {
         Ok(())
     }
 
+    async fn record_member_activity(&self, person_id: &str, at: u64) -> db::Result<()> {
+        let mut store = self.metrics.lock().unwrap();
+        let last = store.members.entry(person_id.to_string()).or_default();
+        *last = at.max(*last);
+        Ok(())
+    }
+
     async fn read_metrics(&self) -> db::Result<db::MetricTable> {
         let store = self.metrics.lock().unwrap();
         Ok(db::MetricTable {
             series: store.series.values().cloned().map(Ok).collect(),
+            members_last_active: store.members.values().copied().collect(),
         })
     }
 }

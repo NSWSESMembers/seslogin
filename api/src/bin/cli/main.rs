@@ -23,6 +23,7 @@ mod format;
 mod kiosk_key;
 mod location;
 mod lookup;
+mod metrics;
 mod nitc;
 mod period;
 mod person;
@@ -39,6 +40,7 @@ use category::{CategoryCmd, run_category_create, run_category_edit};
 use clap::{Parser, Subcommand};
 use kiosk_key::{KioskKeyCmd, run_kiosk_key_reconcile};
 use location::LocationCmd;
+use metrics::{MetricsCmd, run_metrics_backfill_activity};
 use nitc::{
     NitcEventCmd, NitcGroupCmd, NitcTagCmd, run_nitc_group_create, run_nitc_group_delete,
     run_nitc_group_edit,
@@ -94,6 +96,11 @@ enum Object {
     KioskKey {
         #[command(subcommand)]
         cmd: KioskKeyCmd,
+    },
+    /// The `metric` table, behind the Prometheus metrics.
+    Metrics {
+        #[command(subcommand)]
+        cmd: MetricsCmd,
     },
     /// Attendance periods.
     Period {
@@ -256,6 +263,14 @@ async fn run_cli() -> Result<()> {
     } = &cli.object
     {
         return run_kiosk_key_reconcile(&db_prefix, cli.dry_run).await;
+    }
+
+    // And for the metrics backfill.
+    if let Object::Metrics {
+        cmd: MetricsCmd::BackfillActivity,
+    } = &cli.object
+    {
+        return run_metrics_backfill_activity(&db_prefix, cli.dry_run).await;
     }
 
     // And for retiring dead sessions.
@@ -462,6 +477,9 @@ async fn run(db: &impl Handler, object: Object) -> Result<()> {
         // Handled in `main` before the shared read-only DB is opened.
         Object::KioskKey { .. } => {
             unreachable!("kiosk-key reconcile is handled before the read-only DB is opened")
+        }
+        Object::Metrics { .. } => {
+            unreachable!("metrics backfill is handled before the read-only DB is opened")
         }
         Object::Id { .. } => unreachable!("id is handled before DB setup"),
         Object::Ses { .. } => unreachable!("ses is handled before DB setup"),

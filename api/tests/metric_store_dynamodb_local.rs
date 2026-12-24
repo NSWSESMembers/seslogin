@@ -96,3 +96,18 @@ async fn concurrent_batches_all_count() {
     }
     assert_eq!(rows(&h, &run).await[0].values["total"], 10.0);
 }
+
+#[tokio::test]
+#[ignore = "needs DynamoDB Local"]
+async fn a_members_activity_only_moves_forward() {
+    let h = local_handler().await;
+    let id = nanoid::nanoid!(12);
+    // A time no other run uses, so the row can be found.
+    let at = seslogin::clock::now_sec() + 1_000_000 + rand::random_range(0..1_000_000_u64);
+    for t in [at - 7, at, at - 3] {
+        h.record_member_activity(&id, t).await.unwrap();
+    }
+    let active = h.read_metrics().await.unwrap().members_last_active;
+    assert!(active.contains(&at));
+    assert!(!active.contains(&(at - 7)) && !active.contains(&(at - 3)));
+}

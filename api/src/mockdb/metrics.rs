@@ -12,6 +12,10 @@ impl db::MetricStore for Handler {
         Self::unsupported()
     }
 
+    async fn record_member_activity(&self, _person_id: &str, _at: u64) -> db::Result<()> {
+        Self::unsupported()
+    }
+
     async fn read_metrics(&self) -> db::Result<db::MetricTable> {
         Self::unsupported()
     }

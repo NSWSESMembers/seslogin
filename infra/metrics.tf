@@ -4,7 +4,7 @@
 # seslogin-metrics, over a public Function URL with a bearer token. The token itself is
 # known only to Prometheus: here, and in the Lambda, there is only its SHA-256.
 #
-# What has happened (API requests and so on) is counted from log lines:
+# What has happened (API requests, sign-ins and so on) is counted from log lines:
 #
 # log group → subscription filter → seslogin-metrics-ingest → the metric table
 #
@@ -189,7 +189,7 @@ resource "aws_cloudwatch_log_subscription_filter" "metrics" {
 
   name            = "metrics"
   log_group_name  = "/aws/lambda/${each.key}"
-  filter_pattern  = "{ $.log_type = \"api_request\" }"
+  filter_pattern  = "{ ($.log_type = \"api_request\") || ($.log_type = \"metric\") }"
   destination_arn = aws_lambda_function.metrics_ingest.arn
 
   depends_on = [aws_lambda_permission.metrics_ingest_logs]

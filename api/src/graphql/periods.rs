@@ -16,7 +16,7 @@ use super::auth::{
 use super::categories::Category;
 use super::dataloader::DatabaseLoader;
 use super::error::ApiError;
-use super::events::{enqueue_nitc_export, publish_period_closed};
+use super::events::{enqueue_nitc_export, note_signed_out, publish_period_closed};
 use super::kiosk_badges::apply_badge_events_for_period;
 use super::locations::Location;
 use super::people::Person;
@@ -514,6 +514,7 @@ impl<A: App + HasDb + HasQueues + HasMail + HasRealtime + Send + Sync + 'static>
         // location (`existing`), because the edit may have moved the period to
         // a different one, and the old location's kiosk is what has it open.
         if existing.end_time.is_none() && existing.deleted.is_none() {
+            note_signed_out(ctx, &existing);
             publish_period_closed(
                 self.app.as_ref(),
                 ctx,
@@ -632,6 +633,7 @@ impl<A: App + HasDb + HasQueues + HasMail + HasRealtime + Send + Sync + 'static>
         // publishes only when the period was previously open, and to the old
         // location.
         if existing.end_time.is_none() && existing.deleted.is_none() {
+            note_signed_out(ctx, &existing);
             publish_period_closed(
                 self.app.as_ref(),
                 ctx,
@@ -715,6 +717,7 @@ impl<A: App + HasDb + HasQueues + HasMail + HasRealtime + Send + Sync + 'static>
         // Always sets an end_time; see `update_period` above for why this
         // publishes only when the period was previously open.
         if existing.end_time.is_none() && existing.deleted.is_none() {
+            note_signed_out(ctx, &existing);
             publish_period_closed(
                 self.app.as_ref(),
                 ctx,

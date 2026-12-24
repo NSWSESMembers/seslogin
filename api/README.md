@@ -850,6 +850,9 @@ Every request needs the scrape token as a bearer token. The Lambda has only its 
 | Metric | Labels | What it is |
 | --- | --- | --- |
 | `seslogin_signed_in` | `location_id`, `kind`, `age` | People signed in now. `kind` is `member` or `guest`; `age` is `under_12h` or `over_12h`, the latter having probably forgotten to sign out |
+| `seslogin_sign_ins_total` | `location_id`, `method`, `kind` | Sign-ins. `method` is `kiosk` or `tally` |
+| `seslogin_sign_outs_total` | `location_id`, `method`, `kind` | Open sign-ins closed. `method` is `kiosk`, `tally`, `admin` or `edit_link` |
+| `seslogin_active_members` | `window` | Different members who signed themselves in or out in the last `5m`, `1h`, `8h`, `24h`, `7d` or `30d`. Not guests, nor what an admin did for a member |
 | `seslogin_kiosk_last_contact_timestamp_seconds` | `session_id`, `name`, `location_id`, `env` | When each working kiosk last checked in |
 | `seslogin_member_sync_last_success_timestamp_seconds` | `location_id` | When the unit's members last synced from SES |
 | `seslogin_queue_messages` | `queue`, `state` | Messages in the SQS queues and their dead-letter queues |
@@ -865,9 +868,15 @@ Every request needs the scrape token as a bearer token. The Lambda has only its 
 
 No label may identify a person: unit and kiosk names are fine, a member's, user's or guest's name, email or ID is not.
 
-The gauges are read at scrape time (`metrics/live.rs`). The totals of what has happened are counted from log lines: a CloudWatch subscription filter on each log group invokes `seslogin-metrics-ingest` (`metrics/ingest.rs`), which adds them to the `metric` table, usually within seconds. No request waits on it. A batch is counted once even if delivered twice; one that still fails after Lambda's two retries is lost, and why is in `/aws/lambda/seslogin-metrics-ingest`. The filters exist only while `metrics_token_sha256` is set.
+The gauges are read at scrape time (`metrics/live.rs`). The totals of what has happened are counted from log lines: a CloudWatch subscription filter on each log group invokes `seslogin-metrics-ingest` (`metrics/ingest.rs`), which adds them to the `metric` table, usually within seconds. No request waits on it. The lines are the API's `api_request` ones and, for what they don't say, `metric` ones (`metrics/events.rs`), logged only on Lambda. A batch is counted once even if delivered twice; one that still fails after Lambda's two retries is lost, and why is in `/aws/lambda/seslogin-metrics-ingest`. The filters exist only while `metrics_token_sha256` is set.
 
 `service` is the API Lambda's name. `operation` is the name the client gave, so it is kept only for a request whose sign-in was accepted, or for one of the operations our pages send before sign-in (`PUBLIC_OPERATIONS` in `metrics/ingest.rs`: add a new one there); anything else is `other`.
+
+`seslogin_active_members` comes from when each member was last active, also in the `metric` table. Fill that in once from the last 30 days of periods, or the longer windows start from nothing:
+
+```bash
+cargo run --bin cli -- --dry-run metrics backfill-activity   # then without --dry-run
+```
 
 To see what would be served from the database `DB_PREFIX` names (it only reads):
 
@@ -903,6 +912,8 @@ With a 60-second scrape, use ranges of at least 3 minutes. `increase()` can't se
 ```promql
 # People signed in, by unit name
 sum by (name) (seslogin_signed_in * on (location_id) group_left (name) seslogin_location_info)
+# Kiosk sign-ins in the last hour, by unit
+sum by (location_id) (increase(seslogin_sign_ins_total{method="kiosk"}[1h]))
 # Kiosks that haven't checked in for 30 minutes
 time() - seslogin_kiosk_last_contact_timestamp_seconds > 1800
 # Requests a minute, by result

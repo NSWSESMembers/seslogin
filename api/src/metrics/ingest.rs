@@ -6,13 +6,17 @@
 //! twice, within a few minutes. After that the batch is lost, and the counters are short
 //! by what was in it.
 
+use std::collections::BTreeMap;
+
 use anyhow::{Context as _, Result};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
+use super::events::Event;
 use super::exposition::labels;
 use super::stored::{
     API_COLD_STARTS, API_DYNAMODB_UNITS, API_REQUEST_DURATION, API_REQUESTS, INGESTED, Increments,
+    SIGN_INS, SIGN_OUTS, attendance_labels,
 };
 use crate::cloudwatch_logs::{LogBatch, LogsEvent, decode};
 use crate::db;
@@ -142,6 +146,27 @@ impl ApiRequest {
 #[serde(tag = "log_type", rename_all = "snake_case")]
 enum Counted {
     ApiRequest(ApiRequest),
+    Metric(Event),
+}
+
+fn count_event(event: &Event, increments: &mut Increments) {
+    match event {
+        Event::SignIn(a) => {
+            let labels = attendance_labels(&a.location_id, a.method, a.kind);
+            increments.count(&SIGN_INS, labels, 1.0);
+        }
+        Event::SignOut(a) => {
+            let labels = attendance_labels(&a.location_id, a.method, a.kind);
+            increments.count(&SIGN_OUTS, labels, 1.0);
+        }
+    }
+}
+
+/// The member an event shows using the system, if any.
+fn active_member(event: &Event) -> Option<&str> {
+    match event {
+        Event::SignIn(a) | Event::SignOut(a) => a.person_id.as_deref(),
+    }
 }
 
 /// The Lambda a log group belongs to, or the log group's own name.
@@ -162,6 +187,10 @@ fn batch_token(batch: &LogBatch) -> String {
     hex::encode(&hasher.finalize()[..16])
 }
 
+fn unix_seconds(timestamp_ms: i64) -> Result<u64> {
+    u64::try_from(timestamp_ms / 1000).context("a log line from before 1970")
+}
+
 /// Count a batch's lines, returning how many counted.
 pub async fn ingest<D: db::MetricStore>(db: &D, event: &LogsEvent) -> Result<usize> {
     let batch = decode(event)?;
@@ -169,9 +198,17 @@ pub async fn ingest<D: db::MetricStore>(db: &D, event: &LogsEvent) -> Result<usi
     let mut increments = Increments::default();
     let mut counted = 0;
     let mut newest_ms = 0;
+    let mut active: BTreeMap<String, u64> = BTreeMap::new();
     for line in batch.lines() {
         match serde_json::from_str::<Counted>(&line.message) {
             Ok(Counted::ApiRequest(request)) => request.count(source, &mut increments),
+            Ok(Counted::Metric(event)) => {
+                count_event(&event, &mut increments);
+                if let Some(person_id) = active_member(&event) {
+                    let at = active.entry(person_id.to_owned()).or_default();
+                    *at = unix_seconds(line.timestamp)?.max(*at);
+                }
+            }
             // The ID finds the line in CloudWatch; its text isn't repeated here.
             Err(e) => {
                 tracing::error!(log_event_id = line.id, "Skipping a log line: {e}");
@@ -185,7 +222,13 @@ pub async fn ingest<D: db::MetricStore>(db: &D, event: &LogsEvent) -> Result<usi
         return Ok(0);
     }
     increments.count(&INGESTED, labels(&[("source", source)]), counted as f64);
-    let at = u64::try_from(newest_ms / 1000).context("a log line from before 1970")?;
+    // First, since repeating it does no harm.
+    for (person_id, at) in &active {
+        db.record_member_activity(person_id, *at)
+            .await
+            .context("recording a member's activity")?;
+    }
+    let at = unix_seconds(newest_ms)?;
     db.add_metrics(&batch_token(&batch), &increments.into_rows(), at)
         .await
         .context("storing metrics")?;

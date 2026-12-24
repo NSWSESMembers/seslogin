@@ -69,13 +69,14 @@ pub(super) fn collected<T>(out: &mut Exposition, collector: &str, result: Result
 }
 
 /// Add every live gauge to `out`. A part that can't be read is left out and reported in
-/// `seslogin_collector_success`, rather than failing the parts that can.
+/// `seslogin_collector_success`, rather than failing the parts that can. Returns the units
+/// with a working kiosk.
 pub async fn collect<D: db::Handler>(
     db: &D,
     queues: Result<Vec<QueueDepth>>,
     now: u64,
     out: &mut Exposition,
-) {
+) -> BTreeSet<String> {
     out.set(
         &BUILD_INFO,
         labels(&[("revision", crate::environment::GIT_REV)]),
@@ -93,17 +94,17 @@ pub async fn collect<D: db::Handler>(
     if let Some(locations) = collected(out, "locations", locations) {
         add_locations(&locations, out);
     }
-    let kiosks = collected(out, "kiosks", sessions).map(|sessions| {
-        let kiosks = working_kiosks(sessions);
-        add_kiosks(&kiosks, out);
-        kiosks
-    });
+    let kiosks = collected(out, "kiosks", sessions).map(working_kiosks);
+    let kiosks = kiosks.unwrap_or_default();
+    add_kiosks(&kiosks, out);
+    let kiosk_units = BTreeSet::from_iter(kiosks.into_iter().map(|k| k.location_id));
     if let Some(periods) = collected(out, "signed_in", periods) {
-        add_signed_in(&periods, kiosks.as_deref().unwrap_or_default(), now, out);
+        add_signed_in(&periods, &kiosk_units, now, out);
     }
     if let Some(queues) = collected(out, "queues", queues) {
         add_queues(&queues, out);
     }
+    kiosk_units
 }
 
 fn add_locations(locations: &[Location], out: &mut Exposition) {
@@ -177,9 +178,13 @@ fn signed_in_labels(location_id: &str, guest: bool, forgotten: bool) -> super::e
 
 /// Units with a working kiosk are always present, at 0 when nobody is there. Others
 /// appear only while someone is signed in.
-fn add_signed_in(periods: &[Period], kiosks: &[Session], now: u64, out: &mut Exposition) {
-    let with_kiosks: BTreeSet<&str> = kiosks.iter().map(|k| k.location_id.as_str()).collect();
-    for location_id in with_kiosks {
+fn add_signed_in(
+    periods: &[Period],
+    kiosk_units: &BTreeSet<String>,
+    now: u64,
+    out: &mut Exposition,
+) {
+    for location_id in kiosk_units {
         for (guest, forgotten) in [(false, false), (false, true), (true, false), (true, true)] {
             out.zero(&SIGNED_IN, signed_in_labels(location_id, guest, forgotten));
         }

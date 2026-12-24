@@ -1,10 +1,12 @@
 //! The metrics kept in the `metric` table: what they are, how one event adds to them, and
 //! showing their totals.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context as _, Result, bail};
 
+use super::active;
+use super::events::{Kind as PersonKind, Method, label};
 use super::exposition::{Exposition, Histogram, Kind, Labels, Metric, labels};
 use super::live::collected;
 use crate::db::{self, MetricIncrement, MetricRow, MetricValues};
@@ -30,6 +32,14 @@ pub(super) static INGESTED: Metric = Metric::counter(
     "seslogin_ingested_events_total",
     "Log events counted into these metrics, by the log group they came from.",
 );
+pub(super) static SIGN_INS: Metric = Metric::counter(
+    "seslogin_sign_ins_total",
+    "Sign-ins, by unit, method (kiosk or tally) and kind (member or guest).",
+);
+pub(super) static SIGN_OUTS: Metric = Metric::counter(
+    "seslogin_sign_outs_total",
+    "Open sign-ins closed, by unit, method (kiosk, tally, admin or edit_link) and kind (member or guest).",
+);
 static INGESTED_LAST: Metric = Metric::gauge(
     "seslogin_ingested_last_event_timestamp_seconds",
     "When the newest event counted from each log group happened. Old while the API is busy means the pipeline is broken.",
@@ -41,6 +51,8 @@ static STORED: &[&Metric] = &[
     &API_REQUEST_DURATION,
     &API_COLD_STARTS,
     &API_DYNAMODB_UNITS,
+    &SIGN_INS,
+    &SIGN_OUTS,
     &INGESTED,
 ];
 
@@ -96,12 +108,34 @@ impl Increments {
     }
 }
 
-/// Add every stored metric to `out`.
-pub async fn collect<D: db::MetricStore>(db: &D, out: &mut Exposition) {
+pub(super) fn attendance_labels(location_id: &str, method: Method, kind: PersonKind) -> Labels {
+    labels(&[
+        ("location_id", location_id),
+        ("method", &label(method)),
+        ("kind", &label(kind)),
+    ])
+}
+
+/// Add every stored metric to `out`. The units with a working kiosk show their kiosk
+/// sign-ins and sign-outs from the start, at 0, so that the first one counts.
+pub async fn collect<D: db::MetricStore>(
+    db: &D,
+    kiosk_units: &BTreeSet<String>,
+    now: u64,
+    out: &mut Exposition,
+) {
     let table = db.read_metrics().await.context("reading stored metrics");
     let Some(table) = collected(out, "stored", table) else {
         return;
     };
+    active::show(&table.members_last_active, now, out);
+    for location_id in kiosk_units {
+        for kind in [PersonKind::Member, PersonKind::Guest] {
+            for metric in [&SIGN_INS, &SIGN_OUTS] {
+                out.zero(metric, attendance_labels(location_id, Method::Kiosk, kind));
+            }
+        }
+    }
     for row in table.series {
         let shown = row
             .map_err(anyhow::Error::from)

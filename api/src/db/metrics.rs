@@ -1,4 +1,5 @@
-//! Prometheus counters: the `metric` table, one row per series. The row types and
+//! What Prometheus is shown of the past: the `metric` table, one row per series and one
+//! per recently active member. The row types and
 //! [`MetricStore`], the slice of the database that stores them.
 //!
 //! A Lambda's memory doesn't outlive it, so the totals Prometheus reads are kept here:
@@ -35,6 +36,8 @@ pub struct MetricRow {
 pub struct MetricTable {
     /// A row that can't be read is an `Err` in the list rather than failing it.
     pub series: Vec<Result<MetricRow>>,
+    /// When each member recently active was last so, as Unix seconds.
+    pub members_last_active: Vec<u64>,
 }
 
 /// The `metric` table. One of the domain traits [`super::Handler`] is made of.
@@ -49,6 +52,14 @@ pub trait MetricStore: Sync {
         &self,
         token: &str,
         increments: &[MetricIncrement],
+        at: u64,
+    ) -> impl Future<Output = Result<()>> + Send;
+
+    /// Record that a member signed in or out at `at`, unless they are already known to
+    /// have been active since. Forgotten after 31 days.
+    fn record_member_activity(
+        &self,
+        person_id: &str,
         at: u64,
     ) -> impl Future<Output = Result<()>> + Send;
 
