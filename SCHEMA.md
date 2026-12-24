@@ -501,23 +501,19 @@ This section covers correctness bugs, race conditions, performance hazards, and 
 
 ### Race conditions
 
-#### `get_or_create_nitc_event_for_day` — duplicate event creation
+#### ~~`get_or_create_nitc_event_for_day` — duplicate event creation~~ ✓ Fixed
 
-The function reads the GSI to check for an existing event, then issues a bare `PutItem` if none is found. Two concurrent Phase 1 workers processing periods for the same location/topic/date will both see "not found" in the GSI read, both generate a different UUID, and both `PutItem` will succeed — because DynamoDB's table PK uniqueness only checks `id`, not the `(location_id, topic_date)` combination. The result is two separate `nitc_event` items for the same logical event. `get_nitc_event_for_day` will then return `Err(Integrity("Multiple nitc_events..."))` on any subsequent lookup.
+Was: a GSI read followed by an unconditional `PutItem` under a random ID, so two concurrent workers could each create an event for the same location, group and date. Now: the ID is derived from those three (`nitc_event_key`) and the put is conditional on `attribute_not_exists(id)`; the loser reads the winner's row back by ID. That read is eventually consistent (see "Eventual consistency" below).
 
-The fix is to make the event ID deterministic from `(location_id, nitc_group_id, event_date)` — e.g. a UUID v5 namespaced hash — and add `ConditionExpression("attribute_not_exists(id)")` to the `PutItem`. On condition failure, re-read the item by its deterministic ID instead of re-querying the GSI.
+#### ~~`end_period` — concurrent check-out~~ ✓ Fixed
 
-#### `end_period` — concurrent check-out
+Was: an unconditional `SET end_time`, so a second sign-out overwrote the first. Now: conditional on `attribute_not_exists(end_time)`, so the second fails with `NotFound`.
 
-`end_period` issues an unconditional `UpdateItem SET end_time = :now`. The caller reads the period first (to confirm it is active) and then calls `end_period`. Two concurrent check-out requests for the same member can both pass the "still active" read check and both write `end_time`. The result is idempotent (both set `end_time` to approximately the same timestamp), but the first check-out's `end_time` is silently overwritten. Adding `ConditionExpression("attribute_not_exists(end_time)")` would make the second call fail explicitly, which is easier to reason about and can be returned to the caller as a meaningful "already checked out" response.
+#### `assign_period` — period re-assignment and version bumps are not atomic
 
-#### `assign_period` — period re-assignment and version bump are not atomic
+Phase 1 (`api/src/nitc_export.rs`) assigns the period to its event, bumps the event's version, enqueues Phase 2 and only then writes the period's `nitc_exported_version`, as separate operations. If it stops part-way, the period still counts as unsynced, so a retry of the message or `nitc-export backfill` bumps the new event's version and enqueues it again.
 
-Phase 1 calls `set_period_nitc_event` followed by `bump_nitc_event_version` as two separate operations. If the process is killed between them, the period is assigned to the event but no SQS message is enqueued. The period has `nitc_exported_version = period.version` written at the end of `assign_period`, so `list_unsynced_nitc_period_ids_for_location` will not surface it again. The event will only sync if something else bumps its version.
-
-The same window exists in the old-event path: `bump_nitc_event_version(old_event_id)` → `set_period_nitc_event(period_id, desired_event.id)`. If killed after the first bump but before the reassignment, the old event gets a Phase 2 run that correctly excludes the period (it hasn't been reassigned yet), but no Phase 2 runs for the new event unless something triggers it.
-
-This is inherent to the multi-step nature of Phase 1 and is not unique to DynamoDB, but there is no compensating idempotency check in Phase 2 for the "period assigned but event version not bumped" state.
+The gap is a period moving between events. Both events are enqueued only after the period has been reassigned. If Phase 1 stops between the two, the retry sees the period already on its new event, so the old event has had its version bumped but no Phase 2 is enqueued for it. It keeps the participant in SES until something else syncs it.
 
 ---
 
@@ -565,23 +561,13 @@ Was: `REMOVE nitc_participant_id SET nitc_exported_version = :v`. Now: `REMOVE n
 
 ### Performance and scale
 
-#### `list_unsynced_nitc_period_ids_for_location` — full table Scan
+#### `get_person_id_by_registration_number` and `get_person_id_by_ses_api_person_id` — serial queries in member sync
 
-The NITC export loop calls this once per location, and it issues a full `Scan` on the `period` table, applying `location_id = :loc ...` as a `FilterExpression`. DynamoDB's filter expression executes _after_ reading every page of items — the consumed capacity and latency scale with the total number of periods in the table, not with the number of periods for that location. A table with 500k periods will read all 500k, discard most, and return the relevant handful.
+Each looks up one member with one `Query`. Member sync (`api/src/member_sync.rs`) calls them in a loop, so a location's sync makes a serial round-trip per member. The queries are independent and could run concurrently.
 
-The fix is to use the `location_live-start_time-index` GSI with `KeyConditionExpression("location_live = :loc AND start_time >= :cutoff")`, then apply the remaining filters (`nitc_exported_version`, `end_time`) as a `FilterExpression` on the GSI query. This reduces the read to only the location's recent non-deleted periods (deleted periods are absent from the sparse index).
+#### `list_users`, `list_categories` and `list_locations` — Scans
 
-#### `get_person_ids_by_registration_number` and `get_person_ids_by_ses_api_person_id` — serial single-item queries
-
-Both methods loop over the input slice and issue one `Query` per item, sequentially. For a member sync diff of 200 members, this is 200 serial round-trips. The DynamoDB equivalent is to run the queries concurrently (e.g. `futures::future::join_all`) since each Query is independent.
-
-#### `list_users` and `list_categories` — Scans with no key filter
-
-Both issue `Scan` with only a `FilterExpression`. These tables are small (~10s of users, ~900 categories) so the immediate cost is low, but the pattern is incorrect for any table that may grow. `list_categories` is called on every GraphQL request that resolves a category field, which amplifies the cost. Both are marked with `// TODO: do not use scan in production code`.
-
-#### `list_locations` — Scan with filter
-
-Same pattern as above. Locations are ~45 items. The `filter_expression("enabled = :enabled")` filters disabled locations after reading everything. Given the table size this is not a practical concern, but it scans the whole table on every `list_locations` call, including the NITC export loop which calls it once at startup.
+Each reads its whole table; `list_locations` filters on `enabled` afterwards. The tables are small, so the cost is low, but it grows with the table. Resolving a category on a period does not scan: it goes through `get_categories`. `list_users` is strongly consistent, for the duplicate email check.
 
 #### ~~`get_records` — `BatchGetItem` does not retry `UnprocessedKeys`~~ ✓ Fixed
 
@@ -589,20 +575,19 @@ Was: the response's `UnprocessedKeys` field was never read, so any item DynamoDB
 
 The 100-item-per-request limit noted here was already handled: `get_records` chunks IDs with `.chunks(100)`.
 
-#### `list_periods_for_location` — `limit` applies before `FilterExpression`
+#### ~~`list_periods_for_location` — `limit` applies before `FilterExpression`~~ ✓ Fixed
 
-When `only_active = true` is passed, the filter `attribute_not_exists(end_time) OR end_time = :null` is a `FilterExpression`, not a key condition. DynamoDB reads up to `limit` items from the GSI and then discards the ended ones. If the `limit` is, say, 50, and the 50 most recent periods are all ended, the response returns 0 items — even if there are active periods further in the index. Pagination would eventually find them, but the first page would be misleading. To reliably return `limit` active periods, the query must either over-fetch and trim in application code, or avoid using `FilterExpression` for `only_active` and instead rely on a sparse index (e.g. only write `end_time` when the period ends, and treat `attribute_not_exists(end_time)` as the key condition for an "active" GSI). The current behaviour is acceptable for the kiosk active-periods view because there is usually at most one active period per member and the page is small, but it is technically incorrect as a paginated interface.
+Was: `only_active` was a `FilterExpression`, so a page could come back short, or empty, while open periods remained further on. Now: it queries the sparse `location_open-start_time-index`, which holds only open, non-deleted periods. The category filter is still a `FilterExpression`, but the query repeats until it has `limit` matches or runs out of rows.
 
 ---
 
-### GSI eventual consistency
+### Eventual consistency
 
-All GSI-based lookups use DynamoDB's default eventually-consistent reads. Strong consistency is not available on GSIs. This affects:
+DynamoDB reads are eventually consistent unless they ask otherwise, and a GSI can't be read any other way. A lookup may therefore miss a row written moments before:
 
-- **`get_user_id_by_name`** (`email-index`): A newly created user attempting to log in immediately after account creation may not be found. Low risk in practice since account creation and first login are rarely within milliseconds of each other.
+- **`get_user_id_by_email`** (`email-index`): a user logging in immediately after their account is created may not be found.
+- **`get_person_id_by_registration_number`** (`registration_number-index`): a member created moments before scanning in may not be found.
 
-- **`get_person_ids_by_registration_number`** (`registration_number-index`): A person record created moments before a scan-in attempt could be missed. Member creation and immediate check-in is uncommon in normal operation.
+Base-table reads are eventually consistent by default too, including `get_records`, which backs most of the `get_*` batch reads. The ones that ask for a strongly consistent read are kiosk sign-in's (`kiosk_key` and the session it names), user and API token verification, and `list_users`, among others: search for `consistent_read(true)`.
 
-- **NITC event duplicate detection** (`location_id-topic_date-index` in `get_nitc_event_for_day`): Already called out under race conditions, but eventual consistency makes the window wider — the GSI entry for a newly created nitc_event may not be visible to a second worker for up to ~1 second after creation.
-
-There is no mitigation for GSI eventual consistency in the current implementation. The primary table reads (`GetItem`, `BatchGetItem`) use strongly consistent reads by default when accessing the base table, so entity fetches by UUID are reliable.
+- **`get_nitc_event_by_id`** does not ask for one. After losing the create race, `get_or_create_nitc_event_for_day` can therefore miss the winner's row and fail with "vanished after conditional-put conflict".

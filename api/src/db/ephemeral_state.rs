@@ -5,8 +5,9 @@ use super::Result;
 
 /// Generic short-lived key/value record in the `ephemeral_state` table. Namespaced
 /// by `kind`, carries an opaque JSON `payload`, and is auto-deleted by DynamoDB TTL
-/// after `expires_at`. Currently backs kiosk public-key enrollment; `webauthn_state`
-/// is intended to migrate onto this shape later.
+/// after `expires_at`. Backs, among others, the email jobs' markers and WebAuthn
+/// challenge state (through [`PasskeyStore`](super::PasskeyStore)'s `*_webauthn_state`
+/// methods).
 #[derive(Clone, Debug, PartialEq)]
 pub struct EphemeralState {
     pub id: String,
