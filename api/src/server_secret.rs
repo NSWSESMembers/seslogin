@@ -1,6 +1,5 @@
-//! The server's HMAC secret, read from `JWT_SECRET` (named for the kiosk session JWTs it
-//! once signed; those are gone, and the variable keeps its name so no deployment has to
-//! change).
+//! The server's HMAC secret, read from `JWT_SECRET` (an old name, kept so no
+//! deployment has to change: no JWTs are issued).
 //!
 //! It derives the key that signs stateless OAuth DCR client ids (see
 //! [`crate::oauth::encode_client_id`]). Changing the secret, or the derivation below, invalidates every

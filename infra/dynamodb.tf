@@ -479,9 +479,8 @@ resource "aws_dynamodb_table" "prod_webauthn_credential" {
 
 # Generic ephemeral key/value store with native TTL. Items are namespaced by a
 # `kind` discriminator and carry an opaque JSON `payload`; `expires_at` drives
-# DynamoDB TTL auto-deletion. Backs kiosk public-key enrollment (kind
-# "kiosk_enroll") and WebAuthn challenge state (kind "reg"/"auth"), the latter
-# migrated off the former prod_webauthn_state table.
+# DynamoDB TTL auto-deletion. Backs WebAuthn challenge state (kind
+# "reg"/"auth") and the email jobs' markers, among others.
 resource "aws_dynamodb_table" "prod_ephemeral_state" {
   name         = "${var.db_prefix}_ephemeral_state"
   billing_mode = "PAY_PER_REQUEST"

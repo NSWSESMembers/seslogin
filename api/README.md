@@ -567,8 +567,6 @@ the MCP authorization spec's discovery flow.
 - _OAuth consent_ (`approveOauthAuthorization`, `oauthAuthorizationRequest`). Approving an
   app is the user's own decision on the site, not an AI client's. Connected apps can be
   listed and revoked.
-- _`refreshToken`._ It re-issues a kiosk's session JWT (`Session`-guarded) and means
-  nothing for a user.
 - _Kiosk-only (`Session`-guarded) and edit-link-only (`PeriodLink`) fields._ They
   authenticate a device or a member's single link, neither of which can be this user.
 
@@ -1132,10 +1130,8 @@ transaction (SCHEMA.md's `kiosk_key`). From then on, the kiosk sends
 the request body with its non-extractable P-256 key (`api/src/session_key.rs`,
 `auth::verify_signed_key`).
 
-Kiosks once set up with a 6-digit setup code authenticated with a session JWT. They
-converted themselves to key auth through a temporary `convertSessionToKey` mutation, and
-the leftovers were purged. JWTs are no longer issued or accepted, and any bearer token
-without a recognised prefix is refused. `JWT_SECRET` keeps its name but now only derives
+Kiosks never send a bearer token, and any bearer token without a recognised prefix is
+refused. No JWTs are issued or accepted: `JWT_SECRET` keeps its old name but only derives
 the OAuth client-id signing key (`api/src/server_secret.rs`).
 
 ## SES member sync

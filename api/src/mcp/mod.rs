@@ -70,9 +70,6 @@
 //! - *OAuth consent* (`approveOauthAuthorization`, `oauthAuthorizationRequest`): approving
 //!   an app is the user's own decision on the site, never an AI client's. Connected apps can
 //!   be listed and revoked.
-//! - *`refreshToken`*: re-issues a kiosk's session JWT, so it is `Session`-guarded and
-//!   meaningless for a user. (This endpoint's own `slat_` refresh is the OAuth token
-//!   endpoint's job, not a tool.)
 //! - *Kiosk-only (`Session`-guarded) and edit-link-only (`PeriodLink`) fields*: they
 //!   authenticate a device or a member's single link, neither of which can be this user.
 //!

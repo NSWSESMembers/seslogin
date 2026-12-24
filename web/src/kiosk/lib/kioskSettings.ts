@@ -1,12 +1,6 @@
 const OLD_SETTINGS_KEY = "appSettings";
 const SETTINGS_PREFIX = "kiosk_";
 
-/**
- * Keys a kiosk enrolled with the removed 6-digit setup code stored its session JWT
- * under. JWTs are refused now, so they are dropped wherever the settings are read.
- */
-const LEGACY_JWT_KEYS = ["scanAuthToken", "scanAuthTokenIssuedAt"];
-
 export type AppSettingsStorage = {
   /** `"key"` once this kiosk's key has been enrolled (anything else: not yet). */
   authMode?: string | null;
@@ -44,14 +38,7 @@ export function readAppSettings(profile: string): AppSettingsStorage {
   try {
     const parsed = JSON.parse(settingsJson);
     if (parsed != null && typeof parsed === "object") {
-      const settings = parsed as AppSettingsStorage;
-      if (LEGACY_JWT_KEYS.some((key) => key in settings)) {
-        for (const key of LEGACY_JWT_KEYS) {
-          delete settings[key];
-        }
-        writeAppSettings(profile, settings);
-      }
-      return settings;
+      return parsed as AppSettingsStorage;
     }
   } catch (error) {
     console.error("Failed to parse app settings from localStorage", error);

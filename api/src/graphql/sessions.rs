@@ -353,9 +353,8 @@ impl<A: App + HasDb + Send + Sync + 'static> Session<A> {
         ))
     }
 
-    /// Whether this kiosk holds an enrolled key. False only for a leftover whose key was
-    /// released (see `keyReleasedAt`), and for a kiosk once set up with the removed
-    /// 6-digit code that was never converted — neither can authenticate.
+    /// Whether this kiosk holds an enrolled key. False for a leftover whose key was
+    /// released (see `keyReleasedAt`), which can no longer authenticate.
     async fn key_enrolled(&self) -> bool {
         self.rec.key_fingerprint.is_some()
     }

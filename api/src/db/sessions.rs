@@ -45,7 +45,7 @@ pub struct Session {
     /// Unix seconds at which the daily retirement job hid this session, having found it
     /// unusable for longer than its grace period (see [`crate::session_retire`] and
     /// [`SessionUpdateShape::Retire`]). Such a row is soft-deleted like an admin delete —
-    /// no `active`, no key, no code — and this stamp is what tells the two apart. The row
+    /// no `active`, no key — and this stamp is what tells the two apart. The row
     /// itself stays, so its id still resolves to its name and location.
     pub retired_at: Option<u64>,
     /// Bumped by every [`update_session`](SessionStore::update_session) that changes what
@@ -240,7 +240,7 @@ pub enum SessionUpdateShape<'a> {
     },
     /// Hide a session that has been unusable for longer than its grace period (see
     /// [`crate::session_retire`]): remove `active`, so it leaves `active-location_id-index`,
-    /// clear any leftover `code` and key fields, and stamp `retired_at`.
+    /// clear the key fields, and stamp `retired_at`.
     ///
     /// Conditional on the session still being in the state it was planned from, with
     /// the timestamp that `reason` names still before `unusable_before`. A kiosk that

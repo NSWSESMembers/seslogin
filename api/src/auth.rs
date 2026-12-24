@@ -625,8 +625,7 @@ pub async fn verify_token<A: App + HasDb>(
     }
 
     // Kiosks authenticate with a signed key (`SLKey`), never a bearer token. Anything
-    // else — including a session JWT left over from the removed setup-code enrolment —
-    // is refused without a DB read.
+    // else is refused without a DB read.
     Err(AuthError::Permanent("Unrecognised token".into()))
 }
 
@@ -690,9 +689,8 @@ mod verify_token_tests {
         assert!(matches!(result, Err(AuthError::Permanent(_))));
     }
 
-    /// An unprefixed token — the shape of a kiosk session JWT from the removed
-    /// setup-code enrolment — is refused without a DB read: mockdb fails every call as
-    /// a transient error, so a `Permanent` result shows no lookup happened.
+    /// An unprefixed token, here a JWT, is refused without a DB read: mockdb fails every
+    /// call as a transient error, so a `Permanent` result shows no lookup happened.
     #[tokio::test]
     async fn rejects_an_unprefixed_token() {
         let app = app();

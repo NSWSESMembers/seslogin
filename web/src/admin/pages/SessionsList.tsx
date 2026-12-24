@@ -75,8 +75,7 @@ function Row({
   const { notifyError, notifySuccess } = useNotify();
   // Its computer was set up again by scanning its QR code, which moved the key onto a new
   // entry. Nothing here can revive this one — it's a leftover kept so the change is
-  // visible. Needs the server's marker: a legacy code-enrolled kiosk also has no key,
-  // and that one is perfectly healthy.
+  // visible.
   const isReplacedKiosk = session.keyReleasedAt != null;
   const [commitMutation, isMutationInFlight] =
     useMutation<SessionsListDeleteMutation>(graphql`
@@ -258,8 +257,7 @@ export default function SessionsList() {
       <p className="my-4">
         To bring back an expired kiosk, switch it on and scan the QR code it
         shows: the setup page knows which kiosk the computer is, and brings it
-        back. A kiosk set up with a setup code has to be set up again from
-        scratch.
+        back.
       </p>
       <p className="my-4">
         A kiosk marked <strong>Replaced</strong> is one whose computer has since

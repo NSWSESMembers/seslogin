@@ -453,8 +453,8 @@ pub(super) async fn run_session_edit(
 }
 
 /// The state of a kiosk's enrolled key. Every kiosk signs its requests with a device
-/// key; `none` is a session with no key that was never released — a leftover from the
-/// removed setup-code enrolment, which nothing can authenticate as.
+/// key; `none` is a session with no key that was never released, which nothing can
+/// authenticate as: a deleted kiosk, usually.
 /// A retired session reads as `retired`: retirement stripped whatever key it had.
 fn session_auth_method(s: &Session, now: u64) -> String {
     if s.retired_at.is_some() {

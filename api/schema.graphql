@@ -1665,9 +1665,8 @@ type Session {
 	healthcheckUrl: String
 	id: ID!
 	"""
-	Whether this kiosk holds an enrolled key. False only for a leftover whose key was
-	released (see `keyReleasedAt`), and for a kiosk once set up with the removed
-	6-digit code that was never converted — neither can authenticate.
+	Whether this kiosk holds an enrolled key. False for a leftover whose key was
+	released (see `keyReleasedAt`), which can no longer authenticate.
 	"""
 	keyEnrolled: Boolean!
 	"""

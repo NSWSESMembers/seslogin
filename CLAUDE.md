@@ -463,7 +463,7 @@ Absence writes are excluded from `max_mutations`: a location with a large but le
 
 **SES API client**: `api/src/ses_api.rs` — HTTP client with retry logic for the external headquarters system.
 
-**Server secret**: `api/src/server_secret.rs` — the `JWT_SECRET` value (named for the kiosk session JWTs it once signed). It derives the key that signs stateless OAuth client ids, so rotating it makes every MCP client register again.
+**Server secret**: `api/src/server_secret.rs` — the `JWT_SECRET` value (an old name: no JWTs are issued). It derives the key that signs stateless OAuth client ids, so rotating it makes every MCP client register again.
 
 ### Core Data Model
 

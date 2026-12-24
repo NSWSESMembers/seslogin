@@ -59,7 +59,7 @@ pub(super) fn catalogue() -> Vec<Value> {
                 "List a location's kiosks (devices that sign members in and out), most \
                  recently in contact first: name, `lastContact`, client version, device-key \
                  `keyFingerprint` and `keyExpiresAt` (a key-enrolled kiosk stops working when \
-                 it passes, after two weeks offline; null for an old setup-code kiosk), \
+                 it passes, after two weeks offline; both null once the key was released), \
                  `reactivatable`, `healthcheckUrl`, `config`, what the kiosk last reported \
                  about itself (`clientInfo`) and, for the unit's Admins only, who is \
                  emailed when it goes offline (`offlineAlert`, null for anyone else). `keyReleasedAt` set means the device was set up \

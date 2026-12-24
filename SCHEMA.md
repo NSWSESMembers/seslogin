@@ -219,7 +219,7 @@ The `start_time` sort key across the location/person GSIs means DynamoDB returns
 
 ### `{prefix}session`
 
-Kiosk sessions. Every kiosk enrols by QR code and holds a key: `key_fingerprint` and `key_expires_at`, with the key's public half on its `kiosk_key` row. It authenticates each request by signature (`SLKey`, see `api/src/session_key.rs`). Kiosks once set up with the removed 6-digit setup code ran on a session JWT. They converted themselves to key auth before JWTs were refused, and `cli session purge-legacy` (since removed) soft-deleted the rest.
+Kiosk sessions. Every kiosk enrols by QR code and holds a key: `key_fingerprint` and `key_expires_at`, with the key's public half on its `kiosk_key` row. It authenticates each request by signature (`SLKey`, see `api/src/session_key.rs`).
 
 | Attribute     | Type | Role                                                                  |
 | ------------- | ---- | --------------------------------------------------------------------- |
@@ -237,7 +237,7 @@ The index is sparse: a row is in it only while it has `active`.
 
 `active` is set to `1` on creation and **removed** on soft-delete, so a deleted session disappears from `active-location_id-index` with no filter expression. Membership in that index is _not_ the same as being usable, though. Rows that can no longer authenticate keep `active` (see the lifecycle table below), so every caller that means "a working kiosk" must also check `Session::is_live` and `key_expires_at`.
 
-There is no `key_fingerprint-index`: kiosk sign-in and set-up find a key's session through its `kiosk_key` row, which, unlike a GSI, is unique and can be read strongly consistent. Nor is there a `code-index`, `active-super-index` or `legacy_id-index`. Setup codes and super-sessions are gone, and v1 IDs are no longer looked up. `legacy_id` is still _stored_ on rows migrated from v1, but nothing indexes or reads it. A `code` attribute may linger on old rows, but nothing reads it.
+There is no `key_fingerprint-index`: kiosk sign-in and set-up find a key's session through its `kiosk_key` row, which, unlike a GSI, is unique and can be read strongly consistent. Nor is there a `code-index`, `active-super-index` or `legacy_id-index`. Super-sessions are gone, and v1 IDs are no longer looked up. `legacy_id` is still _stored_ on rows migrated from v1, but nothing indexes or reads it. A `code` attribute may linger on old rows, but nothing reads it.
 
 **Non-obvious attributes:**
 
@@ -268,10 +268,9 @@ There is no `key_fingerprint-index`: kiosk sign-in and set-up find a key's sessi
 | Deleted      | An admin deleted it (`Delete` removes `active` and keys)        | —                          | no                                          | `updated_at`                              |
 | Retired      | Unusable for more than 14 days (`Retire`, see `session_retire`) | —                          | no                                          | (`retired_at` records when it was hidden) |
 
-**Known gaps (from a prod scan on 2026-10-15, before the setup-code kiosks were converted or purged):**
+**Known gaps:**
 
-- **Nothing retired unusable rows.** Released and expired key sessions, and lapsed setup-code kiosks, kept `active` forever, so they stayed in `active-location_id-index` (and expired keys stayed in `key_fingerprint-index`). `SessionUpdateShape::Retire` (`api/src/session_retire.rs`) now hides them 14 days after they become unusable, run daily by the checker Lambda (and by hand with `cli session retire-stale`). On 2026-10-15, 108 of the 150 rows in `active-location_id-index` could never authenticate again, and 33 had been dead for more than a year. Most of those were lapsed setup-code kiosks, which the legacy purge has since deleted.
-- **Disabling a location does not touch its sessions.** 2 rows sat at a disabled location.
+- **Disabling a location does not touch its sessions.** A prod scan on 2026-10-15 found 2 rows at a disabled location.
 
 ---
 

@@ -185,9 +185,7 @@ seconds with its name and settings.
 
 You have **two more weeks** to bring it back. After that the kiosk is retired: it
 disappears from the **Kiosks** page (the [audit log](audit-log.md) records it),
-and the computer has to be [set up again](#setting-up-a-kiosk). Very old kiosks
-set up with a six-digit setup code (rather than a QR code) can't be reactivated
-at all — set them up again instead.
+and the computer has to be [set up again](#setting-up-a-kiosk).
 
 ### When a working kiosk shows its QR code again
 
