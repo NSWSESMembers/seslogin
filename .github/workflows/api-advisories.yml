@@ -1,0 +1,30 @@
+name: API advisory check
+# Fails when a crate in api/Cargo.lock has a known vulnerability (RustSec). Its own
+# workflow, not part of _check-api.yml, because the deploys run that one: a newly
+# published advisory shouldn't block a release that has nothing to do with it. The
+# schedule catches advisories published after a crate was added. Crates that are only
+# unmaintained or unsound are listed as warnings and don't fail the check.
+on:
+  pull_request:
+    paths:
+      - 'api/Cargo.toml'
+      - 'api/Cargo.lock'
+      - '.github/workflows/api-advisories.yml'
+  schedule:
+    - cron: '0 21 * * 0' # Monday morning, Sydney
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  advisories:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Setup Rust (pinned by api/rust-toolchain.toml)
+        uses: ./.github/actions/setup-rust
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --version 0.23.0 --locked
+      - name: Check for known vulnerabilities
+        run: cd api && cargo audit
