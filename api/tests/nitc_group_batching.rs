@@ -5,6 +5,7 @@ mod common;
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use async_graphql::Request;
 
@@ -22,6 +23,9 @@ type TestApp = MyApp<FakeDb, mockqueue::Handler, mockmail::Handler, mockrealtime
 const ROWS: i32 = 30;
 /// The expected number of reads is one; a little slack in case the DataLoader splits a batch.
 const MAX_READS: usize = 3;
+/// How long a batch waits for more rows. The usual 1ms can run out on a busy machine before
+/// every row has asked, which splits the batch.
+const BATCH_WAIT: Duration = Duration::from_millis(100);
 
 /// `ROWS` categories, each in its own group with its own tag plus the shared tag 1000. Also
 /// a category with no group, one whose group is gone, and a group with no tags.
@@ -94,7 +98,7 @@ async fn run(app: &Arc<TestApp>, query: &str) -> serde_json::Value {
                     grant_id: None,
                 })
                 .data(app.clone())
-                .data(graphql::get_dataloader(app.clone())),
+                .data(graphql::get_dataloader(app.clone()).delay(BATCH_WAIT)),
         )
         .await;
     assert!(response.errors.is_empty(), "{:?}", response.errors);
