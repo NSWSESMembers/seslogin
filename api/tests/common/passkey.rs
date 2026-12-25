@@ -42,7 +42,7 @@ impl SoftPasskey {
     /// The `webauthn_credential` row for this passkey, owned by `owner`: what
     /// `finishPasskeyRegistration` would have stored.
     pub(crate) fn credential(&self, owner: db::PasskeyOwner) -> db::WebauthnCredential {
-        let point = self.key.verifying_key().to_encoded_point(false);
+        let point = self.key.verifying_key().to_sec1_point(false);
         let passkey = json!({
             "cred": {
                 "cred_id": self.id(),
@@ -92,7 +92,7 @@ impl SoftPasskey {
         })
         .to_string();
 
-        let point = self.key.verifying_key().to_encoded_point(false);
+        let point = self.key.verifying_key().to_sec1_point(false);
         // COSE_Key: kty EC2, alg ES256, crv P-256, x, y.
         let mut cose_key = vec![0xa5, 0x01, 0x02, 0x03, 0x26, 0x20, 0x01];
         cose_key.push(0x21);
