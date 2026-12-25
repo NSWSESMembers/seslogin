@@ -25,6 +25,7 @@ impl db::LocationStore for FakeDb {
             sign_out_reminders_enabled: false,
             ses_api_headquarters_id: ses_api_headquarters_id.map(str::to_string),
             last_successful_member_sync: None,
+            synced_members: None,
             ses_details: Default::default(),
             directory_details: Default::default(),
             accreditations: None,

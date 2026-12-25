@@ -49,6 +49,7 @@ impl TryInto<Location> for Item {
             last_successful_member_sync: self
                 .i64_field("last_successful_member_sync")?
                 .map(|i| i as u64),
+            synced_members: self.i64_field("synced_members")?.map(|i| i as u64),
             ses_details: db::LocationSesDetails {
                 code: self.string_field("code")?,
                 latitude: self.f64_field("latitude")?,
@@ -148,6 +149,7 @@ impl db::LocationStore for Handler {
             sign_out_reminders_enabled: false,
             ses_api_headquarters_id: ses_api_headquarters_id.map(str::to_string),
             last_successful_member_sync: None,
+            synced_members: None,
             ses_details: db::LocationSesDetails::default(),
             directory_details: db::LocationDirectoryDetails::default(),
             accreditations: None,
@@ -284,8 +286,18 @@ impl db::LocationStore for Handler {
 
                 req.update_expression(update_expr)
             }
-            db::LocationUpdateShape::LastSyncTime { time } => base
-                .update_expression("SET last_successful_member_sync = :last_successful_member_sync")
+            db::LocationUpdateShape::LastSyncTime {
+                time,
+                synced_members,
+            } => base
+                .update_expression(
+                    "SET last_successful_member_sync = :last_successful_member_sync, \
+                     synced_members = :synced_members",
+                )
+                .expression_attribute_values(
+                    ":synced_members",
+                    AttributeValue::N(synced_members.to_string()),
+                )
                 .expression_attribute_values(
                     ":last_successful_member_sync",
                     AttributeValue::N(time.to_string()),

@@ -73,6 +73,7 @@ fn app() -> Arc<TestApp> {
             sign_out_reminders_enabled: false,
             ses_api_headquarters_id: None,
             last_successful_member_sync: None,
+            synced_members: None,
             ses_details: Default::default(),
             directory_details: Default::default(),
             accreditations: None,

@@ -207,6 +207,7 @@ mod tests {
             sign_out_reminders_enabled: false,
             ses_api_headquarters_id: Some("77".to_string()),
             last_successful_member_sync: Some(5),
+            synced_members: Some(40),
             ses_details: Default::default(),
             directory_details: Default::default(),
             accreditations: None,
@@ -218,7 +219,10 @@ mod tests {
     #[test]
     fn location_updates_ignore_the_sync_heartbeat() {
         assert!(!location_shape_is_audited(
-            &db::LocationUpdateShape::LastSyncTime { time: 9 }
+            &db::LocationUpdateShape::LastSyncTime {
+                time: 9,
+                synced_members: 41,
+            }
         ));
         let changes = location_update_changes(
             Some(&location()),

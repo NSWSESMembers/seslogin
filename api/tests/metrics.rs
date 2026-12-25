@@ -155,17 +155,16 @@ async fn only_working_kiosks_are_reported() {
 }
 
 #[tokio::test]
-async fn units_report_their_name_and_last_member_sync() {
+async fn units_report_their_name_and_member_sync() {
     let app = fake_app();
     seed_location(&app, "unit-a", "Test \"A\" Unit");
     seed_location(&app, "unit-b", "Test B Unit");
     seed_location(&app, "closed", "Closed Unit");
     {
         let mut locations = app.db.locations.lock().unwrap();
-        locations
-            .get_mut("unit-a")
-            .unwrap()
-            .last_successful_member_sync = Some(NOW - HOUR);
+        let unit_a = locations.get_mut("unit-a").unwrap();
+        unit_a.last_successful_member_sync = Some(NOW - HOUR);
+        unit_a.synced_members = Some(42);
         locations.get_mut("closed").unwrap().enabled = false;
     }
 
@@ -183,6 +182,9 @@ async fn units_report_their_name_and_last_member_sync() {
     );
     // Never synced: no timestamp, rather than 1970.
     assert!(!text.contains(r#"timestamp_seconds{location_id="unit-b"}"#));
+    assert_line(&text, r#"seslogin_synced_members{location_id="unit-a"} 42"#);
+    // Not counted yet: missing, rather than an empty unit.
+    assert!(!text.contains(r#"seslogin_synced_members{location_id="unit-b"}"#));
     assert!(!text.contains("Closed Unit"), "{text}");
 }
 

@@ -48,6 +48,7 @@ async fn show_locations(_db: &impl Handler, locs: &[Location]) {
             sign_out_reminders_enabled,
             ses_api_headquarters_id,
             last_successful_member_sync,
+            synced_members,
             ses_details,
             directory_details,
             accreditations,
@@ -75,6 +76,10 @@ async fn show_locations(_db: &impl Handler, locs: &[Location]) {
             (
                 "last_successful_member_sync",
                 opt_ts(*last_successful_member_sync),
+            ),
+            (
+                "synced_members",
+                opt_str(&synced_members.map(|n| n.to_string())),
             ),
             ("code", opt_str(&ses_details.code)),
             ("zone_location_id", opt_str(&ses_details.zone_location_id)),

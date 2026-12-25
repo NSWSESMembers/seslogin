@@ -860,6 +860,7 @@ Every request needs the scrape token as a bearer token. The Lambda has only its 
 | `seslogin_job_last_success_timestamp_seconds` | `worker` | When the job last succeeded |
 | `seslogin_kiosk_last_contact_timestamp_seconds` | `session_id`, `name`, `location_id`, `env` | When each working kiosk last checked in |
 | `seslogin_member_sync_last_success_timestamp_seconds` | `location_id` | When the unit's members last synced from SES |
+| `seslogin_synced_members` | `location_id` | Members linked to SES, by primary unit, as counted by the unit's last member sync (daily). Not deleted members, nor any added by hand that SES doesn't list |
 | `seslogin_queue_messages` | `queue`, `state` | Messages in the SQS queues and their dead-letter queues |
 | `seslogin_location_info` | `location_id`, `name` | Always 1: joins a unit's name onto the others |
 | `seslogin_api_requests_total` | `service`, `operation_type`, `operation`, `status`, `result` | API requests. `result` is `ok`, `graphql_error` (an expected error, such as `NOT_FOUND`), `client_error`, `auth_rejected`, `clock_skew` or `server_error` (a 5xx or an `INTERNAL` error) |
@@ -925,6 +926,10 @@ sum by (site, result) (increase(seslogin_logins_total{result!="success"}[1h])) >
 sum by (type) (increase(seslogin_emails_total{result="accepted"}[24h]))
 # Kiosks that haven't checked in for 30 minutes
 time() - seslogin_kiosk_last_contact_timestamp_seconds > 1800
+# Prod kiosks that checked in in the last 24 hours
+count(time() - seslogin_kiosk_last_contact_timestamp_seconds{env="prod"} < 86400)
+# Members synced from SES
+sum(seslogin_synced_members)
 # Requests a minute, by result
 sum by (result) (rate(seslogin_api_requests_total[5m])) * 60
 # Share of requests that failed on our side

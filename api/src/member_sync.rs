@@ -726,6 +726,40 @@ fn classify_missing(marker: Option<u64>, now: u64, grace_secs: u64) -> MissingDe
     }
 }
 
+/// How many live members linked to SES a location has once `plans` are applied, given its
+/// live members beforehand.
+fn synced_members_after(roster: &[db::Person], plans: &[PlannedChange]) -> usize {
+    let mut synced: HashSet<&str> = roster
+        .iter()
+        .filter(|p| p.ses_api_person_id.is_some())
+        .map(|p| p.id.as_str())
+        .collect();
+    let mut created = 0;
+    for change in plans {
+        match change {
+            PlannedChange::Create { .. } => created += 1,
+            PlannedChange::Update { person_id, .. }
+            | PlannedChange::UndeleteAndUpdate { person_id, .. } => {
+                synced.insert(person_id);
+            }
+            // Adopting sets the SES ID and nothing else, so someone who was deleted or at
+            // another unit isn't here until the next sync updates them.
+            PlannedChange::AdoptSesApiPersonId { person_id, .. } => {
+                if roster.iter().any(|p| p.id == *person_id) {
+                    synced.insert(person_id);
+                }
+            }
+            PlannedChange::SoftDelete { person_id, .. } => {
+                synced.remove(person_id.as_str());
+            }
+            PlannedChange::MarkMissing { .. }
+            | PlannedChange::ClearMissing { .. }
+            | PlannedChange::SetCapabilityTags { .. } => {}
+        }
+    }
+    synced.len() + created
+}
+
 /// Integer arithmetic throughout — a float percentage would truncate unpredictably.
 fn absence_candidate_cap(synced_roster: usize, policy: &AbsencePolicy) -> usize {
     std::cmp::max(
@@ -1425,6 +1459,7 @@ async fn run_inner(config: SyncConfig) -> Result<RunStats> {
                 &location.id,
                 db::LocationUpdateShape::LastSyncTime {
                     time: sync_start_time,
+                    synced_members: synced_members_after(&roster, &plans) as u64,
                 },
             )
             .await
@@ -1565,6 +1600,70 @@ mod tests {
             .iter()
             .filter(|c| matches!(c, PlannedChange::SoftDelete { .. }))
             .count()
+    }
+
+    #[test]
+    fn synced_members_are_counted_as_the_changes_leave_them() {
+        let roster = [
+            person("stays", Some("1"), Some("101"), None),
+            person("renamed", Some("2"), Some("102"), None),
+            person("leaves", Some("3"), Some("103"), None),
+            person("adopted", None, Some("104"), None),
+            person("by-hand", None, Some("105"), None),
+        ];
+        assert_eq!(synced_members_after(&roster, &[]), 3);
+
+        let adopt = |id: &str| PlannedChange::AdoptSesApiPersonId {
+            person_id: id.into(),
+            location_id: "loc1".into(),
+            ses_api_person_id: "9".into(),
+            registration_number: "109".into(),
+        };
+        let update = |id: &str, from: &str| PlannedChange::Update {
+            person_id: id.into(),
+            location_id: "loc1".into(),
+            current_location_id: from.into(),
+            ses_api_person_id: "9".into(),
+            registration_number: "109".into(),
+            first_name: "New".into(),
+            current_first_name: "First".into(),
+            last_name: "Last".into(),
+            current_last_name: "Last".into(),
+        };
+        let plans = [
+            update("renamed", "loc1"),
+            update("moves-in", "loc2"),
+            adopt("adopted"),
+            // Deleted or at another unit: not ours until the next sync.
+            adopt("elsewhere"),
+            PlannedChange::UndeleteAndUpdate {
+                person_id: "returns".into(),
+                location_id: "loc1".into(),
+                current_location_id: "loc1".into(),
+                ses_api_person_id: "8".into(),
+                registration_number: "108".into(),
+                first_name: "First".into(),
+                current_first_name: "First".into(),
+                last_name: "Last".into(),
+                current_last_name: "Last".into(),
+            },
+            PlannedChange::Create {
+                location_id: "loc1".into(),
+                ses_api_person_id: "7".into(),
+                registration_number: "107".into(),
+                first_name: "First".into(),
+                last_name: "Last".into(),
+                capability_tags: None,
+            },
+            PlannedChange::SoftDelete {
+                person_id: "leaves".into(),
+                location_id: "loc1".into(),
+                ses_api_person_id: "3".into(),
+                registration_number: Some("103".into()),
+            },
+        ];
+        // stays, renamed, moves-in, adopted, returns and the new one.
+        assert_eq!(synced_members_after(&roster, &plans), 6);
     }
 
     // ── classify_missing ────────────────────────────────────────────────────

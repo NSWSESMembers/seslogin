@@ -33,6 +33,10 @@ static MEMBER_SYNC: Metric = Metric::gauge(
     "seslogin_member_sync_last_success_timestamp_seconds",
     "When the unit's members were last synced from SES.",
 );
+static SYNCED_MEMBERS: Metric = Metric::gauge(
+    "seslogin_synced_members",
+    "Members linked to SES whose primary unit this is, as of the unit's last member sync.",
+);
 static SIGNED_IN: Metric = Metric::gauge(
     "seslogin_signed_in",
     "People signed in now. `age` splits off those signed in over 12 hours, who have probably forgotten to sign out.",
@@ -119,6 +123,13 @@ fn add_locations(locations: &[Location], out: &mut Exposition) {
                 &MEMBER_SYNC,
                 labels(&[("location_id", &location.id)]),
                 at as f64,
+            );
+        }
+        if let Some(members) = location.synced_members {
+            out.set(
+                &SYNCED_MEMBERS,
+                labels(&[("location_id", &location.id)]),
+                members as f64,
             );
         }
     }

@@ -19,6 +19,8 @@ pub enum LocationUpdateShape<'a> {
     },
     LastSyncTime {
         time: u64,
+        /// See [`Location::synced_members`].
+        synced_members: u64,
     },
     Name {
         name: &'a str,
@@ -63,6 +65,9 @@ pub struct Location {
     pub sign_out_reminders_enabled: bool,
     pub ses_api_headquarters_id: Option<String>,
     pub last_successful_member_sync: Option<u64>,
+    /// How many live members linked to SES had this as their primary unit after that sync.
+    /// `None` until the first sync to count them.
+    pub synced_members: Option<u64>,
     pub ses_details: LocationSesDetails,
     pub directory_details: LocationDirectoryDetails,
     /// The unit's rescue accreditations from the SES API, exactly as stored: JSON text,
