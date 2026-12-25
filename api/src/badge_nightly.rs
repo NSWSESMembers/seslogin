@@ -29,12 +29,7 @@ const FULL_HOUSE_MEMBERS: usize = 30;
 pub struct NightlyJob;
 
 #[derive(clap::Args)]
-pub struct NightlyJobArgs {
-    /// Instead of evaluating badges, re-date the nightly awards already made to the
-    /// sign-in that earned each one, rather than the time the job ran.
-    #[arg(long)]
-    pub backfill_earned_times: bool,
-}
+pub struct NightlyJobArgs {}
 
 impl Job for NightlyJob {
     const NAME: &'static str = "badge-nightly";
@@ -45,19 +40,13 @@ impl Job for NightlyJob {
     type Output = ();
 
     fn lambda_args(_event: &serde_json::Value) -> Result<NightlyJobArgs> {
-        Ok(NightlyJobArgs {
-            backfill_earned_times: false,
-        })
+        Ok(NightlyJobArgs {})
     }
 
-    async fn run(ctx: &JobContext, args: NightlyJobArgs) -> Result<()> {
+    async fn run(ctx: &JobContext, _args: NightlyJobArgs) -> Result<()> {
         let db = ctx.dynamodb().await?;
         let dry_run = ctx.mode.is_dry_run();
-        if args.backfill_earned_times {
-            backfill_earned_times(&db, BackfillArgs { dry_run }).await
-        } else {
-            run(&db, NightlyArgs { dry_run }).await
-        }
+        run(&db, NightlyArgs { dry_run }).await
     }
 }
 
@@ -241,193 +230,6 @@ pub async fn run(db: &impl db::Handler, args: NightlyArgs) -> Result<()> {
     Ok(())
 }
 
-/// Every badge the nightly job awards.
-pub const NIGHTLY_BADGE_IDS: &[&str] = &[
-    "deployment-back-to-back",
-    "deployment-full-deployment",
-    "easter-coffee-powered",
-    "easter-full-house",
-    "easter-habit-formed",
-    "easter-lights-off",
-    "easter-lights-on",
-    "four-week-rhythm",
-    "habit-half-year",
-    "habit-twelve-for-twelve",
-    "habit-year-round",
-    "service-decade-of-duty",
-    "service-five-seasons",
-    "service-one-year-in",
-];
-
-pub struct BackfillArgs {
-    pub dry_run: bool,
-}
-
-/// Re-date nightly awards to the sign-in that earned them. Until the job learned to
-/// date its awards, it stamped each with the time it ran (01:15 Sydney); this works out
-/// when each held badge was really earned, from the whole of the location's history,
-/// and moves the award back to then. Each award is only ever moved earlier, and only
-/// if it still has the time it was read with, so running it again changes nothing.
-pub async fn backfill_earned_times(db: &impl db::Handler, args: BackfillArgs) -> Result<()> {
-    let now_ts = Utc::now().timestamp() as u64;
-    let locations = db
-        .list_locations(db::ListLocationsFilter::EnabledOnly)
-        .await?;
-    let virtual_category_ids: HashSet<String> = db
-        .list_categories()
-        .await?
-        .into_iter()
-        .filter(|category| category.is_virtual)
-        .map(|category| category.id)
-        .collect();
-    let mut total = 0_u64;
-
-    for location in locations {
-        let periods: Vec<NightlyPeriod> =
-            fetch_recent_periods_for_location(db, &location.id, 0, now_ts)
-                .await?
-                .into_iter()
-                .filter(|period| {
-                    !period
-                        .category_id
-                        .as_ref()
-                        .is_some_and(|id| virtual_category_ids.contains(id))
-                })
-                .filter_map(|period| {
-                    Some(NightlyPeriod {
-                        person_id: period.person_id?,
-                        start_time: period.start_time,
-                        end_time: period.end_time,
-                    })
-                })
-                .collect();
-        if periods.is_empty() {
-            continue;
-        }
-        let qualifying = qualifying_badges(&periods);
-        let mut starts: HashMap<&str, Vec<u64>> = HashMap::new();
-        for period in &periods {
-            starts
-                .entry(period.person_id.as_str())
-                .or_default()
-                .push(period.start_time);
-        }
-
-        for (person_id, person_starts) in starts {
-            let Some(person) = db
-                .get_persons(&[person_id])
-                .await?
-                .into_iter()
-                .next()
-                .flatten()
-            else {
-                continue;
-            };
-            let Some(state) = badges::read_state(&person.id, person.badge_state.as_deref()) else {
-                continue;
-            };
-            let Some(held) = state.locations.get(&location.id) else {
-                continue;
-            };
-            let held: Vec<(&'static str, u64)> = NIGHTLY_BADGE_IDS
-                .iter()
-                .filter_map(|&id| Some((id, *held.awarded_badge_times.get(id)?)))
-                .collect();
-            if held.is_empty() {
-                continue;
-            }
-
-            let mut earned: BTreeMap<&'static str, u64> =
-                qualifying.get(person_id).cloned().unwrap_or_default();
-            if held.iter().any(|(id, _)| id.starts_with("service-")) {
-                let first = db
-                    .list_periods_for_person(
-                        person_id,
-                        None,
-                        None,
-                        None,
-                        db::ListPeriodsPage {
-                            after: None,
-                            before: None,
-                            limit: 1,
-                            descending: false,
-                        },
-                    )
-                    .await?
-                    .into_iter()
-                    .next();
-                if let Some(first) = first {
-                    earned.extend(service_badges(first.start_time, &person_starts));
-                }
-            }
-
-            // Badge, the time it holds now, and the time it was earned.
-            let moves: Vec<(&'static str, u64, u64)> = held
-                .into_iter()
-                .filter_map(|(id, awarded_at)| {
-                    let at = *earned.get(id)?;
-                    (at < awarded_at).then_some((id, awarded_at, at))
-                })
-                .collect();
-            if moves.is_empty() {
-                continue;
-            }
-            for (id, awarded_at, at) in &moves {
-                info!(
-                    "{}re-date {} for person {} in location {}: {} -> {}",
-                    if args.dry_run { "Dry run: would " } else { "" },
-                    id,
-                    person.id,
-                    location.id,
-                    format_sydney(*awarded_at),
-                    format_sydney(*at),
-                );
-            }
-            if args.dry_run {
-                total = total.saturating_add(moves.len() as u64);
-                continue;
-            }
-
-            let location_id = location.id.as_str();
-            let moved = badge_store::update(db, &person, |_, state| {
-                let times = &mut state.locations.get_mut(location_id)?.awarded_badge_times;
-                let moved = moves
-                    .iter()
-                    .filter(|(id, awarded_at, at)| match times.get_mut(*id) {
-                        Some(time) if time == awarded_at => {
-                            *time = *at;
-                            true
-                        }
-                        _ => false,
-                    })
-                    .count();
-                (moved > 0).then_some(moved)
-            })
-            .await?;
-            total = total.saturating_add(moved.unwrap_or(0) as u64);
-        }
-    }
-
-    info!(
-        "Badge earned-time backfill complete; {} {} awards",
-        if args.dry_run {
-            "would re-date"
-        } else {
-            "re-dated"
-        },
-        total
-    );
-    Ok(())
-}
-
-fn format_sydney(ts: u64) -> String {
-    chrono::DateTime::from_timestamp(ts as i64, 0)
-        .unwrap_or_default()
-        .with_timezone(&Sydney)
-        .format("%Y-%m-%d %H:%M")
-        .to_string()
-}
-
 /// A sign-in at one location, as the nightly rules see it.
 #[derive(Clone, Debug)]
 pub struct NightlyPeriod {
@@ -598,9 +400,7 @@ pub fn qualifying_badges(periods: &[NightlyPeriod]) -> Qualifying {
 }
 
 /// When `days` (oldest first) first holds [`FIRST_OR_LAST_TIMES`] of them within one
-/// streak window: the moment the last of those counted. The nightly job only ever
-/// passes a window's worth, where that is simply the tenth; the backfill passes the
-/// whole history.
+/// streak window: the moment the last of those counted.
 fn times_within_window_completed_at(days: &[(NaiveDate, u64)]) -> Option<u64> {
     days.windows(FIRST_OR_LAST_TIMES)
         .find(|run| {
@@ -942,6 +742,24 @@ mod tests {
         );
     }
 
+    /// Every badge the nightly job awards.
+    const NIGHTLY_BADGE_IDS: &[&str] = &[
+        "deployment-back-to-back",
+        "deployment-full-deployment",
+        "easter-coffee-powered",
+        "easter-full-house",
+        "easter-habit-formed",
+        "easter-lights-off",
+        "easter-lights-on",
+        "four-week-rhythm",
+        "habit-half-year",
+        "habit-twelve-for-twelve",
+        "habit-year-round",
+        "service-decade-of-duty",
+        "service-five-seasons",
+        "service-one-year-in",
+    ];
+
     #[test]
     fn every_badge_the_nightly_job_awards_exists() {
         let mut ids: BTreeSet<&str> = BTreeSet::new();
@@ -967,10 +785,7 @@ mod tests {
         );
         assert_eq!(
             ids,
-            super::NIGHTLY_BADGE_IDS
-                .iter()
-                .copied()
-                .collect::<BTreeSet<_>>()
+            NIGHTLY_BADGE_IDS.iter().copied().collect::<BTreeSet<_>>()
         );
         for id in ids {
             let mut state = crate::badges::BadgeState::default();
