@@ -510,9 +510,9 @@ Was: an unconditional `SET end_time`, so a second sign-out overwrote the first. 
 
 #### `assign_period` — period re-assignment and version bumps are not atomic
 
-Phase 1 (`api/src/nitc_export.rs`) assigns the period to its event, bumps the event's version, enqueues Phase 2 and only then writes the period's `nitc_exported_version`, as separate operations. If it stops part-way, the period still counts as unsynced, so a retry of the message or `nitc-export backfill` bumps the new event's version and enqueues it again.
+Phase 1 (`api/src/nitc_export.rs`) assigns the period to its event, bumps the event's version, enqueues Phase 2 and only then writes the period's `nitc_exported_version`, as separate operations. If it stops part-way, the period still counts as unsynced, so a retry of the message or `nitc-export backfill` bumps the event's version and enqueues it again.
 
-The gap is a period moving between events. Both events are enqueued only after the period has been reassigned. If Phase 1 stops between the two, the retry sees the period already on its new event, so the old event has had its version bumped but no Phase 2 is enqueued for it. It keeps the participant in SES until something else syncs it.
+A period moving between events, or being detached from one, has its old event bumped and enqueued **before** its `nitc_event_id` changes, because that attribute is the only record of the old event. If Phase 1 stops before the change, the retry still sees the old event and enqueues it again; an extra sync is harmless. (It used to change `nitc_event_id` first, so stopping in between left the participant on the old event in SES.)
 
 ---
 
