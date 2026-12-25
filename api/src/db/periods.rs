@@ -85,6 +85,15 @@ pub enum PeriodUpdateShape<'a> {
         /// `Some(Some(_))` sets it.
         comment: Option<Option<&'a str>>,
     },
+    /// Close a period nobody signed out of ([`crate::period_auto_close`]), a member's or a
+    /// guest's. Sets only these, so the category stays blank. Only lands if the period is
+    /// still at this version and still open; otherwise it fails with
+    /// [`Error::Conflict`](super::Error::Conflict) and changes nothing.
+    AutoClose {
+        end_time: u64,
+        comment: &'a str,
+        expected_version: u64,
+    },
     Delete,
 }
 

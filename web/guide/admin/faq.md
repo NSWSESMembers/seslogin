@@ -46,6 +46,9 @@ If they come back to the kiosk more than 12 hours later, it offers to fix the
 entry for them. SESLogin can also email people who are still signed in after about
 12 hours; see [Automatic sign-out reminders](activity.md#automatic-sign-out-reminders).
 
+If nobody fixes it, the entry is closed after 30 days with a finish time one hour
+after it started; see [Entries nobody signs out of](activity.md#entries-nobody-signs-out-of).
+
 ## A member isn't in our list
 
 If your unit's members come from SES, a new member appears within a day of being

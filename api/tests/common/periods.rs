@@ -248,6 +248,17 @@ impl db::PeriodStore for FakeDb {
                 period.end_time = Some(end_time as u64);
                 apply_comment(period, comment);
             }
+            db::PeriodUpdateShape::AutoClose {
+                end_time,
+                comment,
+                expected_version,
+            } => {
+                if period.version != expected_version || period.end_time.is_some() {
+                    return Err(db::Error::Conflict(id.to_string()));
+                }
+                period.end_time = Some(end_time);
+                period.comment = Some(comment.to_string());
+            }
             db::PeriodUpdateShape::Delete => {
                 period.deleted = Some(seslogin::clock::now_sec());
             }

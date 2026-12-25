@@ -849,7 +849,7 @@ Every request needs the scrape token as a bearer token. The Lambda has only its 
 | --- | --- | --- |
 | `seslogin_signed_in` | `location_id`, `kind`, `age` | People signed in now. `kind` is `member` or `guest`; `age` is `under_12h` or `over_12h`, the latter having probably forgotten to sign out |
 | `seslogin_sign_ins_total` | `location_id`, `method`, `kind` | Sign-ins. `method` is `kiosk` or `tally` |
-| `seslogin_sign_outs_total` | `location_id`, `method`, `kind` | Open sign-ins closed. `method` is `kiosk`, `tally`, `admin` or `edit_link` |
+| `seslogin_sign_outs_total` | `location_id`, `method`, `kind` | Open sign-ins closed. `method` is `kiosk`, `tally`, `admin`, `edit_link` or `auto` (closed after 30 days; see `period_auto_close.rs`) |
 | `seslogin_active_members` | `window` | Different members who signed themselves in or out in the last `5m`, `1h`, `8h`, `24h`, `7d` or `30d`. Not guests, nor what an admin did for a member |
 | `seslogin_logins_total` | `site`, `method`, `result` | Attempts to log in to the `admin` site, `tally` or `member_settings` with a `code` or `passkey`. `result` is `success` or why not: `no_code`, `code_expired`, `too_many_attempts`, `wrong_code`, `passkey_refused`, `no_account` or `error`. Kiosks don't log in; theirs are requests with `auth_rejected` |
 | `seslogin_emails_total` | `type`, `result` | Emails handed to Amazon SES, by type (`mail::EmailKind`); `result` is `accepted` or `failed` |

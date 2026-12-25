@@ -44,7 +44,7 @@ pub(super) static SIGN_INS: Metric = Metric::counter(
 );
 pub(super) static SIGN_OUTS: Metric = Metric::counter(
     "seslogin_sign_outs_total",
-    "Open sign-ins closed, by unit, method (kiosk, tally, admin or edit_link) and kind (member or guest).",
+    "Open sign-ins closed, by unit, method (kiosk, tally, admin, edit_link or auto, closed for them after 30 days) and kind (member or guest).",
 );
 pub(super) static LOGINS_TOTAL: Metric = Metric::counter(
     "seslogin_logins_total",

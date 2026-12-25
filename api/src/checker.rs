@@ -1,14 +1,14 @@
 //! The daily housekeeping run, as a [`Job`]: `seslogin-checker` (06:00 Sydney) and the
 //! `checker` CLI.
 //!
-//! Retire dead kiosk sessions, check the `kiosk_key` table agrees with the session
+//! Retire dead kiosk sessions, close sign-ins left open for 30 days, check the `kiosk_key` table agrees with the session
 //! rows, alert on locations whose member sync has gone stale, then check the whole
 //! database is consistent. They are independent — a failed retirement must not
 //! suppress the sync alert — so all of them always run, and the run fails afterwards
 //! if one did.
 //!
 //! Only the Lambda pages SNS. The CLI prints each alert it would have sent instead,
-//! and is a dry run unless `--apply`, which then retires sessions too.
+//! and is a dry run unless `--apply`, which then retires sessions and closes periods too.
 
 use anyhow::{Result, anyhow};
 use serde_json::{Value, json};
@@ -17,7 +17,7 @@ use crate::audit::{self, AuditContext, AuditingHandler};
 use crate::db::Handler;
 use crate::db_check::{self, Severity};
 use crate::job::{Job, JobContext, Runner};
-use crate::{clock, dynamodb, kiosk_key_reconcile, session_retire};
+use crate::{clock, dynamodb, kiosk_key_reconcile, period_auto_close, session_retire};
 
 const STALE_THRESHOLD_SECS: u64 = 30 * 3600;
 
@@ -62,8 +62,8 @@ pub struct CheckerJobArgs {}
 impl Job for CheckerJob {
     const NAME: &'static str = "checker";
     const ABOUT: &'static str = "Run the daily housekeeping checks manually";
-    const APPLY_HELP: &'static str = "Retire dead kiosk sessions. Without it this is a dry \
-        run, which reports the sessions it would retire. The checks only read either way, \
+    const APPLY_HELP: &'static str = "Retire dead kiosk sessions, and close sign-ins left open for \
+        30 days. Without it this is a dry run, which reports what it would change. The checks only read either way, \
         and SNS is never paged from here: each alert is printed instead";
     type Args = CheckerJobArgs;
     type Output = Value;
@@ -103,6 +103,15 @@ impl Job for CheckerJob {
             tracing::error!("Session retirement failed: {e}");
         }
 
+        let auto_closed = audit::scope(
+            AuditContext::system("period-auto-close"),
+            auto_close_periods(&db, &alerts, now, dry_run),
+        )
+        .await;
+        if let Err(e) = &auto_closed {
+            tracing::error!("Period auto-close failed: {e:#}");
+        }
+
         // After retirement, which unbinds keys, so the two don't race.
         let kiosk_key_drift = check_kiosk_keys(&db, &alerts, now).await;
         if let Err(e) = &kiosk_key_drift {
@@ -123,6 +132,7 @@ impl Job for CheckerJob {
 
         let mut out = member_sync?;
         out["sessions_retired"] = json!(retired?);
+        out["periods_auto_closed"] = json!(auto_closed?);
         out["kiosk_key_drift"] = json!(kiosk_key_drift?);
         out["db_check_findings"] = json!(db_findings?);
         if ctx.runner == Runner::Cli {
@@ -130,6 +140,37 @@ impl Job for CheckerJob {
         }
         Ok(out)
     }
+}
+
+/// Close the sign-ins nobody signed out of, returning how many were. Alerts via SNS, and
+/// closes none, if there are suspiciously many.
+async fn auto_close_periods(
+    db: &impl Handler,
+    alerts: &Alerts,
+    now: u64,
+    dry_run: bool,
+) -> Result<usize> {
+    let summary = period_auto_close::run(db, now, dry_run).await?;
+    if summary.refused {
+        let message = format!(
+            "{} sign-ins have been open for 30 days, over the limit of {} to close in one \
+             run, so none were closed. Check that sign-outs are being saved. If they are \
+             all genuinely forgotten, raise MAX_PER_RUN in api/src/period_auto_close.rs.",
+            summary.due.len(),
+            period_auto_close::MAX_PER_RUN,
+        );
+        alerts
+            .send("SESLogin: too many sign-ins to close", &message)
+            .await?;
+    }
+    if summary.failed > 0 || summary.unreadable > 0 {
+        return Err(anyhow!(
+            "{} failed, {} unreadable",
+            summary.failed,
+            summary.unreadable
+        ));
+    }
+    Ok(summary.closed)
 }
 
 /// Compare `kiosk_key` with the session rows, report-only, and alert via SNS on any

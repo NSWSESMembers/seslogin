@@ -103,6 +103,14 @@ SESLogin maintainers, so ask them to turn it on or off: use **Help/Feedback?** a
 bottom of any admin page, or email
 [support@seslogin.com](mailto:support@seslogin.com).
 
+## Entries nobody signs out of
+
+An entry still open 30 days after it started is closed for you, overnight. It gets
+an end time one hour after the start, no category, and the comment **Closed
+automatically: no sign-out after 30 days.** This happens at every unit, for members
+and guests, and nobody is emailed. The hour counts towards the member's total, so
+[correct the entry](#correcting-an-entry) if you know when they really left.
+
 ## Adding time by hand
 
 If a member forgot to use the kiosk altogether, record their time with **New

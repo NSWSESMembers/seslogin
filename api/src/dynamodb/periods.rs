@@ -802,6 +802,54 @@ impl db::PeriodStore for Handler {
                 record_capacity("update_period", resp.consumed_capacity(), CapKind::Write);
                 parse_new_version(&resp)?
             }
+            db::PeriodUpdateShape::AutoClose {
+                end_time,
+                comment,
+                expected_version,
+            } => {
+                let resp = self
+                    .client
+                    .update_item()
+                    .table_name(self.table_name("period"))
+                    .key("id", AttributeValue::S(id.to_string()))
+                    .condition_expression(
+                        "attribute_exists(id) AND v = :expected_version AND attribute_not_exists(end_time)",
+                    )
+                    .update_expression(
+                        "SET end_time = :end_time, #comment = :comment, updated_at = :updated_at REMOVE location_open ADD v :one",
+                    )
+                    .expression_attribute_names("#comment", "comment")
+                    .expression_attribute_values(
+                        ":expected_version",
+                        AttributeValue::N(expected_version.to_string()),
+                    )
+                    .expression_attribute_values(
+                        ":end_time",
+                        AttributeValue::N(end_time.to_string()),
+                    )
+                    .expression_attribute_values(
+                        ":comment",
+                        AttributeValue::S(comment.to_string()),
+                    )
+                    .expression_attribute_values(
+                        ":updated_at",
+                        AttributeValue::N(crate::clock::now_sec().to_string()),
+                    )
+                    .expression_attribute_values(":one", AttributeValue::N("1".to_string()))
+                    .return_values(ReturnValue::UpdatedNew)
+                    .return_consumed_capacity(ReturnConsumedCapacity::Total)
+                    .send()
+                    .await
+                    .map_err(|e| {
+                        if is_conditional_check_failed(&e) {
+                            db::Error::Conflict(format!("Period {} changed or already ended", id))
+                        } else {
+                            map_update_err(e, format!("Period {}", id))
+                        }
+                    })?;
+                record_capacity("update_period", resp.consumed_capacity(), CapKind::Write);
+                parse_new_version(&resp)?
+            }
             db::PeriodUpdateShape::Delete => {
                 let deleted_time = crate::clock::now_sec().to_string();
 

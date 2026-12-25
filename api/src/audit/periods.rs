@@ -96,6 +96,12 @@ pub(super) fn period_update_changes(
             after.set("end_time", Some(json!(end_time)));
             apply_comment(&mut after, comment);
         }
+        db::PeriodUpdateShape::AutoClose {
+            end_time, comment, ..
+        } => {
+            after.set("end_time", num(*end_time));
+            after.set("comment", text(comment));
+        }
         db::PeriodUpdateShape::Delete => {
             action = AuditAction::Delete;
             after.set("deleted", num(now));

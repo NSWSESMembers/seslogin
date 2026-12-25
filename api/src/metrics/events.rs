@@ -201,6 +201,8 @@ pub enum Method {
     Admin,
     /// The member, from an emailed edit link.
     EditLink,
+    /// Nobody: it was closed for them after 30 days ([`crate::period_auto_close`]).
+    Auto,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

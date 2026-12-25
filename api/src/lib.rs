@@ -49,6 +49,7 @@ pub mod oauth_http;
 pub mod offline_alert;
 pub mod open_period_notice;
 pub mod passkey;
+pub mod period_auto_close;
 pub mod period_email;
 pub mod period_link;
 pub mod queue;

@@ -32,6 +32,8 @@ Ask your unit's administrators to fix the entry, or ask whoever's still at the
 unit to sign you out from the [Who's here](whos-here.md) list, if your kiosk has
 one.
 
+If nobody fixes it, the entry is closed for you after 30 days, as one hour long.
+
 ## Getting a "Forgot to sign out?" email
 
 Some units have SESLogin email people who are still signed in long after they
