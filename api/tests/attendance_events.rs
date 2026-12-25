@@ -26,6 +26,16 @@ fn app() -> Arc<TestApp> {
 }
 
 async fn run(app: &Arc<TestApp>, auth: AuthInfo, query: &str) -> (serde_json::Value, Vec<Event>) {
+    let (response, events) = respond(app, auth, query).await;
+    assert!(response.errors.is_empty(), "{:?}", response.errors);
+    (response.data.into_json().unwrap(), events)
+}
+
+async fn respond(
+    app: &Arc<TestApp>,
+    auth: AuthInfo,
+    query: &str,
+) -> (async_graphql::Response, Vec<Event>) {
     let webauthn = webauthn_rs::prelude::WebauthnBuilder::new(
         "localhost",
         &url::Url::parse("http://localhost:5173").unwrap(),
@@ -38,9 +48,7 @@ async fn run(app: &Arc<TestApp>, auth: AuthInfo, query: &str) -> (serde_json::Va
         .data(auth)
         .data(app.clone())
         .data(graphql::get_dataloader(app.clone()));
-    let (response, events) = capture(schema.execute(request)).await;
-    assert!(response.errors.is_empty(), "{:?}", response.errors);
-    (response.data.into_json().unwrap(), events)
+    capture(schema.execute(request)).await
 }
 
 fn kiosk() -> AuthInfo {
@@ -179,4 +187,34 @@ async fn an_edit_counts_only_when_it_closes_an_open_sign_in() {
         events,
         [Event::SignOut(by(Method::EditLink, Some("alice")))]
     );
+}
+
+#[tokio::test]
+async fn an_edit_that_fails_after_closing_it_still_counts_once() {
+    let app = app();
+    let edits: [fn(&str) -> String; 2] = [
+        |times| format!("mutation {{ updatePeriodTimeCategory({times}) {{ id }} }}"),
+        |times| {
+            format!(
+                r#"mutation {{ updatePeriod({times}, personId: "alice", locationId: "loc-a") {{ id }} }}"#
+            )
+        },
+    ];
+    for edit in edits {
+        let id = sign_in(&app).await;
+        // `FakeDb` can't update NITC events, so that step fails with the edit saved.
+        app.db
+            .periods
+            .lock()
+            .unwrap()
+            .get_mut(&id)
+            .unwrap()
+            .nitc_event_id = Some("event".into());
+        let query = edit(&times(&id));
+        let (response, events) = respond(&app, admin(), &query).await;
+        assert_eq!(response.errors.len(), 1);
+        assert_eq!(events, [Event::SignOut(by(Method::Admin, None))]);
+        // The admin tries again.
+        assert_eq!(respond(&app, admin(), &query).await.1, []);
+    }
 }

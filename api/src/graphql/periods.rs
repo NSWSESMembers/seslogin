@@ -495,6 +495,9 @@ impl<A: App + HasDb + HasQueues + HasMail + HasRealtime + Send + Sync + 'static>
                 },
             )
             .await?;
+        // Straight after the save: were a later step to fail, a retry would find it closed
+        // already and never count it.
+        note_signed_out(ctx, &existing);
 
         let rec = self.app.db().get_periods(&[&id]).await?;
         let period = rec
@@ -514,7 +517,6 @@ impl<A: App + HasDb + HasQueues + HasMail + HasRealtime + Send + Sync + 'static>
         // location (`existing`), because the edit may have moved the period to
         // a different one, and the old location's kiosk is what has it open.
         if existing.end_time.is_none() && existing.deleted.is_none() {
-            note_signed_out(ctx, &existing);
             publish_period_closed(
                 self.app.as_ref(),
                 ctx,
@@ -615,6 +617,7 @@ impl<A: App + HasDb + HasQueues + HasMail + HasRealtime + Send + Sync + 'static>
                 },
             )
             .await?;
+        note_signed_out(ctx, &existing);
 
         let rec = self.app.db().get_periods(&[&id]).await?;
         let period = rec
@@ -633,7 +636,6 @@ impl<A: App + HasDb + HasQueues + HasMail + HasRealtime + Send + Sync + 'static>
         // publishes only when the period was previously open, and to the old
         // location.
         if existing.end_time.is_none() && existing.deleted.is_none() {
-            note_signed_out(ctx, &existing);
             publish_period_closed(
                 self.app.as_ref(),
                 ctx,
@@ -704,6 +706,7 @@ impl<A: App + HasDb + HasQueues + HasMail + HasRealtime + Send + Sync + 'static>
                 },
             )
             .await?;
+        note_signed_out(ctx, &existing);
 
         let period = self
             .app
@@ -717,7 +720,6 @@ impl<A: App + HasDb + HasQueues + HasMail + HasRealtime + Send + Sync + 'static>
         // Always sets an end_time; see `update_period` above for why this
         // publishes only when the period was previously open.
         if existing.end_time.is_none() && existing.deleted.is_none() {
-            note_signed_out(ctx, &existing);
             publish_period_closed(
                 self.app.as_ref(),
                 ctx,

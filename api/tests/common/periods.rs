@@ -206,7 +206,7 @@ impl db::PeriodStore for FakeDb {
             .insert(period.id.clone(), period.clone());
         Ok(period)
     }
-    /// The shapes the admin edit pages use (member times/category, guest, delete),
+    /// The shapes the admin edit pages use (member, member times/category, guest, delete),
     /// bumping `version` as the real implementation does.
     async fn update_period(&self, id: &str, change: db::PeriodUpdateShape<'_>) -> db::Result<u64> {
         let mut periods = self.periods.lock().unwrap();
@@ -262,7 +262,21 @@ impl db::PeriodStore for FakeDb {
             db::PeriodUpdateShape::Delete => {
                 period.deleted = Some(seslogin::clock::now_sec());
             }
-            db::PeriodUpdateShape::Fields { .. } => return unsupported(),
+            db::PeriodUpdateShape::Fields {
+                person_id,
+                location_id,
+                category_id,
+                start_time,
+                end_time,
+                comment,
+            } => {
+                period.person_id = Some(person_id.to_string());
+                period.location_id = location_id.to_string();
+                period.category_id = Some(category_id.to_string());
+                period.start_time = start_time as u64;
+                period.end_time = Some(end_time as u64);
+                apply_comment(period, comment);
+            }
         }
         period.version += 1;
         Ok(period.version)
