@@ -15,6 +15,7 @@ use seslogin::app::MyApp;
 use seslogin::clock::now_sec;
 use seslogin::db::{self, PasskeyOwner};
 use seslogin::metrics::events::{Event, LoginMethod, LoginResult, LoginSite, capture};
+use seslogin::tally_sign_in::PASSKEY_NOT_RECOGNISED;
 use seslogin::{graphql, mockmail, mockqueue, mockrealtime};
 
 type App = MyApp<FakeDb, mockqueue::Handler, mockmail::Handler, mockrealtime::Handler>;
@@ -148,6 +149,16 @@ async fn a_code_counts_as_what_happened_to_it() {
 
 /// Log in with `passkey` from start to finish, as the page does.
 async fn use_passkey(app: &Arc<App>, site: LoginSite, passkey: &SoftPasskey) -> Vec<Event> {
+    use_passkey_with_reads(app, site, passkey, None).await.1
+}
+
+/// The same, with the database failing after `reads` more passkey reads.
+async fn use_passkey_with_reads(
+    app: &Arc<App>,
+    site: LoginSite,
+    passkey: &SoftPasskey,
+    reads: Option<usize>,
+) -> (async_graphql::Response, Vec<Event>) {
     let begin = "mutation { beginPasskeyLogin { challengeId optionsJson } }";
     let begun = run(app, begin, json!({})).await.0.data.into_json().unwrap();
     let challenge = &begun["beginPasskeyLogin"];
@@ -168,7 +179,8 @@ async fn use_passkey(app: &Arc<App>, site: LoginSite, passkey: &SoftPasskey) -> 
     if site == LoginSite::Tally {
         variables["r"] = tally_request();
     }
-    run(app, query, variables).await.1
+    *app.db.passkey_reads_left.lock().unwrap() = reads;
+    run(app, query, variables).await
 }
 
 #[tokio::test]
@@ -200,5 +212,34 @@ async fn a_passkey_counts_as_what_happened_to_it() {
             use_passkey(&app, site, &passkey).await,
             expect(LoginResult::NoAccount)
         );
+    }
+}
+
+#[tokio::test]
+async fn a_database_failure_is_not_the_passkeys_fault() {
+    for site in [LoginSite::Admin, LoginSite::Tally] {
+        // Reading the challenge fails, then reading the passkey.
+        for reads in [0, 1] {
+            let app = app();
+            let passkey = SoftPasskey::new("phone");
+            app.db.webauthn_credentials.lock().unwrap().insert(
+                passkey.id(),
+                passkey.credential(PasskeyOwner::User("u1".into())),
+            );
+            let (response, events) =
+                use_passkey_with_reads(&app, site, &passkey, Some(reads)).await;
+            assert_eq!(
+                events,
+                [Event::Login {
+                    site,
+                    method: LoginMethod::Passkey,
+                    result: LoginResult::Error,
+                }],
+                "{site:?} after {reads} reads"
+            );
+            // Not a refusal, so Tally's page doesn't say the passkey wasn't recognised.
+            assert_eq!(response.errors.len(), 1);
+            assert_ne!(response.errors[0].message, PASSKEY_NOT_RECOGNISED);
+        }
     }
 }

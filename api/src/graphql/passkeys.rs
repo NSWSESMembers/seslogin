@@ -175,12 +175,8 @@ impl<A: App + HasDb + Send + Sync + 'static> PasskeysMutation<A> {
         let Some(stored) =
             crate::passkey::verify_login(self.app.db(), webauthn, &challenge_id, &credential_json)
                 .await
-                .inspect_err(|e| {
-                    info!("finish_passkey_login: passkey refused: {e:#}");
-                    note(LoginResult::PasskeyRefused);
-                })?
+                .inspect_err(|_| note(LoginResult::Error))?
         else {
-            info!("finish_passkey_login: passkey refused, unknown or its challenge expired");
             note(LoginResult::PasskeyRefused);
             return Ok(None);
         };

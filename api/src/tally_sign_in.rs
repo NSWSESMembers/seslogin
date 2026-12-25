@@ -548,8 +548,8 @@ fn log_refused_request(email: &str, e: &anyhow::Error) {
     info!(email = %db::email_key(email), "tally sign-in: request refused: {e:#}");
 }
 
-/// `completeTallyPasskeySignIn`'s answer to a passkey this server doesn't know, or
-/// whose challenge has expired.
+/// `completeTallyPasskeySignIn`'s answer to a passkey that was refused
+/// ([`crate::passkey::verify_login`]).
 pub const PASSKEY_NOT_RECOGNISED: &str =
     "That passkey wasn't recognised. Try again, or sign in with your email.";
 /// Its answer to a passkey whose owner signs in to Tally as nobody: a user with no
@@ -592,18 +592,11 @@ async fn check_passkey<H: db::Handler>(
     challenge_id: &str,
     credential_json: &str,
 ) -> Result<Result<(db::WebauthnCredential, Identity), LoginResult>> {
-    let credential =
-        match crate::passkey::verify_login(db, webauthn, challenge_id, credential_json).await {
-            Ok(Some(credential)) => credential,
-            Ok(None) => {
-                info!("tally sign-in: passkey refused, unknown or its challenge expired");
-                return Ok(Err(LoginResult::PasskeyRefused));
-            }
-            Err(e) => {
-                info!("tally sign-in: passkey refused: {e:#}");
-                return Ok(Err(LoginResult::PasskeyRefused));
-            }
-        };
+    let Some(credential) =
+        crate::passkey::verify_login(db, webauthn, challenge_id, credential_json).await?
+    else {
+        return Ok(Err(LoginResult::PasskeyRefused));
+    };
     let Some(identity) = identify_passkey_owner(db, &credential.owner).await? else {
         info!(
             passkey_id = %credential.id, owner = ?credential.owner,

@@ -72,6 +72,9 @@ pub(crate) struct FakeDb {
     /// Login codes, by email (the `login_code` table's key).
     pub(crate) login_codes: Mutex<HashMap<String, db::LoginCode>>,
     pub(crate) webauthn_credentials: Mutex<HashMap<String, db::WebauthnCredential>>,
+    /// How many more reads of a passkey or its challenge work before they start to
+    /// fail, or `None` for no limit.
+    pub(crate) passkey_reads_left: Mutex<Option<usize>>,
     /// `person_unit` rows by person id.
     pub(crate) person_units: Mutex<HashMap<String, Vec<db::PersonUnit>>>,
     /// Trophy holder rows, by (location, trophy).

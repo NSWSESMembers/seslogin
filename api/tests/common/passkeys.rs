@@ -4,6 +4,20 @@ use seslogin::db;
 
 use super::FakeDb;
 
+impl FakeDb {
+    /// Fails while `passkey_reads_left` says the reads are used up.
+    fn check_passkey_reads(&self) -> db::Result<()> {
+        match self.passkey_reads_left.lock().unwrap().as_mut() {
+            Some(0) => Err(db::Error::Infrastructure("the database is down".into())),
+            Some(left) => {
+                *left -= 1;
+                Ok(())
+            }
+            None => Ok(()),
+        }
+    }
+}
+
 impl db::PasskeyStore for FakeDb {
     async fn create_webauthn_credential(
         &self,
@@ -31,6 +45,7 @@ impl db::PasskeyStore for FakeDb {
         &self,
         id: &str,
     ) -> db::Result<Option<db::WebauthnCredential>> {
+        self.check_passkey_reads()?;
         Ok(self.webauthn_credentials.lock().unwrap().get(id).cloned())
     }
 
@@ -116,6 +131,7 @@ impl db::PasskeyStore for FakeDb {
     }
 
     async fn get_webauthn_state(&self, id: &str) -> db::Result<Option<db::WebauthnState>> {
+        self.check_passkey_reads()?;
         Ok(self.webauthn_states.lock().unwrap().get(id).cloned())
     }
 
