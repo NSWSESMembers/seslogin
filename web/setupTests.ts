@@ -3,6 +3,14 @@
 // "Invalid Chai property: toBeInTheDocument" rather than anything pointing at
 // the missing import.
 import "@testing-library/jest-dom/vitest";
+import { configure } from "@testing-library/react";
+
+// How long `findBy…` and `waitFor` keep looking. The default of 1s is too close to what a
+// passing test needs: React holds a Suspense fallback on screen for 300ms before showing
+// the content, so a busy machine can use up the rest. Only a failing test waits this long.
+// Keep it below `testTimeout` (vite.config.ts), or the test is cut off before it can say
+// what it was looking for.
+configure({ asyncUtilTimeout: 5_000 });
 
 /**
  * Installs a global for every test, the way `vi.stubGlobal` does but permanently:
