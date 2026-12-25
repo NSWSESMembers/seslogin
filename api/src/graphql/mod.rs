@@ -138,6 +138,12 @@ pub struct ApiTokenNameId(pub String);
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct NitcEventId(pub String);
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct NitcGroupId(pub String);
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct NitcTagId(pub i32);
+
 /// When a field's first sub-field started resolving, which is when its own resolver was done.
 type FirstChildStart = OnceLock<Instant>;
 
