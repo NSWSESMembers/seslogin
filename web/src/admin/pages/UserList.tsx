@@ -91,6 +91,9 @@ function Row(props: { user: UserList_user$key; idx: number; isDev: boolean }) {
   }
 
   const readOnlyIds = new Set(user.readOnlyLocationGrantIds);
+  // A super user's `locations` are every unit, so list only those they hold a role at.
+  const roleIds = new Set([...user.locationGrantIds, ...readOnlyIds]);
+  const roleLocations = user.locations.filter((l) => roleIds.has(l.id));
 
   return (
     <tr className={props.idx % 2 === 0 ? "bg-surface-raised" : undefined}>
@@ -108,13 +111,11 @@ function Row(props: { user: UserList_user$key; idx: number; isDev: boolean }) {
       </Td>
       <Td>{user.isSuper ? "Yes" : "No"}</Td>
       <Td>
-        {user.isSuper
-          ? null
-          : user.locations
-              .map((l) =>
-                readOnlyIds.has(l.id) ? `${l.name} (read only)` : l.name,
-              )
-              .join(", ")}
+        {roleLocations
+          .map((l) =>
+            readOnlyIds.has(l.id) ? `${l.name} (read only)` : l.name,
+          )
+          .join(", ")}
       </Td>
       <Td options>
         <div className="flex justify-end gap-1">

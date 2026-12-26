@@ -10,6 +10,7 @@ import { FieldList, FormField } from "../../components/ui/FormField";
 import TextInput from "../../components/ui/TextInput";
 import { Button } from "../../components/ui/Button";
 import LocationRolesField from "../components/LocationRolesField";
+import SuperUserRolesHint from "../components/SuperUserRolesHint";
 import {
   joinLocationRoles,
   splitLocationRoles,
@@ -90,11 +91,8 @@ export default function UserEdit() {
     const isSuper = formData.get("super") === "on";
     const isDev = formData.get("dev") === "on";
     const enabled = formData.get("enabled") === "on";
-    // A super user has access everywhere, so the role editor is hidden and
-    // both grant lists are cleared.
-    const { locationGrants, readOnlyLocationGrants } = isSuper
-      ? { locationGrants: [], readOnlyLocationGrants: [] }
-      : splitLocationRoles(roles);
+    const { locationGrants, readOnlyLocationGrants } =
+      splitLocationRoles(roles);
 
     try {
       await new Promise((resolve, reject) => {
@@ -202,16 +200,15 @@ export default function UserEdit() {
               onChange={(e) => setEnabled(e.target.checked)}
             />
           </FormField>
-          {!isSuper && (
-            <FormField label={<label htmlFor="locations">Locations</label>}>
-              <LocationRolesField
-                id="locations"
-                locations={locations.map((l) => ({ id: l.id, name: l.name }))}
-                value={roles}
-                onChange={setRoles}
-              />
-            </FormField>
-          )}
+          <FormField label={<label htmlFor="locations">Locations</label>}>
+            {isSuper && <SuperUserRolesHint />}
+            <LocationRolesField
+              id="locations"
+              locations={locations.map((l) => ({ id: l.id, name: l.name }))}
+              value={roles}
+              onChange={setRoles}
+            />
+          </FormField>
           <FormField>
             <Button type="submit" disabled={isMutationInFlight}>
               Save

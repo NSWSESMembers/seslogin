@@ -10,6 +10,7 @@ import Textarea from "../../components/ui/Textarea";
 import { Muted } from "../../components/ui/Muted";
 import { Button } from "../../components/ui/Button";
 import LocationRolesField from "../components/LocationRolesField";
+import SuperUserRolesHint from "../components/SuperUserRolesHint";
 import {
   splitLocationRoles,
   type LocationRoleEntry,
@@ -55,6 +56,7 @@ export default function NewUser() {
     `,
   );
 
+  const [isSuper, setIsSuper] = useState(false);
   const [roles, setRoles] = useState<LocationRoleEntry[]>([]);
   // Controlled so that, after a partial failure, it can be left holding just
   // the addresses that still need creating.
@@ -165,9 +167,16 @@ export default function NewUser() {
             </Muted>
           </FormField>
           <FormField label={<label htmlFor="super">Super</label>}>
-            <input type="checkbox" name="super" id="super" />
+            <input
+              type="checkbox"
+              name="super"
+              id="super"
+              checked={isSuper}
+              onChange={(e) => setIsSuper(e.target.checked)}
+            />
           </FormField>
           <FormField label={<label htmlFor="locations">Locations</label>}>
+            {isSuper && <SuperUserRolesHint />}
             <LocationRolesField
               id="locations"
               locations={locations.map((l) => ({ id: l.id, name: l.name }))}
