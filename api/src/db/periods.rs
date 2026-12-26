@@ -179,3 +179,47 @@ pub trait PeriodStore: Sync {
     /// Atomically increment period.version and return the new value, to trigger NITC re-export.
     fn bump_period_version(&self, period_id: &str) -> impl Future<Output = Result<u64>> + Send;
 }
+
+/// Page size for [`open_period_at`]: well above how many people a unit normally has
+/// signed in at once, so one call covers it.
+const OPEN_PERIOD_PAGE: i32 = 100;
+
+/// The person's newest open period at `location_id`, if they are signed in there.
+/// Periods open at other units are ignored.
+///
+/// Reads the unit's open periods rather than the person's own, so the cost depends on
+/// how many people are signed in there and not on how long the person's history is. It
+/// follows every page: stopping early would report someone signed in as signed out, and
+/// sign them in twice.
+pub async fn open_period_at(
+    db: &impl PeriodStore,
+    person_id: &str,
+    location_id: &str,
+) -> Result<Option<Period>> {
+    let mut after = None;
+    loop {
+        let page = ListPeriodsPage {
+            after,
+            before: None,
+            limit: OPEN_PERIOD_PAGE,
+            descending: true,
+        };
+        let batch = db
+            .list_periods_for_location(location_id, true, None, None, page)
+            .await?;
+        // A short page is the last one.
+        after = (batch.len() >= OPEN_PERIOD_PAGE as usize)
+            .then(|| batch.last())
+            .flatten()
+            .map(|p| PeriodCursor {
+                start_time: p.start_time,
+                id: p.id.clone(),
+            });
+        let found = batch.into_iter().find(|p| {
+            p.person_id.as_deref() == Some(person_id) && p.end_time.is_none() && p.deleted.is_none()
+        });
+        if found.is_some() || after.is_none() {
+            return Ok(found);
+        }
+    }
+}
