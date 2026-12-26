@@ -66,6 +66,7 @@ pub(crate) struct FakeDb {
     pub(crate) api_tokens: Mutex<HashMap<String, db::ApiToken>>,
     pub(crate) nitc_groups: Mutex<HashMap<String, db::NitcGroup>>,
     pub(crate) nitc_tags: Mutex<Vec<db::NitcTag>>,
+    pub(crate) nitc_events: Mutex<HashMap<String, db::NitcEvent>>,
     /// How many times NITC groups were fetched by id, singly or in a batch.
     pub(crate) get_nitc_group_calls: AtomicUsize,
     /// How many times `list_nitc_tags` was called.

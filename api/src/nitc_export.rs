@@ -192,6 +192,29 @@ fn unix_to_sydney_date(unix: u64) -> chrono::NaiveDate {
 
 // ── Phase 1: Period assignment ────────────────────────────────────────────────
 
+/// Bump an event's version and enqueue its delayed Phase 2 sync at that version.
+async fn bump_and_enqueue_event<D: db::Handler>(
+    event_id: &str,
+    config: &NitcConfig,
+    clients: &NitcClients<D>,
+) -> Result<()> {
+    let version = clients.db.bump_nitc_event_version(event_id).await?;
+    if config.skip_queue {
+        info!(
+            "[skip-queue] Not enqueuing Phase 2 export for event {} (version {}); run it locally",
+            event_id, version
+        );
+        return Ok(());
+    }
+    sqs::enqueue_nitc_event_export(
+        &clients.sqs.client,
+        &clients.sqs.queue_url,
+        event_id,
+        version,
+    )
+    .await
+}
+
 /// Handle a period that is not (or no longer) NITC-eligible. If it is still attached to an
 /// NITC event, detach it: bump and re-sync that event so SES drops the participant (by its
 /// absence from the next PUT), and clear the period's event/participant pointers so it is no
@@ -221,21 +244,7 @@ async fn skip_or_detach<D: db::Handler>(
     // Bump + enqueue the event sync first so Phase 2 re-PUTs the participant list without this
     // period, then clear the period's pointers so it drops off the event's period index. The
     // event_export is delayed, so the clear lands well before Phase 2 reads the list.
-    let new_version = clients.db.bump_nitc_event_version(old_event_id).await?;
-    if config.skip_queue {
-        info!(
-            "[skip-queue] Not enqueuing Phase 2 export for detached event {} (version {}); run it locally",
-            old_event_id, new_version
-        );
-    } else {
-        sqs::enqueue_nitc_event_export(
-            &clients.sqs.client,
-            &clients.sqs.queue_url,
-            old_event_id,
-            new_version,
-        )
-        .await?;
-    }
+    bump_and_enqueue_event(old_event_id, config, clients).await?;
     clients
         .db
         .clear_period_nitc_participant(&period.id, period.version)
@@ -379,53 +388,21 @@ pub async fn assign_period<D: db::Handler>(
         .get_or_create_nitc_event_for_day(&period.location_id, &nitc_group_id, event_date)
         .await?;
 
-    let mut events_to_sync: Vec<(String, u64)> = Vec::new();
-
-    // Handle category/date change: the period was previously on a different event
-    if let Some(old_event_id) = period.nitc_event_id {
-        if old_event_id != desired_event.id {
-            // Bump the version of the event the period is moving off so that the participant gets
-            // removed and the start/end times get recalculated.
-            let old_version = clients.db.bump_nitc_event_version(&old_event_id).await?;
-            events_to_sync.push((old_event_id, old_version));
-
-            // Reassign period to the new event
-            clients
-                .db
-                .set_period_nitc_event(period_id, &desired_event.id)
-                .await?;
+    if period.nitc_event_id.as_deref() != Some(desired_event.id.as_str()) {
+        // Category/date change: the period is moving off another event, which has to be
+        // re-synced to drop the participant and recalculate its start/end times. Queue that
+        // before the period's pointer moves: the pointer is the only record of the old event,
+        // so if we stopped in between, a retry would no longer know to sync it. The
+        // event_export is delayed, so the move lands well before Phase 2 reads the list.
+        if let Some(old_event_id) = &period.nitc_event_id {
+            bump_and_enqueue_event(old_event_id, config, clients).await?;
         }
-    } else {
-        // First-time assignment
         clients
             .db
             .set_period_nitc_event(period_id, &desired_event.id)
             .await?;
     }
-
-    // Bump the desired event's version
-    let new_version = clients
-        .db
-        .bump_nitc_event_version(&desired_event.id)
-        .await?;
-    events_to_sync.push((desired_event.id.clone(), new_version));
-
-    for (event_id, version) in events_to_sync {
-        if config.skip_queue {
-            info!(
-                "[skip-queue] Not enqueuing Phase 2 export for event {} (version {}); run it locally",
-                event_id, version
-            );
-            continue;
-        }
-        sqs::enqueue_nitc_event_export(
-            &clients.sqs.client,
-            &clients.sqs.queue_url,
-            &event_id,
-            version,
-        )
-        .await?;
-    }
+    bump_and_enqueue_event(&desired_event.id, config, clients).await?;
 
     clients
         .db
