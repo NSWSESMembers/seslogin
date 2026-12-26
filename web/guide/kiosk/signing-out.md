@@ -9,7 +9,7 @@ your time on, and lets you check the times before you finish.
 
 ## Choosing what you did
 
-The kiosk may first offer a **Quick pick**:
+Most kiosks first offer a **Quick pick**, once there are recent choices to show:
 
 - **Popular here recently**: what others at your unit have been choosing, with
   the names of some who chose it.
