@@ -127,6 +127,11 @@ async fn a_code_counts_as_what_happened_to_it() {
             enter_code(&app, site, "123456").await,
             expect(LoginResult::TooManyAttempts)
         );
+        // Its code stays, so it goes on saying so.
+        assert_eq!(
+            enter_code(&app, site, "123456").await,
+            expect(LoginResult::TooManyAttempts)
+        );
         seed_code(&app, 0, later);
         assert_eq!(
             enter_code(&app, site, "000000").await,
@@ -144,6 +149,52 @@ async fn a_code_counts_as_what_happened_to_it() {
             enter_code(&app, site, "123456").await,
             expect(LoginResult::NoAccount)
         );
+    }
+}
+
+/// The results of entering `code` `times` times at once.
+async fn enter_code_together(
+    app: &Arc<App>,
+    site: LoginSite,
+    code: &str,
+    times: usize,
+) -> Vec<LoginResult> {
+    let entered = async_graphql::futures_util::future::join_all(
+        (0..times).map(|_| enter_code(app, site, code)),
+    )
+    .await;
+    entered
+        .into_iter()
+        .flatten()
+        .map(|event| match event {
+            Event::Login { result, .. } => result,
+            other => panic!("unexpected {other:?}"),
+        })
+        .collect()
+}
+
+fn count(results: &[LoginResult], result: LoginResult) -> usize {
+    results.iter().filter(|r| **r == result).count()
+}
+
+#[tokio::test]
+async fn attempts_made_together_keep_to_the_limits() {
+    for site in [
+        LoginSite::Admin,
+        LoginSite::Tally,
+        LoginSite::MemberSettings,
+    ] {
+        let app = app();
+        let later = now_sec() + 60;
+        seed_code(&app, 0, later);
+        let wrong = enter_code_together(&app, site, "000000", 40).await;
+        assert_eq!(count(&wrong, LoginResult::WrongCode), 5, "{site:?}");
+        assert_eq!(count(&wrong, LoginResult::TooManyAttempts), 35, "{site:?}");
+
+        seed_code(&app, 0, later);
+        let right = enter_code_together(&app, site, "123456", 5).await;
+        assert_eq!(count(&right, LoginResult::Success), 1, "{site:?}");
+        assert_eq!(count(&right, LoginResult::NoCode), 4, "{site:?}");
     }
 }
 

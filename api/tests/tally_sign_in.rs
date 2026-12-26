@@ -223,6 +223,21 @@ async fn five_wrong_codes_use_it_up() {
         .await
         .unwrap();
     assert!(identity.is_none());
+    // Nor is another sent any sooner for it.
+    tally_sign_in::send_code(&*app, "alice@example.com")
+        .await
+        .unwrap();
+    assert_eq!(app.mail.sent().len(), 1);
+}
+
+#[tokio::test]
+async fn asking_several_times_at_once_sends_one_code() {
+    let app = app();
+    async_graphql::futures_util::future::join_all(
+        (0..5).map(|_| tally_sign_in::send_code(&*app, "alice@example.com")),
+    )
+    .await;
+    assert_eq!(app.mail.sent().len(), 1);
 }
 
 // ── Through GraphQL, signed out ──────────────────────────────────────────────

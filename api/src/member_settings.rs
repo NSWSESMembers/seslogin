@@ -34,7 +34,7 @@ use tracing::{info, warn};
 use crate::app::{HasDb, HasMail};
 use crate::auth::hash_token;
 use crate::clock::now_sec;
-use crate::db::{self, LoginCodeStore as _};
+use crate::db::{self, LoginCodeAttempt, LoginCodePut, LoginCodeStore as _};
 use crate::mail::Handler as _;
 use crate::metrics::events::{self, LoginMethod, LoginResult, LoginSite};
 
@@ -56,7 +56,7 @@ pub const STATE_KIND: &str = "member_settings";
 pub const CODE_TTL_S: u64 = 10 * 60;
 /// At most one code per email per this many seconds.
 const RESEND_AFTER_S: u64 = 30;
-/// Wrong guesses allowed before a code is thrown away.
+/// Attempts allowed at a code.
 const MAX_ATTEMPTS: u64 = 5;
 /// The audit actor's `via` for a member's change on their settings page.
 pub const AUDIT_VIA: &str = "member_settings";
@@ -219,19 +219,24 @@ pub async fn send_code<A: HasDb + HasMail>(app: &A, email: &str) -> Result<()> {
         return Ok(());
     };
     let now = now_sec();
-    if let Some(existing) = app.db().get_login_code(&key).await?
-        && now < existing.last_sent_at + RESEND_AFTER_S
-    {
+    let code = crate::nonce::generate_code(6);
+    let put = app
+        .db()
+        .put_login_code(
+            &key,
+            &code_hash(&code),
+            now + CODE_TTL_S,
+            now,
+            RESEND_AFTER_S,
+        )
+        .await?;
+    if let LoginCodePut::TooSoon(_) = put {
         info!(email = %key, person_id = %person.id, "member settings: rate limit hit, not resending");
         return Ok(());
     }
-    let code = crate::nonce::generate_code(6);
     // Only in debug builds, so codes never reach production logs.
     #[cfg(debug_assertions)]
     info!("Member settings code for email={key}: {code}");
-    app.db()
-        .put_login_code(&key, &code_hash(&code), now + CODE_TTL_S, now)
-        .await?;
     let body = format!(
         "Your SESLogin code is: {code}\n\n\
          Enter it on the SESLogin member settings page to manage your email settings. \
@@ -270,26 +275,37 @@ async fn check_code<H: db::Handler>(
     code: &str,
 ) -> Result<Result<String, LoginResult>> {
     let key = db::email_key(email);
-    let Some(record) = db.get_login_code(&key).await? else {
-        info!(email = %key, "member settings: code refused, none outstanding");
-        return Ok(Err(LoginResult::NoCode));
+    let now = now_sec();
+    let record = match db.count_login_code_attempt(&key, now, MAX_ATTEMPTS).await? {
+        LoginCodeAttempt::Counted(record) => record,
+        LoginCodeAttempt::NoCode => {
+            info!(email = %key, "member settings: code refused, none is outstanding for this email");
+            return Ok(Err(LoginResult::NoCode));
+        }
+        LoginCodeAttempt::Expired(record) => {
+            info!(
+                email = %key, expired_secs_ago = now - record.expires_at,
+                "member settings: code refused, it has expired"
+            );
+            return Ok(Err(LoginResult::CodeExpired));
+        }
+        LoginCodeAttempt::TooManyAttempts => {
+            info!(email = %key, "member settings: code refused, too many wrong attempts");
+            return Ok(Err(LoginResult::TooManyAttempts));
+        }
     };
-    let expired = now_sec() >= record.expires_at;
-    if expired || record.attempts >= MAX_ATTEMPTS {
-        info!(email = %key, "member settings: code refused, expired or too many attempts");
-        db.delete_login_code(&key).await?;
-        return Ok(Err(if expired {
-            LoginResult::CodeExpired
-        } else {
-            LoginResult::TooManyAttempts
-        }));
-    }
-    db.increment_login_code_attempts(&key).await?;
-    if record.code_hash != code_hash(code) {
-        info!(email = %key, attempt = record.attempts + 1, "member settings: code refused, wrong");
+    let hash = code_hash(code);
+    if record.code_hash != hash {
+        info!(
+            email = %key, attempt = record.attempts, max_attempts = MAX_ATTEMPTS,
+            "member settings: code refused, it is wrong"
+        );
         return Ok(Err(LoginResult::WrongCode));
     }
-    db.delete_login_code(&key).await?;
+    if !db.take_login_code(&key, &hash).await? {
+        info!(email = %key, "member settings: code refused, it has already been used");
+        return Ok(Err(LoginResult::NoCode));
+    }
     let Some(person) = identify(db, email).await? else {
         return Ok(Err(LoginResult::NoAccount));
     };

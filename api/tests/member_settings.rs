@@ -129,6 +129,16 @@ async fn a_code_is_sent_only_to_an_email_one_member_has() {
 }
 
 #[tokio::test]
+async fn asking_several_times_at_once_sends_one_code() {
+    let app = app();
+    async_graphql::futures_util::future::join_all(
+        (0..5).map(|_| member_settings::send_code(&*app, "alice@example.com")),
+    )
+    .await;
+    assert_eq!(app.mail.sent().len(), 1);
+}
+
+#[tokio::test]
 async fn signing_in_with_a_code_reads_and_changes_the_setting() {
     let app = app();
     member_settings::send_code(&*app, "alice@example.com")

@@ -8,9 +8,16 @@ use tracing::{info, warn};
 use super::auth::{AuthGuard, AuthRequirement};
 use crate::app::{App, HasDb, HasMail};
 use crate::auth::{self, AuthInfo};
-use crate::db::{self, LoginCodeStore, UserStore, UserTokenStore};
+use crate::db::{self, LoginCodeAttempt, LoginCodePut, LoginCodeStore, UserStore, UserTokenStore};
 use crate::mail::Handler as _;
 use crate::metrics::events::{self, LoginMethod, LoginResult, LoginSite};
+
+/// How long a code is valid.
+const CODE_TTL_S: u64 = 10 * 60;
+/// At most one code per email per this many seconds.
+const RESEND_AFTER_S: u64 = 30;
+/// Attempts allowed at a code.
+const MAX_ATTEMPTS: u64 = 5;
 
 /// `MutationRoot`'s fields for this module.
 pub struct LoginMutation<A> {
@@ -91,41 +98,38 @@ impl<A: App + HasDb + HasMail + Send + Sync + 'static> LoginMutation<A> {
             .unwrap()
             .as_secs();
 
-        // Rate limit: at most one code per 30 seconds per email
-        let existing = self.app.db().get_login_code(&email).await.ok().flatten();
-        if let Some(existing) = &existing
-            && now < existing.last_sent_at + 30
-        {
-            info!(
-                email = %key, user_id = %user_id, last_sent_secs_ago = now - existing.last_sent_at,
-                "Rate limit hit for request_auth_code"
-            );
-            return true;
-        }
-        // A new code replaces the last one, so an earlier email's code stops working.
-        let replaced_live_code = existing.is_some_and(|c| now < c.expires_at);
-
         let code = crate::nonce::generate_code(6);
 
-        // log only in debug builds to avoid putting codes in production logs
-        #[cfg(debug_assertions)]
-        info!("Email login code for email={}: {}", email, code);
         let code_hash = {
             let mut hasher = Sha256::new();
             hasher.update(code.as_bytes());
             hex::encode(hasher.finalize())
         };
-        let expires_at = now + 10 * 60;
-
-        if let Err(e) = self
+        let put = self
             .app
             .db()
-            .put_login_code(&email, &code_hash, expires_at, now)
-            .await
-        {
-            warn!(email = %key, "Failed to store login code: {:#}", e);
-            return true;
-        }
+            .put_login_code(&email, &code_hash, now + CODE_TTL_S, now, RESEND_AFTER_S)
+            .await;
+        // A new code replaces the last one, so an earlier email's code stops working.
+        let replaced_live_code = match put {
+            Ok(LoginCodePut::Stored { replaced }) => replaced.is_some_and(|c| now < c.expires_at),
+            Ok(LoginCodePut::TooSoon(last)) => {
+                info!(
+                    email = %key, user_id = %user_id,
+                    last_sent_secs_ago = now.saturating_sub(last.last_sent_at),
+                    "Rate limit hit for request_auth_code"
+                );
+                return true;
+            }
+            Err(e) => {
+                warn!(email = %key, "Failed to store login code: {:#}", e);
+                return true;
+            }
+        };
+
+        // log only in debug builds to avoid putting codes in production logs
+        #[cfg(debug_assertions)]
+        info!("Email login code for email={}: {}", email, code);
 
         let subject = "Your SESLogin login code";
         let body = format!(
@@ -193,34 +197,33 @@ impl<A: App + HasDb> LoginMutation<A> {
 
         // Logged normalised, as in request_auth_code.
         let key = db::email_key(email);
-        let record = match self.app.db().get_login_code(email).await {
-            Ok(Some(r)) => r,
-            Ok(None) => {
+        let attempt = self
+            .app
+            .db()
+            .count_login_code_attempt(email, now, MAX_ATTEMPTS)
+            .await;
+        let record = match attempt {
+            Ok(LoginCodeAttempt::Counted(record)) => record,
+            Ok(LoginCodeAttempt::NoCode) => {
                 info!(email = %key, "verify_auth_code: no code for email={}", email);
                 return Ok(Err(LoginResult::NoCode));
+            }
+            Ok(LoginCodeAttempt::Expired(record)) => {
+                info!(
+                    email = %key, expired_secs_ago = now - record.expires_at,
+                    "verify_auth_code: expired code for email={}", email
+                );
+                return Ok(Err(LoginResult::CodeExpired));
+            }
+            Ok(LoginCodeAttempt::TooManyAttempts) => {
+                info!(email = %key, "verify_auth_code: too many attempts for email={}", email);
+                return Ok(Err(LoginResult::TooManyAttempts));
             }
             Err(e) => {
                 warn!(email = %key, "DB error in verify_auth_code: {:#}", e);
                 return Err(LoginFailed);
             }
         };
-
-        if now >= record.expires_at {
-            let _ = self.app.db().delete_login_code(email).await;
-            info!(
-                email = %key, expired_secs_ago = now - record.expires_at,
-                "verify_auth_code: expired code for email={}", email
-            );
-            return Ok(Err(LoginResult::CodeExpired));
-        }
-
-        if record.attempts >= 5 {
-            let _ = self.app.db().delete_login_code(email).await;
-            info!(email = %key, "verify_auth_code: too many attempts for email={}", email);
-            return Ok(Err(LoginResult::TooManyAttempts));
-        }
-
-        let _ = self.app.db().increment_login_code_attempts(email).await;
 
         let expected_hash = {
             let mut hasher = Sha256::new();
@@ -230,13 +233,23 @@ impl<A: App + HasDb> LoginMutation<A> {
 
         if record.code_hash != expected_hash {
             info!(
-                email = %key, attempt = record.attempts + 1, max_attempts = 5,
+                email = %key, attempt = record.attempts, max_attempts = MAX_ATTEMPTS,
                 "verify_auth_code: wrong code for email={}", email
             );
             return Ok(Err(LoginResult::WrongCode));
         }
 
-        let _ = self.app.db().delete_login_code(email).await;
+        match self.app.db().take_login_code(email, &expected_hash).await {
+            Ok(true) => {}
+            Ok(false) => {
+                info!(email = %key, "verify_auth_code: code already used for email={}", email);
+                return Ok(Err(LoginResult::NoCode));
+            }
+            Err(e) => {
+                warn!(email = %key, "DB error using up code in verify_auth_code: {:#}", e);
+                return Err(LoginFailed);
+            }
+        }
 
         let lookup = self
             .app

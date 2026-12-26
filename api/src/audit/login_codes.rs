@@ -13,22 +13,26 @@ impl<D: db::Handler> db::LoginCodeStore for AuditingHandler<D> {
         email: &str,
         code_hash: &str,
         expires_at: u64,
-        last_sent_at: u64,
-    ) -> db::Result<()> {
+        now: u64,
+        min_interval: u64,
+    ) -> db::Result<db::LoginCodePut> {
         self.inner
-            .put_login_code(email, code_hash, expires_at, last_sent_at)
+            .put_login_code(email, code_hash, expires_at, now, min_interval)
             .await
     }
 
-    async fn get_login_code(&self, email: &str) -> db::Result<Option<db::LoginCode>> {
-        self.inner.get_login_code(email).await
+    async fn count_login_code_attempt(
+        &self,
+        email: &str,
+        now: u64,
+        max_attempts: u64,
+    ) -> db::Result<db::LoginCodeAttempt> {
+        self.inner
+            .count_login_code_attempt(email, now, max_attempts)
+            .await
     }
 
-    async fn delete_login_code(&self, email: &str) -> db::Result<()> {
-        self.inner.delete_login_code(email).await
-    }
-
-    async fn increment_login_code_attempts(&self, email: &str) -> db::Result<()> {
-        self.inner.increment_login_code_attempts(email).await
+    async fn take_login_code(&self, email: &str, code_hash: &str) -> db::Result<bool> {
+        self.inner.take_login_code(email, code_hash).await
     }
 }

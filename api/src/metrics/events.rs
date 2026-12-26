@@ -119,8 +119,8 @@ pub enum LoginMethod {
 #[serde(rename_all = "snake_case")]
 pub enum LoginResult {
     Success,
-    /// No code is outstanding for the email: never sent, already used, or thrown away
-    /// for too many attempts.
+    /// No code is outstanding for the email: never sent, already used, or expired long
+    /// enough ago to be gone.
     NoCode,
     CodeExpired,
     TooManyAttempts,

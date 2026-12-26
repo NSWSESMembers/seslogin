@@ -8,20 +8,22 @@ impl db::LoginCodeStore for Handler {
         _email: &str,
         _code_hash: &str,
         _expires_at: u64,
-        _last_sent_at: u64,
-    ) -> db::Result<()> {
+        _now: u64,
+        _min_interval: u64,
+    ) -> db::Result<db::LoginCodePut> {
         Self::unsupported()
     }
 
-    async fn get_login_code(&self, _email: &str) -> db::Result<Option<db::LoginCode>> {
+    async fn count_login_code_attempt(
+        &self,
+        _email: &str,
+        _now: u64,
+        _max_attempts: u64,
+    ) -> db::Result<db::LoginCodeAttempt> {
         Self::unsupported()
     }
 
-    async fn delete_login_code(&self, _email: &str) -> db::Result<()> {
-        Self::unsupported()
-    }
-
-    async fn increment_login_code_attempts(&self, _email: &str) -> db::Result<()> {
+    async fn take_login_code(&self, _email: &str, _code_hash: &str) -> db::Result<bool> {
         Self::unsupported()
     }
 }
