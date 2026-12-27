@@ -19,10 +19,10 @@
     "relay-runtime": "^18.2.0"
   },
   "devDependencies": {
-    "@types/node": "^22.0.0",
+    "@types/node": "^22.20.8",
     "@types/relay-runtime": "^18.2.5",
     "relay-compiler": "^18.2.0",
-    "tsx": "^4.19.0",
+    "tsx": "^4.23.16",
     "typescript": "^5.6.0"
   }
 }
