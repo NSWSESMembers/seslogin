@@ -56,7 +56,6 @@ impl TryInto<Session> for Item {
                         .map_err(|e| anyhow!("Invalid session config JSON object: {}", e))?,
                 }
             },
-            healthcheck_url: self.string_field("healthcheck_url")?,
             key_fingerprint: self.string_field("key_fingerprint")?,
             key_expires_at: self.i64_field("key_expires_at")?.map(|i| i as u64),
             key_released_at: self.i64_field("key_released_at")?.map(|i| i as u64),
@@ -91,14 +90,13 @@ fn new_session_item(
     location_id: &str,
     name: &str,
     config: &serde_json::Map<String, serde_json::Value>,
-    healthcheck_url: Option<&str>,
     key: db::SessionKeyParams<'_>,
     now: u64,
 ) -> db::Result<(HashMap<String, AttributeValue>, Session)> {
     let id = id.to_string();
     let serialized_config =
         serde_json::to_string(config).map_err(|e| Error::TypeConversion(e.to_string()))?;
-    let mut item = HashMap::from([
+    let item = HashMap::from([
         ("id".to_string(), AttributeValue::S(id.clone())),
         ("name".to_string(), AttributeValue::S(name.to_string())),
         (
@@ -123,12 +121,6 @@ fn new_session_item(
             AttributeValue::N(key.expires_at.to_string()),
         ),
     ]);
-    if let Some(healthcheck_url) = healthcheck_url {
-        item.insert(
-            "healthcheck_url".to_string(),
-            AttributeValue::S(healthcheck_url.to_string()),
-        );
-    }
     let session = Session {
         id,
         name: name.to_string(),
@@ -140,7 +132,6 @@ fn new_session_item(
         client_info: None,
         client_info_updated_at: None,
         config: config.clone(),
-        healthcheck_url: healthcheck_url.map(str::to_string),
         key_fingerprint: Some(key.fingerprint.to_string()),
         key_expires_at: Some(key.expires_at),
         key_released_at: None,
@@ -234,7 +225,6 @@ impl db::SessionStore for Handler {
         location_id: &str,
         name: &str,
         config: &serde_json::Map<String, serde_json::Value>,
-        healthcheck_url: Option<&str>,
         key: db::SessionKeyParams<'_>,
     ) -> db::Result<Session> {
         if self.read_only {
@@ -245,7 +235,6 @@ impl db::SessionStore for Handler {
             location_id,
             name,
             config,
-            healthcheck_url,
             key,
             crate::clock::now_sec(),
         )?;
@@ -344,17 +333,9 @@ impl db::SessionStore for Handler {
                 location_id,
                 name,
                 config,
-                healthcheck_url,
             } => {
-                let (item, session) = new_session_item(
-                    &target_id,
-                    location_id,
-                    name,
-                    config,
-                    healthcheck_url,
-                    bind.key,
-                    bind.now,
-                )?;
+                let (item, session) =
+                    new_session_item(&target_id, location_id, name, config, bind.key, bind.now)?;
                 items.push(
                     TransactWriteItem::builder()
                         .put(
@@ -462,14 +443,10 @@ impl db::SessionStore for Handler {
             return Err(db::Error::MutationDisabled);
         }
         match change {
-            db::SessionUpdateShape::Fields {
-                name,
-                config,
-                healthcheck_url,
-            } => {
+            db::SessionUpdateShape::Fields { name, config } => {
                 let config = serde_json::to_string(config)
                     .map_err(|e| Error::TypeConversion(e.to_string()))?;
-                let mut request = self
+                let resp = self
                     .client
                     .update_item()
                     .table_name(self.table_name("session"))
@@ -480,24 +457,10 @@ impl db::SessionStore for Handler {
                     .expression_attribute_values(
                         ":updated_at",
                         AttributeValue::N(crate::clock::now_sec().to_string()),
-                    );
-
-                request = if let Some(healthcheck_url) = healthcheck_url {
-                    request
-                        .update_expression(
-                            "SET #name = :name, config = :config, healthcheck_url = :healthcheck_url, updated_at = :updated_at ADD v :one",
-                        )
-                        .expression_attribute_values(
-                            ":healthcheck_url",
-                            AttributeValue::S(healthcheck_url.to_string()),
-                        )
-                } else {
-                    request.update_expression(
-                        "SET #name = :name, config = :config, updated_at = :updated_at REMOVE healthcheck_url ADD v :one",
                     )
-                };
-
-                let resp = request
+                    .update_expression(
+                        "SET #name = :name, config = :config, updated_at = :updated_at ADD v :one",
+                    )
                     .expression_attribute_values(":one", AttributeValue::N("1".to_string()))
                     .return_values(ReturnValue::UpdatedNew)
                     .return_consumed_capacity(ReturnConsumedCapacity::Total)

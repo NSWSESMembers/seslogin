@@ -938,7 +938,7 @@ type MutationRoot {
 	updatePeriod(id: ID!, personId: ID!, locationId: ID!, categoryId: ID!, startTime: Int!, endTime: Int!, comment: String): Period!
 	updatePeriodTimeCategory(id: ID!, startTime: Int!, endTime: Int!, categoryId: ID!, comment: String): Period!
 	updatePerson(id: ID!, firstName: String!, lastName: String!, memberNumber: String!): Person!
-	updateSession(id: ID!, name: String!, config: String, healthcheckUrl: String): Session!
+	updateSession(id: ID!, name: String!, config: String): Session!
 	"""
 	Set who is emailed when this kiosk goes offline, and after how long. Admins of
 	the kiosk's unit only. `afterSeconds` must be one of the kiosk's
@@ -977,7 +977,6 @@ input NewKioskInput {
 	JSON object of kiosk settings.
 	"""
 	config: String
-	healthcheckUrl: String
 	locationId: ID!
 	name: String!
 }
@@ -1662,7 +1661,6 @@ type Session {
 	clientVersion: String
 	config: JSON!
 	createdAt: Int
-	healthcheckUrl: String
 	id: ID!
 	"""
 	Whether this kiosk holds an enrolled key. False for a leftover whose key was

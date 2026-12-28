@@ -38,7 +38,7 @@ use crate::app::{App, HasDb, HasMail, HasQueues, HasRealtime};
 /// public key; the fingerprint is the short hash the kiosk itself displays.
 const KIOSK_SELECTION: &str = "id name locationId lastContact clientVersion version \
      keyEnrolled keyFingerprint keyExpiresAt keyReleasedAt reactivatable \
-     healthcheckUrl config createdAt updatedAt \
+     config createdAt updatedAt \
      clientInfo { env origin apiUrl profile userAgent screen displayMode timezone \
      clockSkewSecs uptimeSecs pendingVersion contactFailures updatedAt } \
      offlineAlert { enabled afterSeconds effectiveAfterSeconds thresholdOptions \
@@ -60,7 +60,7 @@ pub(super) fn catalogue() -> Vec<Value> {
                  recently in contact first: name, `lastContact`, client version, device-key \
                  `keyFingerprint` and `keyExpiresAt` (a key-enrolled kiosk stops working when \
                  it passes, after two weeks offline; both null once the key was released), \
-                 `reactivatable`, `healthcheckUrl`, `config`, what the kiosk last reported \
+                 `reactivatable`, `config`, what the kiosk last reported \
                  about itself (`clientInfo`) and, for the unit's Admins only, who is \
                  emailed when it goes offline (`offlineAlert`, null for anyone else). `keyReleasedAt` set means the device was set up \
                  again as a different kiosk, so this entry no longer works and is only a \
@@ -76,8 +76,8 @@ pub(super) fn catalogue() -> Vec<Value> {
         tool(
             "get_kiosk",
             "Get kiosk",
-            "One kiosk's details, in the same shape as `list_kiosks` (including `config`, \
-             `healthcheckUrl` and `clientInfo`). Needs a grant for the kiosk's location.",
+            "One kiosk's details, in the same shape as `list_kiosks` (including `config` \
+             and `clientInfo`). Needs a grant for the kiosk's location.",
             input_schema(json!({ "id": kiosk_id() }), &["id"]),
             Effect::Read,
         ),
@@ -85,14 +85,12 @@ pub(super) fn catalogue() -> Vec<Value> {
             "update_kiosk",
             "Update kiosk",
             &format!(
-                "Change a kiosk's name, `config` or `healthcheckUrl`. Only the fields you pass \
+                "Change a kiosk's name or `config`. Only the fields you pass \
                  change; anything omitted keeps its current value. `config` is a JSON object \
                  (the kiosk's settings, e.g. `status`, `theme`, `guests`, `quickPickCategories`, \
                  `interfaceMode`) that replaces \
                  the whole current one, so start from `get_kiosk`'s \
-                 `config`; `{{}}` resets it. `healthcheckUrl` must be an absolute http or https \
-                 URL of at most 255 characters: passing `null` (or an empty string) clears it, \
-                 leaving it out keeps it. A kiosk that is online picks the change up straight \
+                 `config`; `{{}}` resets it. A kiosk that is online picks the change up straight \
                  away; one that is not gets it when it next checks in. The site does not offer \
                  editing a leftover with `keyReleasedAt` set, since it can never work again. \
                  Needs an Admin (or super-user) grant for the kiosk's location; Read only users \
@@ -105,10 +103,6 @@ pub(super) fn catalogue() -> Vec<Value> {
                     "config": {
                         "type": "object",
                         "description": "New kiosk settings, replacing the current config entirely.",
-                    },
-                    "healthcheckUrl": {
-                        "type": ["string", "null"],
-                        "description": "New health check URL; null clears it.",
                     },
                 }),
                 &["id"],
@@ -250,7 +244,6 @@ where
         &[
             Field::new("name", Kind::Str),
             Field::new("config", Kind::Json),
-            Field::new("healthcheckUrl", Kind::Str).nullable(),
         ],
     )?;
     // The mutation takes `config` as a JSON string, though it returns it as an object.
@@ -259,9 +252,8 @@ where
     }
     vars.insert("id".into(), json!(id));
     let doc = format!(
-        "mutation McpUpdateKiosk($id: ID!, $name: String!, $config: String, \
-         $healthcheckUrl: String) {{ updateSession(id: $id, name: $name, config: $config, \
-         healthcheckUrl: $healthcheckUrl) {{ {KIOSK_SELECTION} }} }}"
+        "mutation McpUpdateKiosk($id: ID!, $name: String!, $config: String) \
+         {{ updateSession(id: $id, name: $name, config: $config) {{ {KIOSK_SELECTION} }} }}"
     );
     rename_root(
         ctx.graphql(&doc, Value::Object(vars)).await,

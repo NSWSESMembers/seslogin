@@ -730,7 +730,6 @@ mod tests {
             }),
             client_info_updated_at: None,
             config: Default::default(),
-            healthcheck_url: None,
             key_fingerprint: Some("fp".into()),
             key_expires_at: Some(NOW + 14 * 86_400),
             key_released_at: None,

@@ -90,7 +90,6 @@ async fn kiosk_key_decides_binds_and_unbinds() {
         location_id: "TestAUnit001",
         name,
         config: &config,
-        healthcheck_url: None,
     };
 
     // A key that never asked can't be bound.

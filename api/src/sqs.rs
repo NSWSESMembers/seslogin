@@ -143,10 +143,6 @@ impl queue::Handler for Queues {
             .await
             .map_err(infra)
     }
-
-    async fn ping_healthcheck(&self, session_id: &str, healthcheck_url: &str) {
-        crate::healthcheck::ping(session_id, healthcheck_url).await
-    }
 }
 
 #[cfg(test)]

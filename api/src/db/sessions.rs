@@ -24,7 +24,6 @@ pub struct Session {
     /// kiosk keeps checking in is exactly the anomaly worth being able to see.
     pub client_info_updated_at: Option<u64>,
     pub config: serde_json::Map<String, serde_json::Value>,
-    pub healthcheck_url: Option<String>,
     /// Hex SHA-256 of the SPKI DER of the kiosk's enrolled ECDSA P-256 public key: which
     /// key this session holds. The key itself is on that key's `kiosk_key` row. Omitted
     /// (never written as Null) when absent, as every optional attribute is.
@@ -138,7 +137,6 @@ pub enum SessionKeyTarget<'a> {
         location_id: &'a str,
         name: &'a str,
         config: &'a serde_json::Map<String, serde_json::Value>,
-        healthcheck_url: Option<&'a str>,
     },
     /// Move this session, as read, onto the key: an admin replacing a kiosk's computer,
     /// so it keeps its name, location and config. Clears `key_released_at`. The write
@@ -179,7 +177,6 @@ pub enum SessionUpdateShape<'a> {
     Fields {
         name: &'a str,
         config: &'a serde_json::Map<String, serde_json::Value>,
-        healthcheck_url: Option<&'a str>,
     },
     Info {
         client_version: Option<&'a str>,
@@ -294,7 +291,6 @@ pub trait SessionStore: Sync {
         location_id: &str,
         name: &str,
         config: &serde_json::Map<String, serde_json::Value>,
-        healthcheck_url: Option<&str>,
         key: SessionKeyParams<'_>,
     ) -> impl Future<Output = Result<Session>> + Send;
     /// Returns the session's new [`version`](Session::version) for the shapes that bump

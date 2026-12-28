@@ -112,7 +112,6 @@ mod tests {
             }),
             client_info_updated_at: None,
             config: Default::default(),
-            healthcheck_url: None,
             key_fingerprint: None,
             key_expires_at: None,
             key_released_at: None,

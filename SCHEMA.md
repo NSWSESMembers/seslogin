@@ -251,7 +251,6 @@ There is no `key_fingerprint-index`: kiosk sign-in and set-up find a key's sessi
 - `last_contact` (N) — Unix timestamp of the last authenticated request, refreshed at most once per `LAST_CONTACT_REFRESH_SECS`
 - `client_version` (S), `client_info_updated_at` (N) and the `client_*` attributes — the kiosk's self-reported diagnostics
 - `config` (S) — JSON-serialised map of UI config key/value pairs
-- `healthcheck_url` (S) — absent if not configured
 - `offline_alert_enabled` (BOOL), `offline_alert_after_secs` (N), `offline_alert_user_ids` (SS) — who is emailed when the kiosk goes offline, and after how long (`api/src/offline_alert.rs`). Set only by `updateSessionOfflineAlert` (`SessionUpdateShape::OfflineAlert`, audited, no `v` bump); each is absent when off, unset (the kiosk's default threshold) or empty. The user ids are not checked when read: whoever is emailed is re-checked when an email is due
 - `offline_alerted_last_contact` (N) — the offline alert job's own record (`api/src/kiosk_offline.rs`): the `last_contact` it sent an offline alert about, so each outage is alerted once. Set conditionally on `last_contact` still holding that value, and removed when the kiosk is back (`SessionUpdateShape::OfflineAlerted`/`OfflineAlertCleared`, not audited). Nothing on the GraphQL path writes it, and changing the settings leaves it alone
 - `created_at` (N) — absent on rows migrated from v1

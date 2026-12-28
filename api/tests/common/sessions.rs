@@ -34,7 +34,6 @@ impl db::SessionStore for FakeDb {
         location_id: &str,
         name: &str,
         config: &serde_json::Map<String, serde_json::Value>,
-        healthcheck_url: Option<&str>,
         key: db::SessionKeyParams<'_>,
     ) -> db::Result<db::Session> {
         let mut sessions = self.sessions.lock().unwrap();
@@ -48,7 +47,6 @@ impl db::SessionStore for FakeDb {
             client_info: None,
             client_info_updated_at: None,
             config: config.clone(),
-            healthcheck_url: healthcheck_url.map(str::to_string),
             key_fingerprint: Some(key.fingerprint.to_string()),
             key_expires_at: Some(key.expires_at),
             key_released_at: None,
@@ -74,14 +72,9 @@ impl db::SessionStore for FakeDb {
         };
         let old_fingerprint = session.key_fingerprint.clone();
         match change {
-            db::SessionUpdateShape::Fields {
-                name,
-                config,
-                healthcheck_url,
-            } => {
+            db::SessionUpdateShape::Fields { name, config } => {
                 session.name = name.to_string();
                 session.config = config.clone();
-                session.healthcheck_url = healthcheck_url.map(str::to_string);
             }
             db::SessionUpdateShape::ReleaseKey { fingerprint } => {
                 if session.key_fingerprint.as_deref() != Some(fingerprint) {
@@ -238,7 +231,6 @@ impl db::SessionStore for FakeDb {
                 location_id,
                 name,
                 config,
-                healthcheck_url,
             } => db::Session {
                 id: format!("created-{}", sessions.len() + 1),
                 name: name.to_string(),
@@ -249,7 +241,6 @@ impl db::SessionStore for FakeDb {
                 client_info: None,
                 client_info_updated_at: None,
                 config: config.clone(),
-                healthcheck_url: healthcheck_url.map(str::to_string),
                 key_fingerprint: Some(bind.key.fingerprint.to_string()),
                 key_expires_at: Some(bind.key.expires_at),
                 key_released_at: None,
