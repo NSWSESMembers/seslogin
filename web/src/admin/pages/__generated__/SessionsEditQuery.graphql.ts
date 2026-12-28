@@ -1,5 +1,5 @@
 /**
- * @generated SignedSource<<b6a5ef4c7062ab329a62443ed370e550>>
+ * @generated SignedSource<<4049ae1d366c728006b2836f8aa31573>>
  * @lightSyntaxTransform
  */
 
@@ -30,7 +30,6 @@ export type SessionsEditQuery$data = {
       readonly userAgent: string | null | undefined;
     } | null | undefined;
     readonly config: any;
-    readonly healthcheckUrl: string | null | undefined;
     readonly location: {
       readonly gamificationEnabled: boolean;
     };
@@ -76,17 +75,10 @@ v4 = {
   "alias": null,
   "args": null,
   "kind": "ScalarField",
-  "name": "healthcheckUrl",
-  "storageKey": null
-},
-v5 = {
-  "alias": null,
-  "args": null,
-  "kind": "ScalarField",
   "name": "gamificationEnabled",
   "storageKey": null
 },
-v6 = {
+v5 = {
   "alias": null,
   "args": null,
   "concreteType": "SessionClientInfo",
@@ -188,14 +180,14 @@ v6 = {
   ],
   "storageKey": null
 },
-v7 = {
+v6 = {
   "alias": null,
   "args": null,
   "kind": "ScalarField",
   "name": "id",
   "storageKey": null
 },
-v8 = {
+v7 = {
   "alias": null,
   "args": null,
   "kind": "ScalarField",
@@ -221,7 +213,6 @@ return {
         "selections": [
           (v2/*:: as any*/),
           (v3/*:: as any*/),
-          (v4/*:: as any*/),
           {
             "alias": null,
             "args": null,
@@ -230,7 +221,7 @@ return {
             "name": "location",
             "plural": false,
             "selections": [
-              (v5/*:: as any*/)
+              (v4/*:: as any*/)
             ],
             "storageKey": null
           },
@@ -239,7 +230,7 @@ return {
             "kind": "FragmentSpread",
             "name": "SessionOfflineAlertForm_session"
           },
-          (v6/*:: as any*/)
+          (v5/*:: as any*/)
         ],
         "storageKey": null
       }
@@ -263,7 +254,6 @@ return {
         "selections": [
           (v2/*:: as any*/),
           (v3/*:: as any*/),
-          (v4/*:: as any*/),
           {
             "alias": null,
             "args": null,
@@ -272,8 +262,8 @@ return {
             "name": "location",
             "plural": false,
             "selections": [
-              (v5/*:: as any*/),
-              (v7/*:: as any*/),
+              (v4/*:: as any*/),
+              (v6/*:: as any*/),
               {
                 "alias": null,
                 "args": null,
@@ -282,8 +272,8 @@ return {
                 "name": "usersWithAccess",
                 "plural": true,
                 "selections": [
+                  (v6/*:: as any*/),
                   (v7/*:: as any*/),
-                  (v8/*:: as any*/),
                   {
                     "alias": null,
                     "args": null,
@@ -297,7 +287,7 @@ return {
             ],
             "storageKey": null
           },
-          (v7/*:: as any*/),
+          (v6/*:: as any*/),
           {
             "alias": null,
             "args": null,
@@ -349,7 +339,7 @@ return {
                     "name": "userId",
                     "storageKey": null
                   },
-                  (v8/*:: as any*/),
+                  (v7/*:: as any*/),
                   {
                     "alias": null,
                     "args": null,
@@ -363,23 +353,23 @@ return {
             ],
             "storageKey": null
           },
-          (v6/*:: as any*/)
+          (v5/*:: as any*/)
         ],
         "storageKey": null
       }
     ]
   },
   "params": {
-    "cacheID": "54e2bfce26487a1e4b578800e0a56d9a",
+    "cacheID": "a4228c8d16a55fd6a55c4e051a443ff6",
     "id": null,
     "metadata": {},
     "name": "SessionsEditQuery",
     "operationKind": "query",
-    "text": "query SessionsEditQuery(\n  $id: ID!\n) {\n  session(id: $id) {\n    name\n    config\n    healthcheckUrl\n    location {\n      gamificationEnabled\n      id\n    }\n    ...SessionOfflineAlertForm_session\n    clientInfo {\n      env\n      origin\n      apiUrl\n      profile\n      userAgent\n      screen\n      displayMode\n      timezone\n      clockSkewSecs\n      uptimeSecs\n      pendingVersion\n      contactFailures\n      updatedAt\n    }\n    id\n  }\n}\n\nfragment SessionOfflineAlertForm_session on Session {\n  id\n  offlineAlert {\n    enabled\n    afterSeconds\n    effectiveAfterSeconds\n    thresholdOptions\n    recipients {\n      userId\n      email\n      qualifies\n    }\n  }\n  location {\n    usersWithAccess {\n      id\n      email\n      role\n    }\n    id\n  }\n}\n"
+    "text": "query SessionsEditQuery(\n  $id: ID!\n) {\n  session(id: $id) {\n    name\n    config\n    location {\n      gamificationEnabled\n      id\n    }\n    ...SessionOfflineAlertForm_session\n    clientInfo {\n      env\n      origin\n      apiUrl\n      profile\n      userAgent\n      screen\n      displayMode\n      timezone\n      clockSkewSecs\n      uptimeSecs\n      pendingVersion\n      contactFailures\n      updatedAt\n    }\n    id\n  }\n}\n\nfragment SessionOfflineAlertForm_session on Session {\n  id\n  offlineAlert {\n    enabled\n    afterSeconds\n    effectiveAfterSeconds\n    thresholdOptions\n    recipients {\n      userId\n      email\n      qualifies\n    }\n  }\n  location {\n    usersWithAccess {\n      id\n      email\n      role\n    }\n    id\n  }\n}\n"
   }
 };
 })();
 
-(node as any).hash = "d38e0c3889beb124fb65ef94fb722db8";
+(node as any).hash = "fbaded97a8fd596dc27f2cede74790fc";
 
 export default node;

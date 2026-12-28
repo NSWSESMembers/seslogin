@@ -5,13 +5,11 @@ import TextInput from "../../components/ui/TextInput";
 import Select from "../../components/ui/Select";
 import { Button } from "../../components/ui/Button";
 import { Muted } from "../../components/ui/Muted";
-import { TextLink } from "../../components/ui/TextLink";
 import { BetaBadge } from "./BetaBadge";
 
 interface SessionFormProps {
   initialName: string;
   initialConfig: string;
-  initialHealthcheckUrl: string;
   isMutationInFlight: boolean;
   onSubmit: (formData: FormData) => void | Promise<void>;
   /**
@@ -21,13 +19,6 @@ interface SessionFormProps {
    * a location from context and keeps it out of the form entirely.
    */
   locations?: ReadonlyArray<{ readonly id: string; readonly name: string }>;
-  /**
-   * Set to false to omit the Health Check URL field entirely. The QR-code kiosk
-   * enrollment form hides it: the kiosk isn't provisioned yet at that point, so
-   * there's nothing to health-check, and the field can be added later from the
-   * session's edit page.
-   */
-  showHealthcheckUrl?: boolean;
   /**
    * Offer the Badges option. Only for a kiosk at a location with gamification
    * on: anywhere else the server ignores the key, so a box that did nothing
@@ -580,44 +571,6 @@ function BasicSessionModeFields({
   );
 }
 
-function HealthcheckUrlField({
-  initialHealthcheckUrl,
-}: {
-  initialHealthcheckUrl: string;
-}) {
-  return (
-    <FormField label={<label htmlFor="healthcheckUrl">Health Check URL</label>}>
-      <TextInput
-        type="url"
-        name="healthcheckUrl"
-        id="healthcheckUrl"
-        defaultValue={initialHealthcheckUrl}
-        placeholder="https://hc-ping.com/..."
-        autoCapitalize="none"
-        autoCorrect="off"
-        autoComplete="url"
-        inputMode="url"
-      />
-      <Muted className="mt-1.5">
-        Optional. SESLogin can ping this URL approximately every 15 minutes
-        while the kiosk using this session remains connected to the system (set
-        your check's period to 15 minutes, with a grace time of about 10
-        minutes). Perfect for use with something like{" "}
-        <TextLink
-          href="https://healthchecks.io/"
-          target="_blank"
-          rel="noreferrer"
-        >
-          healthchecks.io
-        </TextLink>{" "}
-        to automatically notify you when the kiosk isn't working. Offline
-        alerts, below, now do this without an outside service, and this field
-        will be removed.
-      </Muted>
-    </FormField>
-  );
-}
-
 function AdvancedConfigFields({
   configJson,
   onChange,
@@ -650,11 +603,9 @@ function SubmitRow({ isMutationInFlight }: SubmitRowProps) {
 export default function SessionForm({
   initialName,
   initialConfig,
-  initialHealthcheckUrl,
   isMutationInFlight,
   onSubmit,
   locations,
-  showHealthcheckUrl = true,
   showGamification = false,
 }: SessionFormProps) {
   const initialState = initializeConfigState(initialConfig);
@@ -770,9 +721,6 @@ export default function SessionForm({
             configJson={configJson}
             onChange={handleAdvancedConfigChange}
           />
-        )}
-        {showHealthcheckUrl && (
-          <HealthcheckUrlField initialHealthcheckUrl={initialHealthcheckUrl} />
         )}
         <SubmitRow isMutationInFlight={isMutationInFlight} />
       </FieldList>

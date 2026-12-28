@@ -16,7 +16,6 @@ async function pressWhosHereAndSave(
     <SessionForm
       initialName="Kiosk"
       initialConfig={JSON.stringify(initialConfig)}
-      initialHealthcheckUrl=""
       isMutationInFlight={false}
       onSubmit={onSubmit}
     />,
@@ -72,7 +71,6 @@ describe("SessionForm Who's here", () => {
           signedInStatusInline: true,
           signedInStatusSignOut: true,
         })}
-        initialHealthcheckUrl=""
         isMutationInFlight={false}
         onSubmit={vi.fn()}
       />,
@@ -89,7 +87,6 @@ describe("SessionForm Who's here", () => {
       <SessionForm
         initialName="Kiosk"
         initialConfig={JSON.stringify({ signedInStatusInline: true })}
-        initialHealthcheckUrl=""
         isMutationInFlight={false}
         onSubmit={vi.fn()}
       />,
@@ -113,7 +110,6 @@ describe("SessionForm retired Confirm visitors option", () => {
       <SessionForm
         initialName="Kiosk"
         initialConfig={JSON.stringify({ guests: true, confirmVisitors: false })}
-        initialHealthcheckUrl=""
         isMutationInFlight={false}
         onSubmit={onSubmit}
       />,
@@ -147,7 +143,6 @@ describe("SessionForm Category search", () => {
             guests: true,
             categorySearch: initial,
           })}
-          initialHealthcheckUrl=""
           isMutationInFlight={false}
           onSubmit={onSubmit}
         />,
@@ -175,7 +170,6 @@ describe("SessionForm Badges", () => {
       <SessionForm
         initialName="Kiosk"
         initialConfig={JSON.stringify(initialConfig)}
-        initialHealthcheckUrl=""
         isMutationInFlight={false}
         onSubmit={onSubmit}
         showGamification={showGamification}

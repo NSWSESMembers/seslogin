@@ -1,5 +1,5 @@
 /**
- * @generated SignedSource<<0d9894c8f0f1d568d6c4fb91e0f7bfba>>
+ * @generated SignedSource<<c94cffc120916263db8f572daecbfc5b>>
  * @lightSyntaxTransform
  */
 
@@ -10,14 +10,12 @@
 import { ConcreteRequest } from 'relay-runtime';
 export type SessionsEditMutation$variables = {
   config?: string | null | undefined;
-  healthcheckUrl?: string | null | undefined;
   id: string;
   name: string;
 };
 export type SessionsEditMutation$data = {
   readonly updateSession: {
     readonly config: any;
-    readonly healthcheckUrl: string | null | undefined;
     readonly id: string;
     readonly name: string;
   };
@@ -36,19 +34,14 @@ var v0 = {
 v1 = {
   "defaultValue": null,
   "kind": "LocalArgument",
-  "name": "healthcheckUrl"
+  "name": "id"
 },
 v2 = {
   "defaultValue": null,
   "kind": "LocalArgument",
-  "name": "id"
-},
-v3 = {
-  "defaultValue": null,
-  "kind": "LocalArgument",
   "name": "name"
 },
-v4 = [
+v3 = [
   {
     "alias": null,
     "args": [
@@ -56,11 +49,6 @@ v4 = [
         "kind": "Variable",
         "name": "config",
         "variableName": "config"
-      },
-      {
-        "kind": "Variable",
-        "name": "healthcheckUrl",
-        "variableName": "healthcheckUrl"
       },
       {
         "kind": "Variable",
@@ -98,13 +86,6 @@ v4 = [
         "kind": "ScalarField",
         "name": "config",
         "storageKey": null
-      },
-      {
-        "alias": null,
-        "args": null,
-        "kind": "ScalarField",
-        "name": "healthcheckUrl",
-        "storageKey": null
       }
     ],
     "storageKey": null
@@ -115,39 +96,37 @@ return {
     "argumentDefinitions": [
       (v0/*:: as any*/),
       (v1/*:: as any*/),
-      (v2/*:: as any*/),
-      (v3/*:: as any*/)
+      (v2/*:: as any*/)
     ],
     "kind": "Fragment",
     "metadata": null,
     "name": "SessionsEditMutation",
-    "selections": (v4/*:: as any*/),
+    "selections": (v3/*:: as any*/),
     "type": "MutationRoot",
     "abstractKey": null
   },
   "kind": "Request",
   "operation": {
     "argumentDefinitions": [
+      (v1/*:: as any*/),
       (v2/*:: as any*/),
-      (v3/*:: as any*/),
-      (v0/*:: as any*/),
-      (v1/*:: as any*/)
+      (v0/*:: as any*/)
     ],
     "kind": "Operation",
     "name": "SessionsEditMutation",
-    "selections": (v4/*:: as any*/)
+    "selections": (v3/*:: as any*/)
   },
   "params": {
-    "cacheID": "5f7ef9c36dd29cdbbed6b0187f97a0ff",
+    "cacheID": "3d5c9803920d1fc368f3fb05f5a4989b",
     "id": null,
     "metadata": {},
     "name": "SessionsEditMutation",
     "operationKind": "mutation",
-    "text": "mutation SessionsEditMutation(\n  $id: ID!\n  $name: String!\n  $config: String\n  $healthcheckUrl: String\n) {\n  updateSession(id: $id, name: $name, config: $config, healthcheckUrl: $healthcheckUrl) {\n    id\n    name\n    config\n    healthcheckUrl\n  }\n}\n"
+    "text": "mutation SessionsEditMutation(\n  $id: ID!\n  $name: String!\n  $config: String\n) {\n  updateSession(id: $id, name: $name, config: $config) {\n    id\n    name\n    config\n  }\n}\n"
   }
 };
 })();
 
-(node as any).hash = "e6eb77940e556aade487853850c91e3b";
+(node as any).hash = "6203e0304ecfb33f279c2d3d49ad6859";
 
 export default node;
