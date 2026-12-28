@@ -86,7 +86,6 @@ fn session(id: &str, fingerprint: &str) -> db::Session {
         client_info: None,
         client_info_updated_at: None,
         config: serde_json::Map::new(),
-        healthcheck_url: None,
         key_fingerprint: Some(fingerprint.to_string()),
         key_expires_at: Some(u64::MAX),
         key_released_at: None,

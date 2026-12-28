@@ -4,7 +4,7 @@
 use crate::db::{self, AuditAction, AuditEntityType, AuditFieldChange, ListSessionsQuery, Session};
 
 use super::{
-    AuditingHandler, Fields, Recorded, creation, diff, flag, map, num, opt_num, opt_text, redacted,
+    AuditingHandler, Fields, Recorded, creation, diff, flag, map, num, opt_num, redacted,
     string_set, text,
 };
 
@@ -18,7 +18,6 @@ pub(super) fn session_fields(s: &Session) -> Fields {
         .with("name", text(&s.name))
         .with("location_id", text(&s.location_id))
         .with("config", map(&s.config))
-        .with("healthcheck_url", opt_text(s.healthcheck_url.as_deref()))
         .with("active", flag(s.active))
         .with("public_key", s.key_fingerprint.as_ref().and(redacted()))
         .with("key_expires_at", opt_num(s.key_expires_at))
@@ -72,14 +71,9 @@ pub(super) fn session_update_changes(
     let mut after = before.clone();
     let mut action = AuditAction::Update;
     match shape {
-        db::SessionUpdateShape::Fields {
-            name,
-            config,
-            healthcheck_url,
-        } => {
+        db::SessionUpdateShape::Fields { name, config } => {
             after.set("name", text(name));
             after.set("config", map(config));
-            after.set("healthcheck_url", opt_text(*healthcheck_url));
         }
         db::SessionUpdateShape::Info { .. }
         | db::SessionUpdateShape::OfflineAlerted { .. }
@@ -151,12 +145,11 @@ impl<D: db::Handler> db::SessionStore for AuditingHandler<D> {
         location_id: &str,
         name: &str,
         config: &serde_json::Map<String, serde_json::Value>,
-        healthcheck_url: Option<&str>,
         key: db::SessionKeyParams<'_>,
     ) -> db::Result<Session> {
         let session = self
             .inner
-            .create_session(location_id, name, config, healthcheck_url, key)
+            .create_session(location_id, name, config, key)
             .await?;
         self.record_create(
             AuditEntityType::Session,
@@ -428,11 +421,10 @@ mod tests {
             &db::SessionUpdateShape::Fields {
                 name: "Front desk",
                 config: &config,
-                healthcheck_url: Some("https://hc.example.com/x"),
             },
             1,
         );
-        assert_eq!(fields(&changes), vec!["config", "healthcheck_url"]);
+        assert_eq!(fields(&changes), vec!["config"]);
     }
 
     #[test]

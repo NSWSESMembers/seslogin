@@ -332,10 +332,6 @@ impl<A: App + HasDb + Send + Sync + 'static> Session<A> {
             .ok_or_else(|| anyhow!("Location with ID {} missing", self.rec.location_id))
     }
 
-    async fn healthcheck_url(&self) -> Option<&str> {
-        self.rec.healthcheck_url.as_deref()
-    }
-
     async fn config(&self) -> Json<serde_json::Map<String, serde_json::Value>> {
         Json(self.rec.config.clone())
     }
@@ -496,28 +492,6 @@ pub(super) fn parse_session_config_json(
     }
 }
 
-pub(super) fn normalize_healthcheck_url(healthcheck_url: Option<&str>) -> Result<Option<String>> {
-    let Some(healthcheck_url) = healthcheck_url.map(str::trim) else {
-        return Ok(None);
-    };
-
-    if healthcheck_url.is_empty() {
-        return Ok(None);
-    }
-
-    if healthcheck_url.len() > 255 {
-        return Err(anyhow!("Health check URL must be 255 characters or fewer"));
-    }
-
-    let parsed = reqwest::Url::parse(healthcheck_url)
-        .map_err(|_| anyhow!("Health check URL must be a valid absolute URL"))?;
-
-    match parsed.scheme() {
-        "http" | "https" => Ok(Some(healthcheck_url.to_string())),
-        _ => Err(anyhow!("Health check URL must use http or https")),
-    }
-}
-
 /// `MutationRoot`'s fields for this module.
 pub struct SessionsMutation<A> {
     pub(super) app: Arc<A>,
@@ -532,7 +506,6 @@ impl<A: App + HasDb + HasRealtime + Send + Sync + 'static> SessionsMutation<A> {
         id: ID,
         name: String,
         config: Option<String>,
-        healthcheck_url: Option<String>,
     ) -> Result<Session<A>> {
         require_writable(ctx)?;
         let existing = self
@@ -547,7 +520,6 @@ impl<A: App + HasDb + HasRealtime + Send + Sync + 'static> SessionsMutation<A> {
         require_location_write_access(ctx, &existing.location_id)?;
 
         let config = parse_session_config_json(config.as_deref())?;
-        let healthcheck_url = normalize_healthcheck_url(healthcheck_url.as_deref())?;
         let version = self
             .app
             .db()
@@ -556,7 +528,6 @@ impl<A: App + HasDb + HasRealtime + Send + Sync + 'static> SessionsMutation<A> {
                 db::SessionUpdateShape::Fields {
                     name: &name,
                     config: &config,
-                    healthcheck_url: healthcheck_url.as_deref(),
                 },
             )
             .await?;

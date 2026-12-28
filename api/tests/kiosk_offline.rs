@@ -42,7 +42,6 @@ fn kiosk(app: &App, id: &str, last_contact: u64, env: &str, enabled: bool, user_
             }),
             client_info_updated_at: None,
             config: serde_json::Map::new(),
-            healthcheck_url: None,
             key_fingerprint: Some(format!("fp-{id}")),
             key_expires_at: Some(NOW + 14 * 86_400),
             key_released_at: None,

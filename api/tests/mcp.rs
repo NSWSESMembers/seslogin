@@ -2407,7 +2407,6 @@ fn seed_kiosks(app: &App) {
         client_info: None,
         client_info_updated_at: None,
         config: serde_json::Map::new(),
-        healthcheck_url: None,
         key_fingerprint: Some(format!("fp-{id}")),
         key_expires_at: Some((NINE + 1_000_000) as u64),
         key_released_at: None,
@@ -2428,7 +2427,6 @@ fn seed_kiosks(app: &App) {
         .as_object()
         .unwrap()
         .clone();
-    front.healthcheck_url = Some("https://hc.example.com/ping".into());
     let mut hall = kiosk("k-hall", "Hall", "loc-1");
     hall.key_fingerprint = None;
     hall.key_expires_at = None;
@@ -2484,7 +2482,6 @@ async fn read_only_users_can_read_but_not_write_kiosks() {
     assert_eq!(front["keyReleasedAt"], Value::Null);
     assert_eq!(front["reactivatable"], false);
     assert_eq!(front["config"]["theme"], "dark");
-    assert_eq!(front["healthcheckUrl"], "https://hc.example.com/ping");
     assert_eq!(front["clientInfo"]["env"], "prod");
     assert_eq!(kiosks[1]["keyEnrolled"], false);
     assert!(!result.to_string().contains("PUBKEY-MUST-NOT-LEAK"));
@@ -2723,7 +2720,7 @@ async fn a_partial_kiosk_update_keeps_what_was_not_passed() {
     seed_kiosks(&app);
     let bearer = grant_user(&app, "user-1", &["loc-1"], &[]).await;
 
-    // Only the name: config and health check URL stay.
+    // Only the name: the config stays.
     let result = run_tool(
         &app,
         &schema,
@@ -2737,15 +2734,11 @@ async fn a_partial_kiosk_update_keeps_what_was_not_passed() {
     assert_eq!(front.name, "Reception");
     assert_eq!(front.config["theme"], "dark");
     assert_eq!(front.config["guests"], true);
-    assert_eq!(
-        front.healthcheck_url.as_deref(),
-        Some("https://hc.example.com/ping")
-    );
     // Keys and contact are untouched.
     assert_eq!(front.key_fingerprint.as_deref(), Some("fp-k-front"));
     assert_eq!(front.last_contact, Some(TEN as u64));
 
-    // A config object replaces the whole config; the name and URL stay.
+    // A config object replaces the whole config; the name stays.
     let result = run_tool(
         &app,
         &schema,
@@ -2765,69 +2758,18 @@ async fn a_partial_kiosk_update_keeps_what_was_not_passed() {
         serde_json::Value::Object(front.config.clone()),
         json!({ "status": true, "theme": "light" })
     );
-    assert_eq!(
-        front.healthcheck_url.as_deref(),
-        Some("https://hc.example.com/ping")
-    );
 
-    // A new URL changes just the URL.
-    let result = run_tool(
-        &app,
-        &schema,
-        &bearer,
-        "update_kiosk",
-        json!({ "id": "k-front", "healthcheckUrl": "https://hc.example.com/other" }),
-    )
-    .await;
-    assert_eq!(result["isError"], false, "{result:?}");
-    let front = stored_kiosk(&app, "k-front");
-    assert_eq!(
-        front.healthcheck_url.as_deref(),
-        Some("https://hc.example.com/other")
-    );
-    assert_eq!(front.config["status"], true);
-
-    // Absent keeps it; an explicit null clears it.
-    let result = run_tool(
-        &app,
-        &schema,
-        &bearer,
-        "update_kiosk",
-        json!({ "id": "k-front", "name": "Reception 2" }),
-    )
-    .await;
-    assert_eq!(result["isError"], false, "{result:?}");
-    assert!(stored_kiosk(&app, "k-front").healthcheck_url.is_some());
-    let result = run_tool(
-        &app,
-        &schema,
-        &bearer,
-        "update_kiosk",
-        json!({ "id": "k-front", "healthcheckUrl": null }),
-    )
-    .await;
-    assert_eq!(result["isError"], false, "{result:?}");
-    assert_eq!(
-        result["structuredContent"]["kiosk"]["healthcheckUrl"],
-        Value::Null
-    );
-    let front = stored_kiosk(&app, "k-front");
-    assert_eq!(front.healthcheck_url, None);
-    assert_eq!(front.name, "Reception 2");
-    assert_eq!(front.config["status"], true);
-
-    // `config` must be an object, and the backend's URL rule still applies.
+    // `config` must be an object, and the name can't be cleared.
     for arguments in [
         json!({ "id": "k-front", "config": "{\"theme\":\"dark\"}" }),
         json!({ "id": "k-front", "config": null }),
-        json!({ "id": "k-front", "healthcheckUrl": "ftp://example.com" }),
         json!({ "id": "k-front", "name": null }),
     ] {
         let result = run_tool(&app, &schema, &bearer, "update_kiosk", arguments.clone()).await;
         assert_eq!(result["isError"], true, "{arguments}: {result:?}");
     }
     let front = stored_kiosk(&app, "k-front");
-    assert_eq!(front.name, "Reception 2");
+    assert_eq!(front.name, "Reception");
     assert_eq!(front.config["status"], true);
 }
 

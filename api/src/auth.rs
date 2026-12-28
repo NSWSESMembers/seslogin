@@ -8,7 +8,6 @@ use crate::app::HasQueues;
 use crate::client_info::ClientReport;
 use crate::db;
 use crate::db::{ApiTokenStore, SessionStore, UserStore, UserTokenStore};
-use crate::queue::Handler as _;
 
 #[derive(Debug, Error)]
 pub enum AuthError {
@@ -274,13 +273,13 @@ pub(crate) async fn fetch_update_user_auth_info<A: App + HasDb>(
 }
 
 /// Throttled "touch" of a session on a successful authenticated request: refreshes
-/// `last_contact` (and pings the healthcheck URL) at most once per [`LAST_CONTACT_REFRESH_SECS`].
+/// `last_contact` at most once per [`LAST_CONTACT_REFRESH_SECS`].
 /// When `extend_key` is set, the same write also slides `key_expires_at` forward to
 /// `now + KEY_LIFETIME_S` — this is how a key-enrolled kiosk keeps its 14-day window
 /// alive at no extra write cost. The client's self-reported [`ClientReport`] rides along
 /// in the same write, so the diagnostics cost nothing beyond what `last_contact` already
 /// spends.
-async fn touch_session<A: App + HasDb + HasQueues>(
+async fn touch_session<A: App + HasDb>(
     app: &A,
     session: &db::Session,
     client: &ClientReport,
@@ -324,11 +323,6 @@ async fn touch_session<A: App + HasDb + HasQueues>(
             }
             Err(e) => return Err(AuthError::Transient(e.to_string())),
         }
-        if let Some(healthcheck_url) = &session.healthcheck_url {
-            app.queues()
-                .ping_healthcheck(&session.id, healthcheck_url)
-                .await;
-        }
     }
     Ok(())
 }
@@ -342,7 +336,7 @@ async fn touch_session<A: App + HasDb + HasQueues>(
 /// the enrollment screen on its next request — except a timestamp outside the window,
 /// which is [`AuthError::ClockSkew`] (also a 401, but the kiosk keeps its session and
 /// asks for its clock to be fixed). The window itself is unchanged.
-pub async fn verify_signed_key<A: App + HasDb + HasQueues>(
+pub async fn verify_signed_key<A: App + HasDb>(
     app: &A,
     header_rest: &str,
     body_hash_hex: &str,

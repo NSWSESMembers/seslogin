@@ -20,7 +20,6 @@ impl db::SessionStore for Handler {
         _location_id: &str,
         _name: &str,
         _config: &serde_json::Map<String, serde_json::Value>,
-        _healthcheck_url: Option<&str>,
         _key: db::SessionKeyParams<'_>,
     ) -> db::Result<Session> {
         Self::unsupported()

@@ -1,5 +1,5 @@
 /**
- * @generated SignedSource<<e49f42a6a2a8a8cc13a7dc28f32f9036>>
+ * @generated SignedSource<<05573f2972738bf36f6a7542d1734734>>
  * @lightSyntaxTransform
  */
 
@@ -21,7 +21,6 @@ export type ExistingKioskInput = {
 };
 export type NewKioskInput = {
   config?: string | null | undefined;
-  healthcheckUrl?: string | null | undefined;
   locationId: string;
   name: string;
 };

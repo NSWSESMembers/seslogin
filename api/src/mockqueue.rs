@@ -13,20 +13,9 @@ use crate::queue;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Message {
-    LocationSync {
-        location_id: String,
-    },
-    PeriodNitcExport {
-        period_id: String,
-    },
-    NitcEventExport {
-        event_id: String,
-        version: u64,
-    },
-    Healthcheck {
-        session_id: String,
-        healthcheck_url: String,
-    },
+    LocationSync { location_id: String },
+    PeriodNitcExport { period_id: String },
+    NitcEventExport { event_id: String, version: u64 },
 }
 
 #[derive(Default)]
@@ -73,13 +62,6 @@ impl queue::Handler for Handler {
             event_id: event_id.to_string(),
             version,
         })
-    }
-
-    async fn ping_healthcheck(&self, session_id: &str, healthcheck_url: &str) {
-        let _ = self.record(Message::Healthcheck {
-            session_id: session_id.to_string(),
-            healthcheck_url: healthcheck_url.to_string(),
-        });
     }
 }
 

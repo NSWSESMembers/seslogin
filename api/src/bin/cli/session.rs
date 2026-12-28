@@ -99,7 +99,6 @@ async fn show_sessions(db: &impl Handler, sessions: &[Session]) {
             client_info,
             client_info_updated_at,
             config,
-            healthcheck_url,
             key_fingerprint,
             key_expires_at,
             key_released_at,
@@ -135,7 +134,6 @@ async fn show_sessions(db: &impl Handler, sessions: &[Session]) {
             ("client_pending_version", opt_str(&info.pending_version)),
             ("client_contact_failures", opt_num(info.contact_failures)),
             ("client_info_updated_at", opt_ts(*client_info_updated_at)),
-            ("healthcheck_url", opt_str(healthcheck_url)),
             ("key_fingerprint", opt_str(key_fingerprint)),
             ("key_expires_at", opt_ts(*key_expires_at)),
             ("key_released_at", opt_ts(*key_released_at)),
@@ -336,7 +334,6 @@ pub(super) async fn run_session_set_config_key(
                 SessionUpdateShape::Fields {
                     name: &session.name,
                     config: &next_config,
-                    healthcheck_url: session.healthcheck_url.as_deref(),
                 },
             )
             .await?;

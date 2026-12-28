@@ -12,9 +12,7 @@ use super::auth::{
 };
 use super::error::{ApiError, ErrorCode};
 use super::events::{publish_enrollment_completed, publish_session_changed};
-use super::sessions::{
-    KioskRealtimeToken, Session, normalize_healthcheck_url, parse_session_config_json,
-};
+use super::sessions::{KioskRealtimeToken, Session, parse_session_config_json};
 use crate::app::{App, HasDb, HasRealtime};
 use crate::db::{self, KioskKeyStore, LocationStore, SessionStore};
 use crate::realtime::Handler as _;
@@ -164,7 +162,6 @@ pub struct NewKioskInput {
     pub name: String,
     /// JSON object of kiosk settings.
     pub config: Option<String>,
-    pub healthcheck_url: Option<String>,
 }
 
 /// An existing kiosk for the device to become.
@@ -301,7 +298,6 @@ impl<A: App + HasDb + HasRealtime + Send + Sync + 'static> KioskEnrollmentMutati
             .flatten()
             .ok_or_else(|| anyhow!("Location {:?} not found", kiosk.location_id))?;
         let config = parse_session_config_json(kiosk.config.as_deref())?;
-        let healthcheck_url = normalize_healthcheck_url(kiosk.healthcheck_url.as_deref())?;
 
         let release = self.key_holder_to_release(row, None).await?;
         let bound = self
@@ -313,7 +309,6 @@ impl<A: App + HasDb + HasRealtime + Send + Sync + 'static> KioskEnrollmentMutati
                     location_id: &kiosk.location_id,
                     name: &kiosk.name,
                     config: &config,
-                    healthcheck_url: healthcheck_url.as_deref(),
                 },
                 &format!("{:?} at location {}", kiosk.name, *kiosk.location_id),
             )
