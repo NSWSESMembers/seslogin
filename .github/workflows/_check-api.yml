@@ -9,7 +9,7 @@ jobs:
   api_check:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       # The runner image ships SDKs we never use. Clearing them frees ~20GB of
       # headroom for `cargo test`, which links one binary per tests/*.rs file.
       - name: Free disk space

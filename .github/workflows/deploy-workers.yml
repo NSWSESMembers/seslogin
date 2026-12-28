@@ -24,7 +24,7 @@ jobs:
     needs: [api_check, pagination_check]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       - name: Setup Rust (pinned by api/rust-toolchain.toml)
         uses: ./.github/actions/setup-rust
@@ -37,7 +37,7 @@ jobs:
         run: cargo lambda build --release --bin sync-members-lambda --bin dispatcher-lambda --bin checker-lambda --bin nitc-export-lambda --bin activity-summary-lambda --bin sync-locations-lambda --bin sync-directory-lambda --bin badge-nightly-lambda --bin badge-digest-lambda --bin change-digest-lambda --bin badge-congrats-lambda --bin honeycomb-lambda --bin open-period-notice-lambda --bin kiosk-offline-lambda --bin metrics-lambda --bin metrics-ingest-lambda
 
       - name: Configure AWS credentials (OIDC)
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@v6
         with:
           role-to-assume: ${{ env.DEPLOY_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
