@@ -158,7 +158,6 @@ function SessionEnrollForm({ fingerprint }: { fingerprint: string }) {
           locationId,
           name: formData.get("name")?.toString() || "",
           config: formData.get("config")?.toString() || "",
-          healthcheckUrl: formData.get("healthcheckUrl")?.toString() || "",
         },
       },
       locationId,
@@ -271,9 +270,7 @@ function SessionEnrollForm({ fingerprint }: { fingerprint: string }) {
             <SessionForm
               initialName=""
               initialConfig={NEW_SESSION_CONFIG}
-              initialHealthcheckUrl=""
               locations={enabledLocations}
-              showHealthcheckUrl={false}
               isMutationInFlight={isBindInFlight}
               onSubmit={handleNew}
             />

@@ -170,9 +170,6 @@ access to this unit" until you untick them and save.
 
 Only Admins can see and change who is emailed.
 
-The older **Health Check URL** setting, which needed an outside service, will be
-removed once units have moved to offline alerts.
-
 ### When a kiosk expires
 
 A kiosk that hasn't been in touch for **two weeks** expires — usually because

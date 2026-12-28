@@ -22,8 +22,7 @@ export const SESSION_REFRESH_INTERVAL_MS = DEV
  * How often it polls while its session channel is live: admin edits and
  * re-enrollment arrive as pushes then (see SessionPushListener), so the poll is
  * only the heartbeat — it keeps `last_contact` fresh (the admin status dot and
- * dashboard), pings the healthcheck URL, and proves the kiosk can
- * still authenticate. Their thresholds are sized for the prod interval, so the
+ * dashboard) and proves the kiosk can still authenticate. Their thresholds are sized for the prod interval, so the
  * shorter one elsewhere only makes them see a kiosk sooner.
  *
  * Only prod stretches it to 15 minutes: preprod, qa and test have few kiosks,

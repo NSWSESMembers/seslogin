@@ -27,7 +27,6 @@ function SessionsEditForm() {
         session(id: $id) {
           name
           config
-          healthcheckUrl
           location {
             gamificationEnabled
           }
@@ -56,22 +55,11 @@ function SessionsEditForm() {
 
   const [commitMutation, isMutationInFlight] =
     useMutation<SessionsEditMutation>(graphql`
-      mutation SessionsEditMutation(
-        $id: ID!
-        $name: String!
-        $config: String
-        $healthcheckUrl: String
-      ) {
-        updateSession(
-          id: $id
-          name: $name
-          config: $config
-          healthcheckUrl: $healthcheckUrl
-        ) {
+      mutation SessionsEditMutation($id: ID!, $name: String!, $config: String) {
+        updateSession(id: $id, name: $name, config: $config) {
           id
           name
           config
-          healthcheckUrl
         }
       }
     `);
@@ -79,12 +67,11 @@ function SessionsEditForm() {
   async function handleSubmit(formData: FormData) {
     const name = formData.get("name")?.toString() || "";
     const config = formData.get("config")?.toString() || "";
-    const healthcheckUrl = formData.get("healthcheckUrl")?.toString() || "";
 
     try {
       await new Promise((resolve, reject) => {
         commitMutation({
-          variables: { id, name, config, healthcheckUrl },
+          variables: { id, name, config },
           onCompleted: resolve,
           onError: reject,
           updater: (store) => {
@@ -115,7 +102,6 @@ function SessionsEditForm() {
       <SessionForm
         initialName={session.name}
         initialConfig={configString}
-        initialHealthcheckUrl={session.healthcheckUrl ?? ""}
         isMutationInFlight={isMutationInFlight}
         onSubmit={handleSubmit}
         showGamification={session.location.gamificationEnabled}

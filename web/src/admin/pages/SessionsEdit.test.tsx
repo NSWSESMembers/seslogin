@@ -69,7 +69,6 @@ describe("SessionsEdit", () => {
             id: "session1",
             name: "Old Name",
             config: {},
-            healthcheckUrl: null,
             clientInfo: null,
           }),
           SessionOfflineAlert: () => offlineAlert,
@@ -97,7 +96,6 @@ describe("SessionsEdit", () => {
             id: "session1",
             name: "New Name",
             config: {},
-            healthcheckUrl: null,
           }),
         }),
       );
@@ -130,7 +128,6 @@ describe("SessionsEdit", () => {
               id: "session1",
               name: "New Name",
               config: {},
-              healthcheckUrl: null,
               clientInfo: null,
             }),
             SessionOfflineAlert: () => offlineAlert,
@@ -153,7 +150,6 @@ describe("SessionsEdit", () => {
             id: "session1",
             name: "Front desk",
             config: {},
-            healthcheckUrl: null,
             clientInfo: null,
           }),
           SessionOfflineAlert: () => ({
