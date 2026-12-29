@@ -207,3 +207,57 @@ describe("SessionForm Badges", () => {
     expect(JSON.parse(formData.get("config") as string)).toEqual(saved);
   });
 });
+
+describe("SessionForm Date and time", () => {
+  function renderForm(initialConfig: Record<string, unknown>) {
+    const onSubmit = vi.fn();
+    render(
+      <SessionForm
+        initialName="Kiosk"
+        initialConfig={JSON.stringify(initialConfig)}
+        isMutationInFlight={false}
+        onSubmit={onSubmit}
+      />,
+    );
+    const group = screen.getByRole("group", { name: "Date and time" });
+    return {
+      user: UserEvent.setup(),
+      button: (name: string) => within(group).getByRole("button", { name }),
+      save: async () => {
+        await UserEvent.setup().click(
+          screen.getByRole("button", { name: "Save" }),
+        );
+        const formData = onSubmit.mock.calls[0][0] as FormData;
+        return JSON.parse(formData.get("config") as string);
+      },
+    };
+  }
+
+  it("is the default when the config doesn't mention it", async () => {
+    const { button, save } = renderForm({ guests: true });
+    expect(button("Default")).toHaveAttribute("aria-pressed", "true");
+    expect(await save()).toEqual({ guests: true });
+  });
+
+  it("stores false when turned off, and drops the key when set back", async () => {
+    const off = renderForm({});
+    await off.user.click(off.button("Off"));
+    expect(await off.save()).toEqual({ clock: false });
+    cleanup();
+
+    const back = renderForm({ clock: false });
+    expect(back.button("Off")).toHaveAttribute("aria-pressed", "true");
+    await back.user.click(back.button("Default"));
+    expect(await back.save()).toEqual({});
+  });
+
+  it("starts a custom format from the default and stores the edit", async () => {
+    const { user, button, save } = renderForm({});
+    await user.click(button("Custom"));
+    const input = screen.getByRole("textbox", { name: "Date and time format" });
+    expect(input).toHaveValue("dddd D MMMM YYYY HH:mm z");
+    await user.clear(input);
+    await user.type(input, "HH:mm");
+    expect(await save()).toEqual({ clock: "HH:mm" });
+  });
+});

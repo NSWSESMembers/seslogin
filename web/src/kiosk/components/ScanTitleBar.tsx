@@ -12,6 +12,8 @@ import TrophyShield from "../../components/TrophyShield";
 import { formatFullDateTime } from "../../lib/time";
 import MemberBadgeProgressPanel from "../../admin/components/MemberBadgeProgressPanel";
 import { kioskBadgesEnabled } from "../lib/kioskBadges";
+import { clockFormatFromConfig } from "../lib/clockFormat";
+import KioskClock from "./KioskClock";
 import {
   TIER_ORDER_DESC,
   TIER_PILL_CLASS,
@@ -576,6 +578,7 @@ export default function ScanTitleBar(props: {
   const locationId = session?.location.id;
   const gamificationEnabled = kioskBadgesEnabled(session);
   const sessionName = session?.name ?? "Unknown kiosk";
+  const clockFormat = clockFormatFromConfig(session?.config?.clock);
   const title = props.signingOutName
     ? `${locationName} > ${sessionName} > ${props.signingOutName}`
     : `${locationName} > ${sessionName}`;
@@ -594,7 +597,7 @@ export default function ScanTitleBar(props: {
     >
       <TitleBarShell nonProdDb={nonProdDb} onLogoClick={props.onLogoClick}>
         <span>{title}</span>
-        <div className="ml-auto flex items-center gap-2.5">
+        <div className="ml-auto flex flex-wrap items-center justify-end gap-2.5">
           {locationId && gamificationEnabled && (
             <button
               className={TITLE_BAR_BUTTON_CLASS}
@@ -626,6 +629,12 @@ export default function ScanTitleBar(props: {
             >
               Cancel sign out
             </button>
+          )}
+          {clockFormat && (
+            <KioskClock
+              format={clockFormat}
+              className="px-2 text-right text-xl/tight text-balance tabular-nums"
+            />
           )}
         </div>
         {showLeaderboard && locationId && gamificationEnabled && (
