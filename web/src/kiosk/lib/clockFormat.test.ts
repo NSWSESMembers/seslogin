@@ -30,7 +30,9 @@ describe("formatClock", () => {
 
 describe("clockFormatFromConfig", () => {
   it.each([
-    [undefined, DEFAULT_CLOCK_FORMAT],
+    [undefined, null],
+    [null, null],
+    [1, null],
     [true, DEFAULT_CLOCK_FORMAT],
     ["", DEFAULT_CLOCK_FORMAT],
     ["  ", DEFAULT_CLOCK_FORMAT],

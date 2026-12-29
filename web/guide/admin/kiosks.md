@@ -101,11 +101,11 @@ You choose these when you set a kiosk up, and can change them later with
   **Visible + Sign out** also puts a **Sign out** button next to each
   member, so the last person to leave can sign out anyone who forgot. It runs the
   usual sign-out steps, so someone still picks the category and checks the times.
-- **Date and time**: the clock at the top right of the kiosk, such as "Monday 28
-  December 2026 14:05 AEDT". **Off** hides it. **Custom** lets you choose what it
-  shows: `ddd D MMM h:mm a` gives "Mon 28 Dec 2:05 pm". The setting lists the codes
-  you can use and shows how your format looks. The clock uses the computer's own time
-  and time zone.
+- **Date and time**: shows a clock at the top right of the kiosk. It's **Off** unless
+  you turn it on. **Default** looks like "Monday 28 December 2026 14:05 AEDT".
+  **Custom** lets you choose what it shows: `ddd D MMM h:mm a` gives "Mon 28 Dec
+  2:05 pm". The setting lists the codes you can use and shows how your format looks.
+  The clock uses the computer's own time and time zone.
 - **Config Editor**: **Basic** shows the settings above. **Advanced** edits the
   same settings as raw text; you shouldn't need it.
 

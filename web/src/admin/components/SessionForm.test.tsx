@@ -233,22 +233,22 @@ describe("SessionForm Date and time", () => {
     };
   }
 
-  it("is the default when the config doesn't mention it", async () => {
+  it("is off when the config doesn't mention it", async () => {
     const { button, save } = renderForm({ guests: true });
-    expect(button("Default")).toHaveAttribute("aria-pressed", "true");
+    expect(button("Off")).toHaveAttribute("aria-pressed", "true");
     expect(await save()).toEqual({ guests: true });
   });
 
-  it("stores false when turned off, and drops the key when set back", async () => {
-    const off = renderForm({});
-    await off.user.click(off.button("Off"));
-    expect(await off.save()).toEqual({ clock: false });
+  it("stores true for the default format, and drops the key when turned off", async () => {
+    const on = renderForm({});
+    await on.user.click(on.button("Default"));
+    expect(await on.save()).toEqual({ clock: true });
     cleanup();
 
-    const back = renderForm({ clock: false });
-    expect(back.button("Off")).toHaveAttribute("aria-pressed", "true");
-    await back.user.click(back.button("Default"));
-    expect(await back.save()).toEqual({});
+    const off = renderForm({ clock: true });
+    expect(off.button("Default")).toHaveAttribute("aria-pressed", "true");
+    await off.user.click(off.button("Off"));
+    expect(await off.save()).toEqual({});
   });
 
   it("starts a custom format from the default and stores the edit", async () => {

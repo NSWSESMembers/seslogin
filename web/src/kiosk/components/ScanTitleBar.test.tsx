@@ -110,8 +110,14 @@ describe("ScanTitleBar clock", () => {
     return container.querySelector("time")?.textContent;
   }
 
-  it("shows the date and time by default", () => {
-    expect(clockText({})).toMatch(/^[A-Z]\w+day \d+ \w+ \d{4} \d\d:\d\d \S+$/);
+  it("is hidden when the config doesn't mention it", () => {
+    expect(clockText({})).toBeUndefined();
+  });
+
+  it("shows the date and time in the default format", () => {
+    expect(clockText({ clock: true })).toMatch(
+      /^[A-Z]\w+day \d+ \w+ \d{4} \d\d:\d\d \S+$/,
+    );
   });
 
   it("uses the kiosk's own format", () => {

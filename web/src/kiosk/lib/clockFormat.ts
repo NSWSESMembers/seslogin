@@ -1,14 +1,12 @@
 /** eg "Monday 28 December 2026 14:05 AEDT" */
 export const DEFAULT_CLOCK_FORMAT = "dddd D MMMM YYYY HH:mm z";
 
-/** Config `clock`: `false` is off, text a custom format, anything else the default. */
+/** Config `clock`: `true` is the default format, text a custom one, anything else off. */
 export function clockFormatFromConfig(value: unknown): string | null {
-  if (value === false) {
-    return null;
+  if (typeof value === "string") {
+    return value.trim() ? value : DEFAULT_CLOCK_FORMAT;
   }
-  return typeof value === "string" && value.trim()
-    ? value
-    : DEFAULT_CLOCK_FORMAT;
+  return value === true ? DEFAULT_CLOCK_FORMAT : null;
 }
 
 const TOKENS =

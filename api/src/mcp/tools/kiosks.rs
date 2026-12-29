@@ -88,8 +88,8 @@ pub(super) fn catalogue() -> Vec<Value> {
                 "Change a kiosk's name or `config`. Only the fields you pass \
                  change; anything omitted keeps its current value. `config` is a JSON object \
                  (the kiosk's settings, e.g. `status`, `theme`, `guests`, `quickPickCategories`, \
-                 `interfaceMode`; `clock` is the header's date and time format, or `false` to \
-                 hide it) that replaces \
+                 `interfaceMode`; `clock` shows the date and time in the header: `true` for the \
+                 default format or a format string, hidden if absent) that replaces \
                  the whole current one, so start from `get_kiosk`'s \
                  `config`; `{{}}` resets it. A kiosk that is online picks the change up straight \
                  away; one that is not gets it when it next checks in. The site does not offer \

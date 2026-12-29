@@ -37,7 +37,8 @@ type SessionMode = "scan" | "status";
 type KioskTheme = "auto" | "light" | "dark";
 type SignedInStatusMode = "off" | "button" | "inline" | "inlineSignOut";
 type InterfaceMode = "auto" | "mouseKeyboard" | "touch";
-type ClockSetting = string | false | undefined;
+/** `false` is off, `true` the default format, text a custom one. */
+type ClockSetting = string | boolean;
 type ConfigObject = Record<string, unknown>;
 
 interface SegmentedControlProps<T extends string> {
@@ -282,7 +283,7 @@ function getSignedInStatusModeFromConfig(
 
 function withClock(config: ConfigObject, clock: ClockSetting): ConfigObject {
   const next = { ...config };
-  if (clock === undefined) {
+  if (clock === false) {
     delete next.clock;
   } else {
     next.clock = clock;
@@ -290,11 +291,11 @@ function withClock(config: ConfigObject, clock: ClockSetting): ConfigObject {
   return next;
 }
 
-/** Mirrors the kiosk's reading: anything unrecognised is the default. */
+/** Mirrors the kiosk's reading: anything unrecognised is off. */
 function getClockFromConfig(config: ConfigObject): ClockSetting {
-  return config.clock === false || typeof config.clock === "string"
+  return config.clock === true || typeof config.clock === "string"
     ? config.clock
-    : undefined;
+    : false;
 }
 
 function initializeConfigState(initialConfig: string): InitialConfigState {
@@ -425,20 +426,18 @@ function ClockControl({
     <FormField label={<span>Date and time</span>}>
       <SegmentedControl
         label="Date and time"
-        value={
-          clock === undefined ? "default" : clock === false ? "off" : "custom"
-        }
+        value={clock === false ? "off" : clock === true ? "default" : "custom"}
         options={[
+          { value: "off", label: "Off" },
           { value: "default", label: "Default" },
           { value: "custom", label: "Custom" },
-          { value: "off", label: "Off" },
         ]}
         onChange={(mode) =>
           onChange(
-            mode === "default"
-              ? undefined
-              : mode === "off"
-                ? false
+            mode === "off"
+              ? false
+              : mode === "default"
+                ? true
                 : (format ?? DEFAULT_CLOCK_FORMAT),
           )
         }
