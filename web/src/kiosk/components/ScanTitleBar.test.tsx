@@ -98,3 +98,45 @@ describe("ScanTitleBar trophies", () => {
     ).not.toBeInTheDocument();
   });
 });
+
+describe("ScanTitleBar clock", () => {
+  function clockText(config: Record<string, unknown>) {
+    session.current.config = config;
+    const { container } = render(
+      <RelayEnvironmentProvider environment={createMockEnvironment()}>
+        <ScanTitleBar />
+      </RelayEnvironmentProvider>,
+    );
+    return container.querySelector("time")?.textContent;
+  }
+
+  it("is hidden when the config doesn't mention it", () => {
+    expect(clockText({})).toBeUndefined();
+  });
+
+  it("shows the date and time in the default format", () => {
+    expect(clockText({ clock: true })).toMatch(
+      /^[A-Z]\w+day \d+ \w+ \d{4} \d\d:\d\d \S+$/,
+    );
+  });
+
+  it("uses the kiosk's own format", () => {
+    expect(clockText({ clock: "[Year] YYYY" })).toMatch(/^Year \d{4}$/);
+  });
+
+  it("is hidden when turned off", () => {
+    expect(clockText({ clock: false })).toBeUndefined();
+  });
+
+  it("keeps time", () => {
+    vi.useFakeTimers({ now: new Date(2026, 11, 7, 23, 59, 59) });
+    try {
+      clockText({ clock: "ddd HH:mm" });
+      expect(screen.getByText("Mon 23:59")).toBeInTheDocument();
+      act(() => vi.advanceTimersByTime(1000));
+      expect(screen.getByText("Tue 00:00")).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

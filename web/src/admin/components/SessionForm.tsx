@@ -6,6 +6,11 @@ import Select from "../../components/ui/Select";
 import { Button } from "../../components/ui/Button";
 import { Muted } from "../../components/ui/Muted";
 import { BetaBadge } from "./BetaBadge";
+import KioskClock from "../../kiosk/components/KioskClock";
+import {
+  clockFormatFromConfig,
+  DEFAULT_CLOCK_FORMAT,
+} from "../../kiosk/lib/clockFormat";
 
 interface SessionFormProps {
   initialName: string;
@@ -32,6 +37,8 @@ type SessionMode = "scan" | "status";
 type KioskTheme = "auto" | "light" | "dark";
 type SignedInStatusMode = "off" | "button" | "inline" | "inlineSignOut";
 type InterfaceMode = "auto" | "mouseKeyboard" | "touch";
+/** `false` is off, `true` the default format, text a custom one. */
+type ClockSetting = string | boolean;
 type ConfigObject = Record<string, unknown>;
 
 interface SegmentedControlProps<T extends string> {
@@ -69,6 +76,8 @@ interface BasicSessionModeFieldsProps {
   onInterfaceModeChange: (next: InterfaceMode) => void;
   signedInStatusMode: SignedInStatusMode;
   onSignedInStatusModeChange: (next: SignedInStatusMode) => void;
+  clock: ClockSetting;
+  onClockChange: (next: ClockSetting) => void;
   configJson: string;
 }
 
@@ -272,6 +281,23 @@ function getSignedInStatusModeFromConfig(
   return config.signedInStatus ? "button" : "off";
 }
 
+function withClock(config: ConfigObject, clock: ClockSetting): ConfigObject {
+  const next = { ...config };
+  if (clock === false) {
+    delete next.clock;
+  } else {
+    next.clock = clock;
+  }
+  return next;
+}
+
+/** Mirrors the kiosk's reading: anything unrecognised is off. */
+function getClockFromConfig(config: ConfigObject): ClockSetting {
+  return config.clock === true || typeof config.clock === "string"
+    ? config.clock
+    : false;
+}
+
 function initializeConfigState(initialConfig: string): InitialConfigState {
   const parsed = parseConfigObject(initialConfig);
   // The retired "Confirm visitors" option: the kiosk now always asks, so drop a
@@ -388,6 +414,68 @@ function ThemeControl({ theme, onChange }: ThemeControlProps) {
   );
 }
 
+function ClockControl({
+  clock,
+  onChange,
+}: {
+  clock: ClockSetting;
+  onChange: (next: ClockSetting) => void;
+}) {
+  const format = clockFormatFromConfig(clock);
+  return (
+    <FormField label={<span>Date and time</span>}>
+      <SegmentedControl
+        label="Date and time"
+        value={clock === false ? "off" : clock === true ? "default" : "custom"}
+        options={[
+          { value: "off", label: "Off" },
+          { value: "default", label: "Default" },
+          { value: "custom", label: "Custom" },
+        ]}
+        onChange={(mode) =>
+          onChange(
+            mode === "off"
+              ? false
+              : mode === "default"
+                ? true
+                : (format ?? DEFAULT_CLOCK_FORMAT),
+          )
+        }
+      />
+      {typeof clock === "string" && (
+        <TextInput
+          type="text"
+          aria-label="Date and time format"
+          value={clock}
+          onChange={(e) => onChange(e.target.value)}
+          maxLength={60}
+          autoCapitalize="none"
+          autoCorrect="off"
+          spellCheck={false}
+          className="mt-1.5"
+        />
+      )}
+      <Muted className="mt-1.5">
+        Shown at the top right of the kiosk, from the device's own clock and
+        time zone.
+        {format && (
+          <>
+            {" "}
+            Looks like: <KioskClock format={format} />
+          </>
+        )}
+      </Muted>
+      {typeof clock === "string" && (
+        <Muted className="mt-1.5">
+          Day: dddd, ddd, DD, D. Month: MMMM, MMM, MM, M. Year: YYYY, YY.
+          24-hour: HH, H. 12-hour: hh, h with A or a for AM/PM. Minutes: mm.
+          Seconds: ss. Time zone: z. Put other words in [square brackets].
+        </Muted>
+      )}
+    </FormField>
+  );
+}
+
 function BasicSessionModeFields({
   sessionMode,
   onChange,
@@ -404,6 +492,8 @@ function BasicSessionModeFields({
   onInterfaceModeChange,
   signedInStatusMode,
   onSignedInStatusModeChange,
+  clock,
+  onClockChange,
   configJson,
   theme,
   onThemeChange,
@@ -567,6 +657,9 @@ function BasicSessionModeFields({
           </Muted>
         </FormField>
       )}
+      {sessionMode === "scan" && (
+        <ClockControl clock={clock} onChange={onClockChange} />
+      )}
     </>
   );
 }
@@ -623,6 +716,7 @@ export default function SessionForm({
   const interfaceMode = getInterfaceModeFromConfig(parsedConfig);
   const signedInStatusMode = getSignedInStatusModeFromConfig(parsedConfig);
   const theme = getThemeFromConfig(parsedConfig);
+  const clock = getClockFromConfig(parsedConfig);
 
   function setEditorMode(nextEditorMode: ConfigEditorMode) {
     if (configEditorMode === nextEditorMode) {
@@ -680,6 +774,11 @@ export default function SessionForm({
     setConfigJson(JSON.stringify(nextConfig, null, 2));
   }
 
+  function handleClockChange(nextClock: ClockSetting) {
+    const nextConfig = withClock(parseConfigObject(configJson), nextClock);
+    setConfigJson(JSON.stringify(nextConfig, null, 2));
+  }
+
   function handleAdvancedConfigChange(event: ChangeEvent<HTMLTextAreaElement>) {
     const nextConfigText = event.target.value;
     setConfigJson(nextConfigText);
@@ -711,6 +810,8 @@ export default function SessionForm({
             onInterfaceModeChange={handleInterfaceModeChange}
             signedInStatusMode={signedInStatusMode}
             onSignedInStatusModeChange={handleSignedInStatusModeChange}
+            clock={clock}
+            onClockChange={handleClockChange}
             configJson={configJson}
             theme={theme}
             onThemeChange={handleThemeChange}
