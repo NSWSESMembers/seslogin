@@ -1,5 +1,6 @@
-# Weekly dependency update PRs. Minor and patch updates come as one PR per directory;
-# major npm and Cargo updates are left out, because they are planned by hand. The
+# Weekly dependency update PRs. Minor and patch updates come as one PR per directory. Each
+# major npm or Cargo update gets a PR of its own, so one that needs work doesn't hold up
+# the rest; the raised PR limit keeps a few of those waiting from blocking new ones. The
 # cooldown skips releases less than a week old, which is when a bad or hijacked one is
 # usually found. Terraform providers are left out: CI doesn't plan against them.
 version: 2
@@ -13,12 +14,11 @@ updates:
       timezone: Australia/Sydney
     cooldown:
       default-days: 7
-    ignore:
-      - dependency-name: '*'
-        update-types: ['version-update:semver-major']
+    open-pull-requests-limit: 10
     groups:
       cargo:
         patterns: ['*']
+        update-types: ['minor', 'patch']
 
   - package-ecosystem: npm
     directory: /web
@@ -29,12 +29,11 @@ updates:
       timezone: Australia/Sydney
     cooldown:
       default-days: 7
-    ignore:
-      - dependency-name: '*'
-        update-types: ['version-update:semver-major']
+    open-pull-requests-limit: 10
     groups:
       web:
         patterns: ['*']
+        update-types: ['minor', 'patch']
 
   - package-ecosystem: npm
     directory: /pagination-test
@@ -45,12 +44,11 @@ updates:
       timezone: Australia/Sydney
     cooldown:
       default-days: 7
-    ignore:
-      - dependency-name: '*'
-        update-types: ['version-update:semver-major']
+    open-pull-requests-limit: 10
     groups:
       pagination-test:
         patterns: ['*']
+        update-types: ['minor', 'patch']
 
   # Actions are pinned to major versions, so a major update is the only kind there is.
   - package-ecosystem: github-actions
