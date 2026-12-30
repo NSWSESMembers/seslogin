@@ -3947,7 +3947,7 @@ dependencies = [
  "aws-sdk-ses",
  "aws-sdk-sns",
  "aws-sdk-sqs",
- "base64 0.22.1",
+ "base64 0.23.1",
  "chrono",
  "chrono-tz",
  "clap",

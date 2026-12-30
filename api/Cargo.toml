@@ -141,7 +141,7 @@ aws-sdk-sns = { version = "1.89.0", default-features = false, features = ["defau
 aws-sdk-sqs = { version = "1.89.0", default-features = false, features = ["default-https-client", "rt-tokio"] }
 lambda_http = "1.2"
 lambda_runtime = "1.2"
-base64 = "0.22.1"
+base64 = "0.23.1"
 chrono = "0.4.42"
 chrono-tz = { version = "0.10", features = ["serde"] }
 clap = { version = "4.5.47", features = ["derive"] }
