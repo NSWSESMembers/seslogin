@@ -13,7 +13,8 @@ import UserEvent from "@testing-library/user-event";
 import { render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { setupServer } from "msw/node";
-import { graphql, HttpResponse } from "msw";
+import { HttpResponse } from "msw";
+import { graphql } from "msw/graphql";
 
 import { getGraphQLEndpoint } from "../lib/api";
 import PeriodEdit from "./PeriodEdit";

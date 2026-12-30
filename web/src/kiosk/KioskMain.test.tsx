@@ -6,7 +6,8 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import { getGraphQLEndpoint } from "../lib/api";
 import { beforeAll, afterEach, afterAll } from "vitest";
 import { setupServer } from "msw/node";
-import { graphql, HttpResponse } from "msw";
+import { HttpResponse } from "msw";
+import { graphql } from "msw/graphql";
 import KioskMain from "./KioskMain";
 
 // jsdom has no IndexedDB to hold the kiosk's key, so stand in for the key store and
@@ -181,12 +182,13 @@ beforeAll(() => {
 });
 beforeEach(() => {
   vi.spyOn(console, "log").mockImplementation(() => {});
+  // Here, not in afterEach: msw reads localStorage too, when it starts.
+  getItemSpy.mockClear();
+  audioPlaySpy.mockClear();
   getItemSpy.mockReturnValue(JSON.stringify(SETTINGS));
 });
 afterEach(() => {
   server.resetHandlers();
-  getItemSpy.mockClear();
-  audioPlaySpy.mockClear();
 });
 afterAll(() => {
   server.close();
@@ -1349,13 +1351,18 @@ describe("KioskMain signed-in list sign out", () => {
   }
 
   // The server refuses a stale row with a code and a message written for the kiosk.
-  function refusedStartSignOutHandler(code: string, message: string) {
-    return relayEndpoint.mutation("ScanControllerStartSignOutMutation", () =>
-      HttpResponse.json({
+  function refusedStartSignOutHandler(
+    code: string,
+    message: string,
+    onCall?: () => void,
+  ) {
+    return relayEndpoint.mutation("ScanControllerStartSignOutMutation", () => {
+      onCall?.();
+      return HttpResponse.json({
         data: null,
         errors: [{ message, extensions: { code } }],
-      }),
-    );
+      });
+    });
   }
 
   // A scan toggles sign-in/out, so a list press must never reach it.
@@ -1585,39 +1592,41 @@ describe("KioskMain signed-in list sign out", () => {
   ])(
     "fetches the list again after a %s refusal, so the dead row goes",
     async (code, message) => {
-      let snapshots = 0;
+      // Not a count of the fetches: a late one from the test before can land here.
+      let refused = false;
       vi.spyOn(console, "error").mockImplementation(() => {});
       server.use(
         sessionConfigHandler(SIGN_OUT_CONFIG),
         relayEndpoint.query("LivePeriodsSnapshotQuery", () => {
-          snapshots += 1;
           return HttpResponse.json({
             data: {
               session: {
                 location: {
                   periods: {
-                    // Alice is gone by the second fetch.
-                    edges: (snapshots === 1
-                      ? TWO_MEMBERS
-                      : [TWO_MEMBERS[1]]
-                    ).map((node) => ({ node })),
+                    // Alice is gone by the time the sign-out is refused.
+                    edges: (refused ? [TWO_MEMBERS[1]] : TWO_MEMBERS).map(
+                      (node) => ({ node }),
+                    ),
                   },
                 },
               },
             },
           });
         }),
-        refusedStartSignOutHandler(code, message),
+        refusedStartSignOutHandler(code, message, () => {
+          refused = true;
+        }),
       );
       const user = await setupTest();
 
       await pressSignOutOf(user);
 
-      await waitFor(() => expect(snapshots).toBeGreaterThan(1));
-      await waitFor(() =>
-        expect(screen.queryByText("Alice Anderson")).not.toBeInTheDocument(),
-      );
-      expect(screen.getByText("Bob Brown")).toBeInTheDocument();
+      await waitFor(() => expect(refused).toBe(true));
+      // Together, as the list shows nobody while it loads.
+      await waitFor(() => {
+        expect(screen.getByText("Bob Brown")).toBeInTheDocument();
+        expect(screen.queryByText("Alice Anderson")).not.toBeInTheDocument();
+      });
     },
   );
 

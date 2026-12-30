@@ -12,7 +12,8 @@ import {
 import UserEvent from "@testing-library/user-event";
 import { render, screen, waitFor } from "@testing-library/react";
 import { setupServer } from "msw/node";
-import { graphql, HttpResponse } from "msw";
+import { HttpResponse } from "msw";
+import { graphql } from "msw/graphql";
 
 import { getGraphQLEndpoint } from "../lib/api";
 import TallyAddPasskey from "./TallyAddPasskey";

@@ -10,7 +10,8 @@ import {
   vi,
 } from "vitest";
 import { setupServer } from "msw/node";
-import { graphql, HttpResponse, type GraphQLResponseResolver } from "msw";
+import { HttpResponse } from "msw";
+import { graphql, type GraphQLResponseResolver } from "msw/graphql";
 import { RelayEnvironmentProvider } from "react-relay";
 import { getGraphQLEndpoint } from "../../lib/api";
 import { createKioskKeyGraphQLEnvironment } from "../../lib/environments";
