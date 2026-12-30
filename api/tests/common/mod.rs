@@ -62,6 +62,8 @@ pub(crate) struct FakeDb {
     pub(crate) kiosk_keys: Mutex<HashMap<String, db::KioskKey>>,
     pub(crate) persons: Mutex<HashMap<String, db::Person>>,
     pub(crate) periods: Mutex<HashMap<String, db::Period>>,
+    /// Which period listing each call used, in order: `"location"` or `"person"`.
+    pub(crate) period_lists: Mutex<Vec<&'static str>>,
     pub(crate) categories: Mutex<HashMap<String, db::Category>>,
     pub(crate) api_tokens: Mutex<HashMap<String, db::ApiToken>>,
     pub(crate) nitc_groups: Mutex<HashMap<String, db::NitcGroup>>,

@@ -97,31 +97,6 @@ pub(super) fn sign_in_location_id(
     }
 }
 
-/// The member's newest open period at `location_id`, as `scanRegister2` looks it up
-/// at that unit's kiosk. A period open at any other unit is ignored.
-pub(super) async fn open_period_at(
-    db: &impl Handler,
-    person: &db::Person,
-    location_id: &str,
-) -> Result<Option<db::Period>> {
-    Ok(db
-        .list_periods_for_person(
-            &person.id,
-            Some(location_id),
-            Some(true),
-            None,
-            db::ListPeriodsPage {
-                after: None,
-                before: None,
-                limit: 10,
-                descending: true,
-            },
-        )
-        .await?
-        .into_iter()
-        .find(|p| p.deleted.is_none() && p.end_time.is_none()))
-}
-
 /// The most open sign-ins a unit's who's-here list returns. The kiosk's list is far
 /// shorter in practice; this only bounds a pathological unit.
 const WHOS_HERE_LIMIT: i32 = 500;
@@ -290,7 +265,7 @@ pub(super) async fn status<A: App + HasDb + Send + Sync + 'static>(
                 ApiError::not_found("Location", &location_id).into()
             }
         })?;
-    let open_period = open_period_at(app.db(), &person, &location.id).await?;
+    let open_period = db::open_period_at(app.db(), &person.id, &location.id).await?;
     Ok(Some(SelfSignInStatus {
         _marker: Default::default(),
         person,
@@ -347,7 +322,7 @@ impl<A: App + HasDb + HasQueues + HasRealtime + Send + Sync + 'static> SelfSignI
         let person = require_linked_person(ctx, self.app.as_ref()).await?;
         let location_id =
             sign_in_location_id(ctx, &person, location_id.as_ref().map(|id| id.as_str()))?;
-        if let Some(open) = open_period_at(self.app.db(), &person, &location_id).await? {
+        if let Some(open) = db::open_period_at(self.app.db(), &person.id, &location_id).await? {
             return Ok(Period::new(open));
         }
         if location_id != person.location_id {

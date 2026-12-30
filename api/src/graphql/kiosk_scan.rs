@@ -262,24 +262,8 @@ impl<A: App + HasDb + HasQueues + HasRealtime + Send + Sync + 'static> KioskScan
         };
 
         // lookup most recent unfinished period for this person scoped to this session's location
-        let existing_unfinished_period = self
-            .app
-            .db()
-            .list_periods_for_person(
-                &person_id,
-                Some(location_id),
-                Some(true),
-                None,
-                db::ListPeriodsPage {
-                    after: None,
-                    before: None,
-                    limit: 10,
-                    descending: true,
-                },
-            )
-            .await?
-            .into_iter()
-            .next();
+        let existing_unfinished_period =
+            db::open_period_at(self.app.db(), &person_id, location_id).await?;
 
         if let Some(period) = existing_unfinished_period {
             // already signed in — return pending state without modifying the period

@@ -45,6 +45,7 @@ impl db::PeriodStore for FakeDb {
         category_ids: Option<&[String]>,
         page: db::ListPeriodsPage,
     ) -> db::Result<Vec<db::Period>> {
+        self.period_lists.lock().unwrap().push("location");
         let mut found: Vec<db::Period> = self
             .periods
             .lock()
@@ -67,6 +68,7 @@ impl db::PeriodStore for FakeDb {
         category_ids: Option<&[String]>,
         page: db::ListPeriodsPage,
     ) -> db::Result<Vec<db::Period>> {
+        self.period_lists.lock().unwrap().push("person");
         let mut found: Vec<db::Period> = self
             .periods
             .lock()
