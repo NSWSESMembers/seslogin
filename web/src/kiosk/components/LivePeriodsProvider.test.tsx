@@ -71,6 +71,9 @@ function makeFakeRealtimeClient() {
 
   return {
     client,
+    /** Wait for the provider to join its channel: before that nothing is listening, and
+     * an event fired by hand is lost. */
+    joined: () => waitFor(() => expect(channelNames).toHaveLength(1)),
     emitMessage: (message: RealtimeMessage) =>
       messageListeners.forEach((l) => l(message)),
     emitChannelState: (change: RealtimeChannelStateChange) =>
@@ -222,9 +225,7 @@ describe("LivePeriodsProvider", () => {
 
     renderProvider();
 
-    await waitFor(() =>
-      expect(createRealtimeConnection).toHaveBeenCalledOnce(),
-    );
+    await fake.joined();
     expect(screen.getByTestId("live")).toHaveTextContent("false");
 
     // Every attach — including the very first — arrives with resumed: false,
@@ -253,9 +254,7 @@ describe("LivePeriodsProvider", () => {
 
     renderProvider();
 
-    await waitFor(() =>
-      expect(createRealtimeConnection).toHaveBeenCalledOnce(),
-    );
+    await fake.joined();
     act(() => fake.emitChannelState({ current: "attached", resumed: false }));
     await waitFor(() => expect(snapshotCalls).toBe(1));
 
@@ -291,9 +290,7 @@ describe("LivePeriodsProvider", () => {
     );
 
     renderProvider();
-    await waitFor(() =>
-      expect(createRealtimeConnection).toHaveBeenCalledOnce(),
-    );
+    await fake.joined();
 
     act(() => fake.emitChannelState({ current: "attached", resumed: false }));
     await waitFor(() => expect(snapshotCalls).toBe(1));
@@ -330,9 +327,7 @@ describe("LivePeriodsProvider", () => {
     );
 
     renderProvider();
-    await waitFor(() =>
-      expect(createRealtimeConnection).toHaveBeenCalledOnce(),
-    );
+    await fake.joined();
 
     act(() => fake.emitChannelState({ current: "attached", resumed: false }));
     // The resync's snapshot fetch is now in flight (gated on `gate`).
@@ -376,9 +371,7 @@ describe("LivePeriodsProvider", () => {
     );
 
     renderProvider();
-    await waitFor(() =>
-      expect(createRealtimeConnection).toHaveBeenCalledOnce(),
-    );
+    await fake.joined();
 
     // First resync starts; its snapshot fetch is gated in flight.
     act(() => fake.emitChannelState({ current: "attached", resumed: false }));
