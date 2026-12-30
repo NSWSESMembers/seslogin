@@ -46,13 +46,14 @@ mod tests {
 
     #[test]
     fn only_the_token_is_authorized() {
-        let hash = hex::encode(Sha256::digest(b"s3cret"));
-        assert!(authorized(Some("Bearer s3cret"), &hash));
+        // Fixed, as the deployed hash is.
+        let hash = "1ec1c26b50d5d3c58d9583181af8076655fe00756bf7285940ba3670f99fcba0";
+        assert!(authorized(Some("Bearer s3cret"), hash));
         assert!(authorized(Some("Bearer s3cret"), &format!("{hash}\n")));
-        assert!(!authorized(Some("Bearer other"), &hash));
-        assert!(!authorized(Some("s3cret"), &hash));
-        assert!(!authorized(Some("Bearer "), &hash));
-        assert!(!authorized(None, &hash));
+        assert!(!authorized(Some("Bearer other"), hash));
+        assert!(!authorized(Some("s3cret"), hash));
+        assert!(!authorized(Some("Bearer "), hash));
+        assert!(!authorized(None, hash));
     }
 
     #[test]

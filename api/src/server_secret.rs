@@ -5,7 +5,7 @@
 //! [`crate::oauth::encode_client_id`]). Changing the secret, or the derivation below, invalidates every
 //! registered client id, so MCP clients would have to register again.
 
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 
 /// Domain-separation label for the client-id HMAC. Part of every issued client id: do not
 /// change it.
@@ -35,7 +35,7 @@ impl ServerSecret {
     }
 
     fn derived_key(&self, label: &[u8]) -> [u8; 32] {
-        let mut mac = <Hmac<sha2::Sha256> as Mac>::new_from_slice(&self.secret)
+        let mut mac = Hmac::<sha2::Sha256>::new_from_slice(&self.secret)
             .expect("HMAC accepts a key of any length");
         mac.update(label);
         mac.finalize().into_bytes().into()

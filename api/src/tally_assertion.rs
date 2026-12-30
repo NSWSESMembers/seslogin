@@ -553,7 +553,11 @@ mod tests {
         let c = check(&claims()).unwrap();
         let id = jti_state_id(&c);
         assert!(id.starts_with("tally_assertion_jti_"));
-        assert_eq!(id.len(), "tally_assertion_jti_".len() + 64);
+        // A different value would let an assertion already used be used again.
+        assert_eq!(
+            id,
+            "tally_assertion_jti_c416b186b443a79dc3be2978bbb92b421b370268cacbfe702d281f9a0bb2ef30"
+        );
         let mut other = c.clone();
         other.jti = "jti-2".into();
         assert_ne!(jti_state_id(&other), id);

@@ -196,6 +196,16 @@ mod tests {
         assert_eq!(fp.len(), 64); // hex SHA-256
     }
 
+    /// Kiosks are found by their key's fingerprint, and sign the hash of each request's
+    /// body: a different value stops every kiosk.
+    #[test]
+    fn sha256_hex_matches_a_known_value() {
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
     #[test]
     fn validate_rejects_garbage_and_oversized() {
         assert!(validate_public_key_spki_b64("not base64!!!").is_err());

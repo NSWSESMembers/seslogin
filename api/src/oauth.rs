@@ -19,7 +19,7 @@
 
 use base64::Engine;
 use base64::prelude::BASE64_URL_SAFE_NO_PAD;
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
@@ -59,8 +59,7 @@ pub const GRANT_ABSOLUTE_LIFETIME_S: u64 = 60 * 60 * 24 * 90; // 90d
 const LAST_USED_REFRESH_SECS: u64 = 5 * 60;
 
 fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; 32] {
-    let mut mac =
-        <Hmac<Sha256> as Mac>::new_from_slice(key).expect("HMAC accepts a key of any length");
+    let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC accepts a key of any length");
     mac.update(msg);
     mac.finalize().into_bytes().into()
 }
@@ -500,6 +499,19 @@ mod tests {
         };
         let client_id = encode_client_id(&key(), &reg);
         assert_eq!(decode_client_id(&key(), &client_id), Some(reg));
+    }
+
+    /// Clients keep the id they were given: if this one stops decoding, every AI client
+    /// has to register again.
+    #[test]
+    fn an_issued_client_id_still_decodes() {
+        let issued = concat!(
+            "eyJjbGllbnRfbmFtZSI6IkNsYXVkZSIsInJlZGlyZWN0X3VyaXMiOlsiaHR0cHM6Ly9jbGF1ZGUuYWkvY2FsbGJhY2siXSwiaWF0IjoxMDAwMDAwfQ",
+            ".Qyf7y3vVRqNL6w1CcrxyVx5Xh1bmhUx0vsZPK7osYE8"
+        );
+        let reg = decode_client_id(&key(), issued).expect("decodes");
+        assert_eq!(reg.client_name, "Claude");
+        assert_eq!(encode_client_id(&key(), &reg), issued);
     }
 
     #[test]

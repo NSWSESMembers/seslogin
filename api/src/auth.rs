@@ -765,6 +765,15 @@ mod opaque_token_tests {
         }
     }
 
+    /// Every token row stores this: a different value signs everyone out.
+    #[test]
+    fn token_hash_matches_a_known_value() {
+        assert_eq!(
+            hash_token("slu_abc.secret"),
+            "30a8d62b326020fb30ee0b493af5b9d5b625f071f8cf479947cce717744368c5"
+        );
+    }
+
     #[test]
     fn minted_token_round_trips_through_the_parser() {
         let token = mint_id_bound_token(USER_TOKEN_PREFIX, "abc123XYZ");

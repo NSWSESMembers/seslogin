@@ -430,6 +430,11 @@ mod tests {
     fn token_hash_is_stable_and_hex() {
         let h = hash_token("slp_abc");
         assert_eq!(h, hash_token("slp_abc"));
+        // Links already emailed are found by this: a different value breaks them all.
+        assert_eq!(
+            h,
+            "9e802ed21613da80dcfa80509f044b593d2d9ccca38a56dc7728f419b4ac2db5"
+        );
         assert_eq!(h.len(), 64);
         assert!(h.chars().all(|c| c.is_ascii_hexdigit()));
     }
