@@ -6,9 +6,7 @@
 use anyhow::{Result, anyhow};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use tracing::info;
-use webauthn_rs::prelude::{
-    DiscoverableAuthentication, DiscoverableKey, Passkey, PublicKeyCredential, Webauthn,
-};
+use webauthn_rs::prelude::{DiscoverableAuthentication, Passkey, PublicKeyCredential, Webauthn};
 
 use crate::db;
 
@@ -69,17 +67,14 @@ pub async fn verify_login<H: db::Handler>(
 
     let mut passkey: Passkey = serde_json::from_str(&stored.passkey_json)
         .map_err(|e| anyhow!("Failed to deserialize stored passkey: {e}"))?;
-    let result = match webauthn.finish_discoverable_authentication(
-        &assertion,
-        auth_state,
-        &[DiscoverableKey::from(&passkey)],
-    ) {
-        Ok(result) => result,
-        Err(e) => {
-            info!("passkey login: refused, credential {cred_id} doesn't verify: {e}");
-            return Ok(None);
-        }
-    };
+    let result =
+        match webauthn.finish_discoverable_authentication_v2(&assertion, auth_state, &passkey) {
+            Ok(result) => result,
+            Err(e) => {
+                info!("passkey login: refused, credential {cred_id} doesn't verify: {e}");
+                return Ok(None);
+            }
+        };
 
     // Always record last_used_at on a successful login. The counter bump is
     // conditional (needs_update() only fires when the signature counter advanced),
@@ -238,7 +233,7 @@ pub async fn finish_registration<H: db::Handler>(
         return Err(anyhow!("Maximum of {MAX_PER_OWNER} passkeys allowed"));
     }
 
-    let cred_id = URL_SAFE_NO_PAD.encode(passkey.cred_id().as_ref());
+    let cred_id = URL_SAFE_NO_PAD.encode(passkey.cred_id().as_slice());
     let passkey_json =
         serde_json::to_string(&passkey).map_err(|e| anyhow!("Failed to serialize passkey: {e}"))?;
     let credential = db

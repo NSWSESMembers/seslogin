@@ -308,6 +308,14 @@ mod tests {
         );
         let reserialized =
             serde_json::to_string(&passkey).expect("passkey must reserialize to JSON");
+        // What 0.5 wrote for it. If this changes, a rollback of the API may not be able to
+        // read the passkeys used in the meantime.
+        let json = |s: &str| serde_json::from_str::<serde_json::Value>(s).unwrap();
+        let written_by_v0_5 = PASSKEY_JSON_V0_4.replace(
+            r#""attestation_format":"None""#,
+            r#""attestation_format":"none""#,
+        );
+        assert_eq!(json(&reserialized), json(&written_by_v0_5));
         let reparsed: Passkey =
             serde_json::from_str(&reserialized).expect("reserialized passkey must round-trip");
         let rereserialized =
