@@ -1264,11 +1264,7 @@ fn confirm_drift(
     findings
 }
 
-/// Dedup and chunk ids for a batch get.
-///
-/// Deduplication is not tidiness: `get_records` maps results back with `HashMap::remove`,
-/// so a repeated id in one call yields `None` for the second occurrence and would
-/// fabricate a missing record.
+/// The distinct ids to batch get, sorted, so each is fetched, counted and reported once.
 fn dedup_candidates(ids: impl IntoIterator<Item = String>) -> Vec<String> {
     let mut ids: Vec<String> = ids.into_iter().collect();
     ids.sort_unstable();
@@ -2127,9 +2123,7 @@ async fn walk_periods(
 /// Fetch the person rows a location's listing did not contain, then classify each
 /// reference to them.
 ///
-/// Ids are deduplicated before the batch get because `get_records` maps results back with
-/// `HashMap::remove`: a repeated id would come back `None` the second time and fabricate a
-/// missing record.
+/// Each distinct id is fetched, and counted in `stats`, once.
 async fn resolve_pending_persons(
     db: &impl db::Handler,
     pending: &[(String, String)],
@@ -3365,8 +3359,6 @@ mod tests {
 
     #[test]
     fn candidates_are_deduplicated_before_batching() {
-        // Not tidiness: `get_records` maps results back with `HashMap::remove`, so a
-        // repeated id returns `None` the second time and would fabricate a missing record.
         let ids = dedup_candidates(["b", "a", "b", "a", "c"].iter().map(|s| s.to_string()));
         assert_eq!(ids, vec!["a", "b", "c"]);
     }

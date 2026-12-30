@@ -388,8 +388,8 @@ async fn export_periods_csv(db: &impl Handler) -> Result<()> {
         return Err(anyhow!("no period ids on stdin"));
     }
 
-    // Dedup for the batch call (BatchGetItem rejects duplicate keys within a chunk);
-    // the output below still has one row per input line, in input order.
+    // Fetch each period once; the output below still has one row per input line, in
+    // input order.
     let unique: Vec<String> = unique_refs(&ids).into_iter().map(str::to_string).collect();
     let fetched = db.get_periods(&unique).await?;
     let by_id: HashMap<&str, &Period> = unique

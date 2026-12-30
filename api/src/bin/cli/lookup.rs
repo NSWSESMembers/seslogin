@@ -24,7 +24,7 @@ pub(super) async fn location_names(db: &impl Handler, ids: &[String]) -> HashMap
     map
 }
 
-/// Dedup IDs (DynamoDB BatchGetItem rejects duplicate keys) and return them as `&str`.
+/// The distinct IDs, sorted, as `&str`.
 pub(super) fn unique_refs(ids: &[String]) -> Vec<&str> {
     let mut v: Vec<&str> = ids.iter().map(|s| s.as_str()).collect();
     v.sort_unstable();
@@ -112,7 +112,7 @@ where
     if ids.is_empty() {
         return Err(anyhow!("expected at least one id"));
     }
-    // Dedup for the batch call (BatchGetItem rejects duplicate keys).
+    // One row per record, however often its ID was given.
     let deduped: Vec<String> = unique_refs(ids)
         .into_iter()
         .map(|s| s.to_string())
