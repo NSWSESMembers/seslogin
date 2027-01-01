@@ -97,6 +97,11 @@ export const categories: Category[] = [
         icon: "dov",
       },
       {
+        id: "8AiMdj11uQyN",
+        name: "4WD",
+        icon: "four_wheel_drive",
+      },
+      {
         id: "y9NOZQK71qKn",
         name: "HCV: Logistics",
         icon: "hcv_logistics",
@@ -237,6 +242,11 @@ export const categories: Category[] = [
         id: "XPzg5TODlRd6",
         name: "Drive Operational Vehicles",
         icon: "dov",
+      },
+      {
+        id: "QpfOPIpeZw3e",
+        name: "4WD",
+        icon: "four_wheel_drive",
       },
       {
         id: "mLS5y13rviWd",
@@ -386,6 +396,11 @@ export const categories: Category[] = [
         icon: "dov",
       },
       {
+        id: "J3RGjXDQim1v",
+        name: "4WD",
+        icon: "four_wheel_drive",
+      },
+      {
         id: "Sptu5z1uHT3j",
         name: "HCV: Logistics",
         icon: "hcv_logistics",
@@ -516,6 +531,11 @@ export const categories: Category[] = [
         id: "U0gcnQnyiswr",
         name: "Drive Operational Vehicles",
         icon: "dov",
+      },
+      {
+        id: "4lZGhOrMrlWP",
+        name: "4WD",
+        icon: "four_wheel_drive",
       },
       {
         id: "NThvjTmtJidl",
@@ -653,6 +673,11 @@ export const categories: Category[] = [
         id: "9D5082BTEu6I",
         name: "Drive Operational Vehicles",
         icon: "dov",
+      },
+      {
+        id: "d9HwjeSDFxf7",
+        name: "4WD",
+        icon: "four_wheel_drive",
       },
       {
         id: "w4qQnuEEmudR",

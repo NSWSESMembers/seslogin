@@ -22,7 +22,7 @@ const headerHeight = 72;
 const grid = (screenWidth: number) => screenWidth - 20;
 
 const TITLE_BAR = 88;
-function fit(screenWidth: number, screenHeight: number, itemCount = 27) {
+function fit(screenWidth: number, screenHeight: number, itemCount = 28) {
   return fitCategoryScale({
     width: grid(screenWidth),
     height: screenHeight - TITLE_BAR,
@@ -34,7 +34,7 @@ function fit(screenWidth: number, screenHeight: number, itemCount = 27) {
 
 describe("longestCategoryList", () => {
   it("is the real tree's biggest list", () => {
-    expect(longestCategoryList(categories)).toBe(27);
+    expect(longestCategoryList(categories)).toBe(28);
   });
   it("counts the top level too", () => {
     expect(
@@ -76,7 +76,7 @@ describe("fitCategoryScale", () => {
       const s = fit(w, h);
       const input = {
         width: grid(w),
-        itemCount: 27,
+        itemCount: 28,
         cell,
         headerHeight,
         height: h - TITLE_BAR,
@@ -147,7 +147,7 @@ describe("fitCategoryScale", () => {
     const s = fitCategoryScale({
       width: grid(800),
       height: 200,
-      itemCount: 27,
+      itemCount: 28,
       cell,
       headerHeight,
       min: 0.5,
