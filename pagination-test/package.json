@@ -23,6 +23,6 @@
     "@types/relay-runtime": "^18.2.5",
     "relay-compiler": "^18.2.0",
     "tsx": "^4.23.16",
-    "typescript": "^5.6.0"
+    "typescript": "^7.1.2"
   }
 }
