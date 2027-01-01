@@ -261,3 +261,35 @@ describe("SessionForm Date and time", () => {
     expect(await save()).toEqual({ clock: "HH:mm" });
   });
 });
+
+describe("SessionForm Message size", () => {
+  it.each([
+    { initial: undefined, shown: "Normal", press: "Large", saved: "large" },
+    { initial: "large", shown: "Large", press: "Normal", saved: undefined },
+    { initial: "huge", shown: "Normal", press: "Normal", saved: undefined },
+  ])(
+    "reads $initial as $shown, and saves $press as $saved",
+    async ({ initial, shown, press, saved }) => {
+      const onSubmit = vi.fn();
+      render(
+        <SessionForm
+          initialName="Kiosk"
+          initialConfig={JSON.stringify({ guests: true, messageSize: initial })}
+          isMutationInFlight={false}
+          onSubmit={onSubmit}
+        />,
+      );
+      const group = screen.getByRole("group", { name: "Message size" });
+      expect(
+        within(group).getByRole("button", { name: shown }),
+      ).toHaveAttribute("aria-pressed", "true");
+      const user = UserEvent.setup();
+      await user.click(within(group).getByRole("button", { name: press }));
+      await user.click(screen.getByRole("button", { name: "Save" }));
+      const data = onSubmit.mock.calls[0][0] as FormData;
+      expect(JSON.parse(data.get("config") as string)).toEqual(
+        saved ? { guests: true, messageSize: saved } : { guests: true },
+      );
+    },
+  );
+});
