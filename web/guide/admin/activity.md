@@ -126,6 +126,7 @@ sign-in. You'll be asked to confirm.
 
 If a kiosk has the **Guests** option on (see
 [kiosk settings](kiosks.md#options)), visitors without an SES membership can sign
-in by name. Their entries appear in the activity list with the name they gave.
+in by name. Their entries appear in the activity list with the name they gave, and
+their reason for visiting and who they're visiting, if they said, as the comment.
 You can edit a guest's name and times, but guests have no category and aren't
 counted in member reports.

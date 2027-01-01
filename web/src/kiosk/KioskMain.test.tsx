@@ -1098,6 +1098,56 @@ describe("KioskMain status screen", () => {
   });
 });
 
+describe("KioskMain guest sign in", () => {
+  it.each([
+    { reason: "", visiting: "", saved: null },
+    { reason: " Tour ", visiting: "", saved: "Tour" },
+    { reason: "", visiting: " Alice ", saved: "Visiting Alice" },
+    { reason: "Tour", visiting: "Alice", saved: "Tour (visiting Alice)" },
+  ])(
+    "saves reason '$reason' and visiting '$visiting' as $saved",
+    async ({ reason, visiting, saved }) => {
+      let variables: Record<string, unknown> | null = null;
+      server.use(
+        sessionConfigHandler({ guests: true }),
+        kioskRealtimeTokenHandler(),
+        snapshotHandler([]),
+        relayEndpoint.mutation("ScanGuestDialogSignInMutation", (req) => {
+          variables = req.variables;
+          return HttpResponse.json({
+            data: {
+              scanGuestSignIn: {
+                id: "guest-1",
+                version: 1,
+                startTime: 1_700_000_000,
+                guestName: "Pat Visitor",
+              },
+            },
+          });
+        }),
+      );
+      const user = await setupTest();
+      await user.click(
+        screen.getByRole("button", { name: "Guest sign in / out" }),
+      );
+      await user.type(screen.getByLabelText("Name"), "Pat Visitor");
+      if (reason !== "") {
+        await user.type(screen.getByLabelText(/Reason for visit/), reason);
+      }
+      if (visiting !== "") {
+        await user.type(
+          screen.getByLabelText(/Who are you visiting/),
+          visiting,
+        );
+      }
+      await user.click(screen.getByRole("button", { name: "Sign in" }));
+      await waitFor(() =>
+        expect(variables).toEqual({ name: "Pat Visitor", reason: saved }),
+      );
+    },
+  );
+});
+
 describe("KioskMain signed-in status", () => {
   const nowSecs = Math.floor(Date.now() / 1000);
   const TWO_PEOPLE = [

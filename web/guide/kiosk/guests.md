@@ -11,10 +11,11 @@ box.
 ## Signing a guest in
 
 1. Press **Guest sign in / out**.
-2. Enter the guest's **Name**, and a **Reason for visit** if you like.
+2. Enter the guest's **Name**. If you like, add a **Reason for visit** and who
+   they're visiting. Both are saved in the entry's comment, for your unit's admins.
 3. Press **Sign in**.
 
-![The guest dialog, with Name and Reason for visit](../screenshots/kiosk-guest.png "Signing a guest in.")
+![The guest dialog, with Name, Reason for visit and Who are you visiting?](../screenshots/kiosk-guest.png "Signing a guest in.")
 
 ## Signing a guest out
 

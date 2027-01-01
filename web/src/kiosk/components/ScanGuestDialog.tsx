@@ -13,6 +13,19 @@ import { useLivePeriods } from "./useLivePeriods";
 
 const GUEST_DIALOG_FOCUS_LEASE_ID = "scan:guest-dialog";
 
+// The reason and who the guest is visiting are saved as one comment, which the
+// server limits to 500 characters, so the two inputs' limits add up to less.
+const REASON_MAX_LENGTH = 380;
+const VISITING_MAX_LENGTH = 100;
+
+/** The comment to save: the reason, then who the guest is visiting. */
+function guestComment(reason: string, visiting: string): string | null {
+  const why = reason.trim();
+  const who = visiting.trim();
+  if (who === "") return why === "" ? null : why;
+  return why === "" ? `Visiting ${who}` : `${why} (visiting ${who})`;
+}
+
 // Currently-signed-in guests, from the shared live list (LivePeriodsProvider) —
 // updated over Ably rather than fetched fresh each time the dialog opens.
 function GuestList(props: {
@@ -77,6 +90,7 @@ export default function ScanGuestDialog(props: { onClose: () => void }) {
 
   const [name, setName] = useState("");
   const [reason, setReason] = useState("");
+  const [visiting, setVisiting] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [signOutInFlightId, setSignOutInFlightId] = useState<string | null>(
     null,
@@ -113,11 +127,10 @@ export default function ScanGuestDialog(props: { onClose: () => void }) {
       return;
     }
     setError(null);
-    const trimmedReason = reason.trim();
     commitSignIn({
       variables: {
         name: trimmedName,
-        reason: trimmedReason === "" ? null : trimmedReason,
+        reason: guestComment(reason, visiting),
       },
       onCompleted: (data) => {
         const period = data.scanGuestSignIn;
@@ -207,8 +220,18 @@ export default function ScanGuestDialog(props: { onClose: () => void }) {
             type="text"
             className={inputBase}
             value={reason}
-            maxLength={500}
+            maxLength={REASON_MAX_LENGTH}
             onChange={(e) => setReason(e.target.value)}
+          />
+        </label>
+        <label className="flex flex-col gap-1">
+          <span>Who are you visiting? (optional)</span>
+          <input
+            type="text"
+            className={inputBase}
+            value={visiting}
+            maxLength={VISITING_MAX_LENGTH}
+            onChange={(e) => setVisiting(e.target.value)}
           />
         </label>
         <Button

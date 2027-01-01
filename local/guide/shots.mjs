@@ -578,6 +578,7 @@ export const SHOTS = [
       const inputs = dialog.locator("input");
       await inputs.nth(0).fill("Pat Visitor");
       await inputs.nth(1).fill("Tour of the unit");
+      await inputs.nth(2).fill("Alice Anderson");
       await snap(kiosk, "kiosk-guest", {
         highlight: [
           {
