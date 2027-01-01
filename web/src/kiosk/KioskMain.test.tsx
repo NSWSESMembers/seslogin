@@ -244,6 +244,23 @@ describe("KioskMain", () => {
     expect(textbox).toHaveValue("");
   });
 
+  it.each([
+    { messageSize: undefined, large: false },
+    { messageSize: "large", large: true },
+    { messageSize: "huge", large: false },
+  ])(
+    "shows messages large only when set to (messageSize: $messageSize)",
+    async ({ messageSize, large }) => {
+      server.use(sessionConfigHandler({ messageSize }));
+      const user = await setupTest();
+      await user.type(screen.getByRole("textbox"), `${FOUND_USER}{enter}`);
+      const message = await screen.findByText(/signed in at/);
+      const list = screen.getByTestId("kiosk-messages");
+      expect(list).toContainElement(message);
+      expect(list.hasAttribute("data-large")).toBe(large);
+    },
+  );
+
   it("shows the unit trophies a sign-in took or the member lost", async () => {
     server.use(
       relayEndpoint.mutation("ScanControllerRegister2Mutation", () =>

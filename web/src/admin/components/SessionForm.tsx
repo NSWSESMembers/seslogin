@@ -39,6 +39,7 @@ type SignedInStatusMode = "off" | "button" | "inline" | "inlineSignOut";
 type InterfaceMode = "auto" | "mouseKeyboard" | "touch";
 /** `false` is off, `true` the default format, text a custom one. */
 type ClockSetting = string | boolean;
+type MessageSize = "normal" | "large";
 type ConfigObject = Record<string, unknown>;
 
 interface SegmentedControlProps<T extends string> {
@@ -78,6 +79,8 @@ interface BasicSessionModeFieldsProps {
   onSignedInStatusModeChange: (next: SignedInStatusMode) => void;
   clock: ClockSetting;
   onClockChange: (next: ClockSetting) => void;
+  messageSize: MessageSize;
+  onMessageSizeChange: (next: MessageSize) => void;
   configJson: string;
 }
 
@@ -298,6 +301,25 @@ function getClockFromConfig(config: ConfigObject): ClockSetting {
     : false;
 }
 
+/** Omits the key for Normal, which is what an omitted key means to the kiosk. */
+function withMessageSize(
+  config: ConfigObject,
+  size: MessageSize,
+): ConfigObject {
+  const next = { ...config };
+  if (size === "normal") {
+    delete next.messageSize;
+  } else {
+    next.messageSize = size;
+  }
+  return next;
+}
+
+/** Mirrors the kiosk's reading (ScanController): anything else is normal. */
+function getMessageSizeFromConfig(config: ConfigObject): MessageSize {
+  return config.messageSize === "large" ? "large" : "normal";
+}
+
 function initializeConfigState(initialConfig: string): InitialConfigState {
   const parsed = parseConfigObject(initialConfig);
   // The retired "Confirm visitors" option: the kiosk now always asks, so drop a
@@ -494,6 +516,8 @@ function BasicSessionModeFields({
   onSignedInStatusModeChange,
   clock,
   onClockChange,
+  messageSize,
+  onMessageSizeChange,
   configJson,
   theme,
   onThemeChange,
@@ -655,6 +679,24 @@ function BasicSessionModeFields({
       {sessionMode === "scan" && (
         <ClockControl clock={clock} onChange={onClockChange} />
       )}
+      {sessionMode === "scan" && (
+        <FormField label={<span>Message size</span>}>
+          <SegmentedControl
+            label="Message size"
+            value={messageSize}
+            options={[
+              { value: "normal", label: "Normal" },
+              { value: "large", label: "Large" },
+            ]}
+            onChange={onMessageSizeChange}
+          />
+          <Muted className="mt-1.5">
+            The size of the messages shown after someone signs in or out, or
+            when something goes wrong. Large is easier to read on a big screen,
+            but may be too big for a tablet.
+          </Muted>
+        </FormField>
+      )}
     </>
   );
 }
@@ -712,6 +754,7 @@ export default function SessionForm({
   const signedInStatusMode = getSignedInStatusModeFromConfig(parsedConfig);
   const theme = getThemeFromConfig(parsedConfig);
   const clock = getClockFromConfig(parsedConfig);
+  const messageSize = getMessageSizeFromConfig(parsedConfig);
 
   function setEditorMode(nextEditorMode: ConfigEditorMode) {
     if (configEditorMode === nextEditorMode) {
@@ -774,6 +817,11 @@ export default function SessionForm({
     setConfigJson(JSON.stringify(nextConfig, null, 2));
   }
 
+  function handleMessageSizeChange(size: MessageSize) {
+    const nextConfig = withMessageSize(parseConfigObject(configJson), size);
+    setConfigJson(JSON.stringify(nextConfig, null, 2));
+  }
+
   function handleAdvancedConfigChange(event: ChangeEvent<HTMLTextAreaElement>) {
     const nextConfigText = event.target.value;
     setConfigJson(nextConfigText);
@@ -807,6 +855,8 @@ export default function SessionForm({
             onSignedInStatusModeChange={handleSignedInStatusModeChange}
             clock={clock}
             onClockChange={handleClockChange}
+            messageSize={messageSize}
+            onMessageSizeChange={handleMessageSizeChange}
             configJson={configJson}
             theme={theme}
             onThemeChange={handleThemeChange}

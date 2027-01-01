@@ -54,12 +54,17 @@ const CONFETTI_COLORS = [
   "#ffffff",
 ] as const;
 
+// The `group-data-large/messages` variants are the kiosk's "Message size: Large"
+// setting, which TransactionList puts on the list as `data-large`.
 const transactionBase =
-  "inline-block w-[800px] max-w-full rounded-md p-2.5 text-xl transition-opacity duration-1000";
+  "inline-block w-[800px] max-w-full rounded-md p-2.5 text-xl transition-opacity duration-1000 group-data-large/messages:w-[900px] group-data-large/messages:rounded-xl group-data-large/messages:p-6 group-data-large/messages:text-5xl";
 const loadingSpinnerBase =
-  "-mt-1.5 ml-2 inline-block size-[18px] rounded-full border-2 border-line border-t-menu align-middle opacity-0";
+  "-mt-1.5 ml-2 inline-block size-[18px] rounded-full border-2 border-line border-t-menu align-middle opacity-0 group-data-large/messages:-mt-2 group-data-large/messages:ml-4 group-data-large/messages:size-[36px] group-data-large/messages:border-4";
 
-function TransactionList(props: { transactionState: TransactionState }) {
+function TransactionList(props: {
+  transactionState: TransactionState;
+  large?: boolean;
+}) {
   const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
@@ -73,7 +78,11 @@ function TransactionList(props: { transactionState: TransactionState }) {
   }, []);
 
   return (
-    <div className="mt-12.5">
+    <div
+      className="group/messages mt-12.5"
+      data-testid="kiosk-messages"
+      data-large={props.large || undefined}
+    >
       {props.transactionState.transactions
         .filter((t) => {
           if (
@@ -210,13 +219,13 @@ function TrophyChanges(props: {
         return (
           <span
             key={`${change.locationName}-${change.trophyId}-${change.kind}`}
-            className={`block rounded-lg px-3 py-2 text-base ${
+            className={`block rounded-lg px-3 py-2 text-base group-data-large/messages:text-3xl ${
               taken
                 ? "bg-badge-accent text-white"
                 : "bg-white/70 text-ink dark:bg-black/30 dark:text-white"
             }`}
           >
-            <span className="block text-xs font-semibold tracking-[0.08em] uppercase">
+            <span className="block text-xs font-semibold tracking-[0.08em] uppercase group-data-large/messages:text-xl">
               {taken ? "Trophy taken" : "Trophy lost"} · {change.locationName}
             </span>
             <span className="font-bold">{change.name}</span>
@@ -435,6 +444,8 @@ export default function ScanScreenMain(props: {
   onSignOutFromList?: (periodId: string, name: string) => void;
   /** True while a sign-out is already being started or is on screen. */
   signOutFromListDisabled?: boolean;
+  /** Show the sign-in, sign-out and error messages in larger text. */
+  largeMessages?: boolean;
 }) {
   const {
     onFocusInputReady,
@@ -450,6 +461,7 @@ export default function ScanScreenMain(props: {
     signedInInline,
     onSignOutFromList,
     signOutFromListDisabled,
+    largeMessages,
   } = props;
   const nonProdDb = useNonProdDb();
   const inputRef = useRef<HTMLInputElement>(null);
@@ -780,7 +792,10 @@ export default function ScanScreenMain(props: {
         </div>
       )}
 
-      <TransactionList transactionState={props.transactionState} />
+      <TransactionList
+        transactionState={props.transactionState}
+        large={largeMessages}
+      />
     </>
   );
 

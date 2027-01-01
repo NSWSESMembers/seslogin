@@ -76,6 +76,7 @@ export default function ScanController(props: {
   const guestsEnabled = !!session?.config?.guests;
   const quickPickCategories = !!session?.config?.quickPickCategories;
   const categorySearch = !!session?.config?.categorySearch;
+  const largeMessages = session?.config?.messageSize === "large";
   const interfaceMode = interfaceModeFromConfig(session?.config?.interfaceMode);
   // Resolved once per config change rather than every render: the device
   // doesn't change under a running kiosk, and an auto guess that flipped
@@ -834,6 +835,7 @@ export default function ScanController(props: {
   return (
     <>
       <ScanScreenMain
+        largeMessages={largeMessages}
         screenPosition={mainPos}
         transactionState={transactionState}
         submitDisabled={!memberIdEnabled}

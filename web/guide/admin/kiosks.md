@@ -106,6 +106,9 @@ You choose these when you set a kiosk up, and can change them later with
   **Custom** lets you choose what it shows: `ddd D MMM h:mm a` gives "Mon 28 Dec
   2:05 pm". The setting lists the codes you can use and shows how your format looks.
   The clock uses the computer's own time and time zone.
+- **Message size**: **Large** makes the messages shown after someone signs in or
+  out, or when something goes wrong, easier to read on a big screen. It may be too
+  big for a tablet. It's **Normal** unless you change it.
 - **Config Editor**: **Basic** shows the settings above. **Advanced** edits the
   same settings as raw text; you shouldn't need it.
 
