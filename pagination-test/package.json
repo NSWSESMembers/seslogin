@@ -16,7 +16,7 @@
     "run-tests": "tsx run-tests.ts"
   },
   "dependencies": {
-    "relay-runtime": "^18.2.0"
+    "relay-runtime": "^21.0.1"
   },
   "devDependencies": {
     "@types/node": "^22.20.8",
