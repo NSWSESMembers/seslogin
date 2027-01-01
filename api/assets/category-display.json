@@ -72,6 +72,12 @@
     "icon": "first_aid"
   },
   {
+    "id": "4lZGhOrMrlWP",
+    "groupName": "Workshop - Participant",
+    "shortName": "4WD",
+    "icon": "four_wheel_drive"
+  },
+  {
     "id": "538VdyE6WRbU",
     "groupName": "Other",
     "shortName": "Assessment Supervision",
@@ -136,6 +142,12 @@
     "groupName": "Workshop - Trainer",
     "shortName": "VR",
     "icon": "vr"
+  },
+  {
+    "id": "8AiMdj11uQyN",
+    "groupName": "Training",
+    "shortName": "4WD",
+    "icon": "four_wheel_drive"
   },
   {
     "id": "8kJBD0LHgqFr",
@@ -324,6 +336,12 @@
     "icon": "hcv_operational"
   },
   {
+    "id": "J3RGjXDQim1v",
+    "groupName": "Assessor",
+    "shortName": "4WD",
+    "icon": "four_wheel_drive"
+  },
+  {
     "id": "JYHENWPl1cKB",
     "groupName": "Workshop - Participant",
     "shortName": "Storm & Water: Heights",
@@ -484,6 +502,12 @@
     "groupName": "Workshop - Trainer",
     "shortName": "Storm & Water: Heights",
     "icon": "storm_water_heights"
+  },
+  {
+    "id": "QpfOPIpeZw3e",
+    "groupName": "Trainer",
+    "shortName": "4WD",
+    "icon": "four_wheel_drive"
   },
   {
     "id": "RSyHEeWqjimc",
@@ -694,6 +718,12 @@
     "groupName": "Workshop - Trainer",
     "shortName": "Flood Rescue: Land Based",
     "icon": "flood_rescue_land"
+  },
+  {
+    "id": "d9HwjeSDFxf7",
+    "groupName": "Workshop - Trainer",
+    "shortName": "4WD",
+    "icon": "four_wheel_drive"
   },
   {
     "id": "dCiJLtDOzm9n",

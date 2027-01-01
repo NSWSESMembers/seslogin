@@ -181,6 +181,9 @@ it("orders the groups as intended on the real categories", () => {
 describe("acronyms and long forms, on the real categories", () => {
   it.each([
     ["dov", "Drive Operational Vehicles"],
+    ["4wd", "4WD"],
+    ["four wheel drive", "4WD"],
+    ["4x4", "4WD"],
     ["swdo", "Storm & Water: Ground"],
     ["swdo", "Storm & Water: Heights"],
     ["storm water damage operations", "Storm & Water: Ground"],

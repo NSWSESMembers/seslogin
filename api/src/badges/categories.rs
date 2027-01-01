@@ -38,6 +38,7 @@ pub(super) const SUPPORT_ROLES_CATEGORY_IDS: &[&str] = &[
 
 // Every category where the member taught or assessed others, any discipline.
 pub(super) const TRAINER_OR_ASSESSOR_CATEGORY_IDS: &[&str] = &[
+    "J3RGjXDQim1v", // Assessor - 4WD
     "FzHtdFLZy3Nl", // Assessor - AIIMS
     "fGqoVDquP0EP", // Assessor - Assessor (old)
     "sM3Qi8VtInuL", // Assessor - Beacon
@@ -76,6 +77,7 @@ pub(super) const TRAINER_OR_ASSESSOR_CATEGORY_IDS: &[&str] = &[
     "TiruXst14mbp", // Assessor - USAR
     "Bsp6gvf5OMpL", // Assessor - VR
     "Yo8p9M4kCdTO", // Assessor - Vehicle Driving
+    "QpfOPIpeZw3e", // Trainer - 4WD
     "frU0zHKQm84n", // Trainer - AIIMS
     "V3cOiC45Oist", // Trainer - Beacon
     "2K3cfNuoTBYB", // Trainer - Chain Saw
@@ -112,6 +114,7 @@ pub(super) const TRAINER_OR_ASSESSOR_CATEGORY_IDS: &[&str] = &[
     "B2nP2FfkxfIg", // Trainer - USAR
     "MiJ9l7SqCDr4", // Trainer - VR
     "b8gKkgUH5kEd", // Trainer - Vehicle Driving
+    "d9HwjeSDFxf7", // Workshop - Trainer - 4WD
     "odLkV3XCPOu0", // Workshop - Trainer - AIIMS
     "BwI6H9yQB7q8", // Workshop - Trainer - Admin
     "3YGnFoZX0WaH", // Workshop - Trainer - Beacon
@@ -184,6 +187,16 @@ pub fn teaching_category_ids() -> impl Iterator<Item = &'static str> {
 // and for being trained in it. Storm & Water's Ground and Heights splits fold into
 // Storm & Water, whose old category holds the history.
 pub(super) const TEACHING_DISCIPLINES: &[TeachingDiscipline] = &[
+    TeachingDiscipline {
+        teaching: &[
+            "J3RGjXDQim1v", // Assessor - 4WD
+            "QpfOPIpeZw3e", // Trainer - 4WD
+            "d9HwjeSDFxf7", // Workshop - Trainer - 4WD
+        ],
+        training: &[
+            "8AiMdj11uQyN", // Training - 4WD
+        ],
+    },
     TeachingDiscipline {
         teaching: &[
             "FzHtdFLZy3Nl", // Assessor - AIIMS
@@ -575,6 +588,7 @@ pub(super) const TEACHING_DISCIPLINES: &[TeachingDiscipline] = &[
 ];
 
 pub(super) const ALL_TRAINING_CATEGORY_IDS: &[&str] = &[
+    "8AiMdj11uQyN", // Training - 4WD
     "RX2bfpU6ppvV", // Training - AIIMS
     "AnTds4h0UskW", // Training - Admin
     "LEnc4hCVnidW", // Training - Beacon
@@ -678,6 +692,7 @@ pub(super) const COMMUNITY_ED_MEDIA_CATEGORY_IDS: &[&str] = &[
 
 pub(super) const WORKSHOP_ATTENDANCE_OR_PARTICIPANT_CATEGORY_IDS: &[&str] = &[
     "tbOiiUjRMoPt", // Attend Workshop
+    "4lZGhOrMrlWP", // Workshop - Participant - 4WD
     "BsNMfg0H1ehM",
     "9QAT5P6XUtNm",
     "U0MLm7gDswuw",

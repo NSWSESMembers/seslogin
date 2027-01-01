@@ -54,6 +54,7 @@ describe("ScanScreenCategories", () => {
     const categoryElements = screen.getAllByRole("button");
     expect(categoryElements.map(labelText)).toEqual([
       "← Categories",
+      "4WD",
       "AIIMS",
       "Beacon",
       "Chain Saw",

@@ -35,6 +35,7 @@ const INSTRUCTOR_ROLE_IDS = [
 // Vehicles and "vertical rescue" finds VR.
 const ALSO_KNOWN_AS: [name: string[], also: string[]][] = [
   [["drive", "operational", "vehicles"], ["dov"]],
+  [["4wd"], ["four", "wheel", "drive", "4x4"]],
   [
     ["storm", "water"],
     ["swdo", "damage", "operations"],
